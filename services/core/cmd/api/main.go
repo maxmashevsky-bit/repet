@@ -70,6 +70,20 @@ func main() {
 		go func() { defer close(done); st.RunPDFQueue(ctx, log) }()
 		defer func() { stop(); <-done }()
 	}
+	if cfg.TutorApplicationTelegramToken != "" {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runApplicationTelegram(ctx, cfg, st, log)
+		}()
+		defer func() { stop(); <-done }()
+	}
+	remindersDone := make(chan struct{})
+	go func() {
+		defer close(remindersDone)
+		st.RunLessonReminders(ctx, log)
+	}()
+	defer func() { stop(); <-remindersDone }()
 	provider := auth.DevProvider{Enabled: cfg.DevAuthEnabled}
 	handler := httpapi.NewServer(cfg, log, st, provider)
 	server := &http.Server{

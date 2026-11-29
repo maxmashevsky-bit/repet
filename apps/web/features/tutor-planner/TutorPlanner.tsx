@@ -16,7 +16,7 @@ type Tab = "students" | "week" | "windows" | "income";
 const tabs: [Tab, string][] = [["students", "Ученики"], ["week", "Типовая неделя"], ["windows", "Рабочие окна"], ["income", "Доход"]];
 type Editor = { kind: "student"; item: PlanStudent } | { kind: "lesson"; item: PlanLesson };
 
-export function TutorPlanner() {
+export function TutorPlanner({ relationID = "" }: { relationID?: string }) {
   const { dashboard,refresh } = useWorkspace();
   const [plan, setPlan] = useState<TutorPlan | null>(null);
   const [tab, setTab] = useState<Tab>("students");
@@ -31,12 +31,32 @@ export function TutorPlanner() {
   const exportNonce=useRef<{key:string;id:string}|null>(null);
   const busy = useRef(false);
   const tutor = dashboard.user.role === "tutor";
+  const relation = dashboard.relations.find(r => r.id === relationID && r.status === "active");
+  const linkedName = relation ? dashboard.conversations.find(c => c.student_id === relation.student_id)?.student_name ?? "" : null;
+  const openedRelation = useRef(false);
   useEffect(() => {
     if (!tutor) return;
     let current = true;
-    tutorPlannerApi.get().then(p => { if (current) { setPlan(p); setError(""); setDirty(false); } }).catch(e => { if (current) setError(e instanceof Error ? e.message : "Не удалось загрузить план"); }).finally(() => { if (current) setLoading(false); });
+    tutorPlannerApi.get().then(p => {
+      if (!current) return;
+      setPlan(p);
+      setError("");
+      setDirty(false);
+      if (relationID && !openedRelation.current) {
+        openedRelation.current = true;
+        if (linkedName === null) {
+          setError("Связь с этим учеником больше недоступна.");
+          return;
+        }
+        const existing = p.students.find(s => s.relation_id === relationID);
+        setEditor({ kind: "student", item: existing ?? {
+          id: crypto.randomUUID(), relation_id: relationID, name: linkedName, subject: "",
+          price_kopecks: p.calculator.price_kopecks, duration: p.calculator.duration, contact: ""
+        } });
+      }
+    }).catch(e => { if (current) setError(e instanceof Error ? e.message : "Не удалось загрузить план"); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [tutor, reload]);
+  }, [tutor, reload, relationID, linkedName]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };

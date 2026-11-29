@@ -1289,6 +1289,12 @@ small { line-height: 1.35; }
 .family-section small, .family-section time, .family-topic span, .family-results span { color: var(--color-muted); font-size: 13px; }
 .family-invite-form { display: grid; max-width: 640px; gap: 20px; }
 .family-invite-form > button { justify-self: start; }
+.family-billing-account + .family-billing-account { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--color-border); }
+.family-payment-form { margin: 20px 0 28px; }
+.family-payment-form > p { margin: 0; }
+.family-payment-form input[type="file"] { max-width: 100%; }
+.calendar-workflow { display: grid; gap: 16px; margin-bottom: 16px; }
+.calendar-workflow .actions { flex-wrap: wrap; }
 .family-consent { display: flex; align-items: start; gap: 12px; font-weight: 400; }
 .family-consent input { flex: 0 0 20px; width: 20px; height: 20px; min-height: 20px; margin: 2px 0 0; accent-color: var(--color-primary-deep); }
 .family-invite-created { display: grid; gap: 16px; max-width: 640px; margin-top: 24px; }

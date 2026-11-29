@@ -98,8 +98,24 @@ func (s *Store) LoginUser(ctx context.Context, email, password, userAgent, ipAdd
 		s.recordAudit(ctx, user, "identity.login_failed", "user", user.ID, nil)
 		return domain.User{}, "", apperr.ErrUnauthorized
 	}
-	token, err := s.CreateSession(ctx, user, userAgent, ipAddress)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
+		return domain.User{}, "", err
+	}
+	defer tx.Rollback(ctx)
+	var currentHash string
+	if err = tx.QueryRow(ctx, `select coalesce(password_hash,'') from users where id=$1 and organization_id=$2 for update`, user.ID, user.OrganizationID).Scan(&currentHash); err != nil {
+		return domain.User{}, "", err
+	}
+	// Password verification is expensive; only recheck its identity under the reset lock.
+	if currentHash != passwordHash {
+		return domain.User{}, "", apperr.ErrUnauthorized
+	}
+	token, err := createSession(ctx, tx, user, userAgent, ipAddress)
+	if err != nil {
+		return domain.User{}, "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return domain.User{}, "", err
 	}
 	s.recordAudit(ctx, user, "identity.login_succeeded", "session", "", nil)
@@ -111,12 +127,27 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 	if !validEmail(email) {
 		return "", "", apperr.ErrBadRequest
 	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback(ctx)
 	var userID string
-	err := s.db.QueryRow(ctx, `select id::text from users where organization_id=$1 and email=$2 and password_hash is not null`, DefaultOrganizationID, email).Scan(&userID)
+	err = tx.QueryRow(ctx, `select id::text from users where organization_id=$1 and email=$2 and password_hash is not null for update`, DefaultOrganizationID, email).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
 	if err != nil {
+		return "", "", err
+	}
+	var recent bool
+	if err = tx.QueryRow(ctx, `select exists(select 1 from password_reset_tokens where user_id=$1 and created_at>clock_timestamp()-interval '1 minute')`, userID).Scan(&recent); err != nil {
+		return "", "", err
+	}
+	if recent {
+		return "", "", nil
+	}
+	if _, err = tx.Exec(ctx, `delete from password_reset_tokens where user_id=$1 and expires_at<clock_timestamp()-interval '1 day'`, userID); err != nil {
 		return "", "", err
 	}
 	token, err := platform.RandomToken(32)
@@ -127,7 +158,10 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := s.db.Exec(ctx, `insert into password_reset_tokens (id, user_id, token_hash, expires_at) values ($1,$2,$3,$4) on conflict (user_id) do update set token_hash=excluded.token_hash, expires_at=excluded.expires_at, used_at=null, created_at=now()`, id, userID, platform.TokenHash(token), time.Now().UTC().Add(30*time.Minute)); err != nil {
+	if _, err := tx.Exec(ctx, `insert into password_reset_tokens (id, user_id, token_hash, expires_at, created_at) values ($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp())`, id, userID, platform.TokenHash(token)); err != nil {
+		return "", "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return "", "", err
 	}
 	return token, email, nil
@@ -136,6 +170,15 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 func (s *Store) ResetPassword(ctx context.Context, token, password string) error {
 	if len(token) < 32 || len(token) > 128 || len(password) < 8 || len(password) > 72 {
 		return apperr.ErrBadRequest
+	}
+	var userID string
+	tokenHash := platform.TokenHash(token)
+	err := s.db.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and used_at is null and expires_at>clock_timestamp()`, tokenHash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperr.ErrInvalidState
+	}
+	if err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -146,8 +189,11 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) error
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var userID string
-	err = tx.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and used_at is null and expires_at > now() for update`, platform.TokenHash(token)).Scan(&userID)
+	var lockedUserID string
+	if err = tx.QueryRow(ctx, `select id::text from users where id=$1 for update`, userID).Scan(&lockedUserID); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and user_id=$2 and used_at is null and expires_at>clock_timestamp() for update`, tokenHash, lockedUserID).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apperr.ErrInvalidState
 	}
@@ -167,6 +213,14 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) error
 }
 
 func (s *Store) CreateSession(ctx context.Context, user domain.User, userAgent, ipAddress string) (string, error) {
+	return createSession(ctx, s.db, user, userAgent, ipAddress)
+}
+
+type sessionWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func createSession(ctx context.Context, db sessionWriter, user domain.User, userAgent, ipAddress string) (string, error) {
 	id, err := platform.NewUUID()
 	if err != nil {
 		return "", err
@@ -175,7 +229,7 @@ func (s *Store) CreateSession(ctx context.Context, user domain.User, userAgent, 
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.Exec(ctx, `
+	_, err = db.Exec(ctx, `
 		insert into sessions (id, organization_id, user_id, token_hash, user_agent, ip_address, expires_at)
 		values ($1, $2, $3, $4, $5, $6, $7)
 	`, id, user.OrganizationID, user.ID, platform.TokenHash(token), limit(userAgent, 240), limit(ipAddress, 80), time.Now().UTC().Add(14*24*time.Hour))

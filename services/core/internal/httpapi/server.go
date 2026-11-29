@@ -21,17 +21,22 @@ import (
 )
 
 type Server struct {
-	cfg      config.Config
-	log      *slog.Logger
-	store    *store.Store
-	provider auth.IdentityProvider
+	cfg        config.Config
+	log        *slog.Logger
+	store      *store.Store
+	provider   auth.IdentityProvider
+	authLimits authRequestLimiter
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
-	s := &Server{cfg: cfg, log: log, store: st, provider: provider}
+	return newServer(cfg, log, st, provider, st)
+}
+
+func newServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter) http.Handler {
+	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authLimits: limits}
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(trustedProxyIP(cfg.TrustedProxyCIDRs))
 	r.Use(RequestLog(log))
 	r.Use(middleware.Recoverer)
 	r.Use(SecurityHeaders)
@@ -60,6 +65,8 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 	r.Post("/api/v1/auth/login", s.login)
 	r.Post("/api/v1/auth/forgot-password", s.forgotPassword)
 	r.Post("/api/v1/auth/reset-password", s.resetPassword)
+	r.Post("/api/v1/tutor-applications", s.sendTutorApplication)
+	s.telegramBridgeRoutes(r)
 
 	r.Group(func(api chi.Router) {
 		api.Use(s.authenticate)
@@ -70,6 +77,7 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 		s.rewardRoutes(api)
 		s.reviewRoutes(api)
 		s.familyRoutes(api)
+		s.calendarRoutes(api)
 		s.htmlLessonRoutes(api)
 		s.pdfRoutes(api)
 		api.Get("/api/v1/tutor-planner", s.tutorPlan)
@@ -80,6 +88,8 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 		api.Post("/api/v1/auth/verification-email", s.verificationEmail)
 		api.Post("/api/v1/auth/verify-email", s.verifyEmail)
 		api.Get("/api/v1/dashboard", s.dashboard)
+		api.Get("/api/v1/tutor-applications", s.listTutorApplications)
+		api.Patch("/api/v1/tutor-applications/{applicationID}", s.updateTutorApplicationStatus)
 		api.Get("/api/v1/profile", s.me)
 		api.Post("/api/v1/profile", s.updateProfile)
 		api.Get("/api/v1/teaching-preferences", s.teachingPreferences)
@@ -651,7 +661,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+type sessionUserKey struct{}
+
 func (s *Server) currentUser(r *http.Request) (domain.User, error) {
+	if user, ok := r.Context().Value(sessionUserKey{}).(domain.User); ok {
+		return user, nil
+	}
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		return domain.User{}, ErrUnauthorized

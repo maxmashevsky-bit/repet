@@ -1,29 +1,145 @@
 "use client";
+
 import Link from "next/link";
-import { useEffect,useRef,useState,type FormEvent } from "react";
-import { familyApi,type GuardianLink,type GuardianNote } from "../../shared/api/family";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { familyApi, type GuardianLink, type GuardianNote } from "../../shared/api/family";
 import type { CatalogPage } from "../../shared/api/catalog";
 import { useWorkspace } from "../app-shell/AppShell";
 import { StudentPicker } from "../learning-analytics/AnalyticsPage";
 import { Icon } from "../ui/Icon";
 import { ReviewPager } from "../learning-reviews/ReviewUI";
-import { parseGuardianInvite,parseGuardianLinks,parseGuardianNote,parseGuardianNotes } from "./model";
-import { FamilyError,familyDate } from "./FamilyUI";
-export function FamilyPage(){const{dashboard}=useWorkspace();return <section className="family-page"><Link href="/settings" className="inline-link material-back"><Icon name="arrow" className="back" size={17}/>Личный кабинет</Link><header className="material-page-heading"><h1>Семья</h1></header><FamilyLinks userID={dashboard.user.id}/>{dashboard.user.role==="student"?<InvitationForm/>:null}{dashboard.user.role==="tutor"?<TeacherNotes/>:null}</section>;}
-function FamilyLinks({userID}:{userID:string}){
- const[offset,setOffset]=useState(0),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>();const key=`${offset}:${revision}`;
- const[data,setData]=useState<{key:string;page?:CatalogPage<GuardianLink>;error?:unknown}>({key:""});
- useEffect(()=>{const c=new AbortController();familyApi.links(offset,c.signal).then(parseGuardianLinks).then(page=>{if(!c.signal.aborted)setData({key,page});}).catch((error:unknown)=>{if(!c.signal.aborted)setData({key,error});});return()=>c.abort();},[key,offset]);
- async function revoke(id:string){if(busy)return;setBusy(true);setError(undefined);try{await familyApi.revoke(id);setRevision(n=>n+1);}catch(e){setError(e);}finally{setBusy(false);}}
- const page=data.page;
- return <section className="family-section"><header><h2>Подтверждённые связи и приглашения</h2><button type="button" className="secondary" onClick={()=>setRevision(n=>n+1)}>Обновить связи</button></header>{error?<FamilyError error={error}/>:null}{data.key!==key?<p role="status">Загружаем связи…</p>:data.error?<FamilyError error={data.error} retry={()=>setRevision(n=>n+1)}/>:page?<>{!page.items.length?<p className="muted">Родительских связей пока нет.</p>:<div className="family-links">{page.items.map(g=><article key={g.id}><div><h3>{g.student_id===userID?g.guardian_email:g.student_name}</h3><p>{g.status==="active"?"Доступ открыт":g.status==="revoked"?"Доступ отозван":new Date(g.expires_at)<new Date()?"Срок приглашения истёк":"Ожидает подтверждения"}</p>{g.status==="pending"?<small>До {familyDate(g.expires_at)}</small>:null}</div><div className="actions">{g.guardian_id===userID&&g.status==="active"?<Link className="button" href={`/family/${g.student_id}`}>Кабинет ребёнка<Icon name="arrow" size={17}/></Link>:null}{g.status!=="revoked"?<button type="button" className="secondary" disabled={busy} onClick={()=>void revoke(g.id)}>Отозвать доступ</button>:null}</div></article>)}</div>}<ReviewPager page={page} label="Страницы семейных связей" change={setOffset}/></>:null}</section>;
+import { parseGuardianInvite, parseGuardianLinks, parseGuardianNote, parseGuardianNotes } from "./model";
+import { FamilyError, familyDate } from "./FamilyUI";
+import { FamilyBilling, PendingPayments } from "./FamilyPayments";
+
+export function FamilyPage() {
+  const { dashboard } = useWorkspace();
+  const [studentID, setStudentID] = useState("");
+  const [revision, setRevision] = useState(0);
+  const tutor = dashboard.user.role === "tutor";
+  const refresh = () => setRevision(value => value + 1);
+
+  return <section className="family-page">
+    <Link href="/settings" className="inline-link material-back"><Icon name="arrow" className="back" size={17}/>Личный кабинет</Link>
+    <header className="material-page-heading"><h1>Семья</h1></header>
+    {tutor && <section className="family-section">
+      <header><h2>Ученик и родитель</h2><Link className="inline-link" href="/#invite-student">Добавить ученика<Icon name="plus" size={16}/></Link></header>
+      <StudentPicker value={studentID} change={setStudentID}/>
+      {studentID && <GuardianForm key={studentID} studentID={studentID} onCreated={refresh}/>}
+    </section>}
+    {tutor && <PendingPayments revision={revision} refresh={refresh}/>}
+    {tutor && studentID && <FamilyBilling key={studentID} studentID={studentID} revision={revision}/>}
+    <FamilyLinks revision={revision} refresh={refresh}/>
+    {dashboard.user.role === "student" && <section className="family-section">
+      <h2>Доступ к моим результатам</h2><GuardianForm onCreated={refresh}/>
+    </section>}
+    {tutor && studentID && <section className="family-section">
+      <h2>Комментарии для родителей</h2><NoteEditor key={studentID} studentID={studentID}/>
+    </section>}
+  </section>;
 }
-function InvitationForm(){
- const[busy,setBusy]=useState(false),[error,setError]=useState<unknown>(),[invite,setInvite]=useState("");
- async function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(busy)return;const form=e.currentTarget,email=String(new FormData(form).get("email")??"");setBusy(true);setError(undefined);try{const v=parseGuardianInvite(await familyApi.invite(email));setInvite(new URL(v.accept_url,location.origin).href);form.reset();}catch(e){setError(e);}finally{setBusy(false);}}
- return <section className="family-section"><h2>Доступ к моим результатам</h2><form className="family-invite-form" onSubmit={submit}><label>Email родителя<input type="email" name="email" autoComplete="email" maxLength={254} required/></label><label className="family-consent"><input type="checkbox" required/><span>Разрешаю просмотр моего расписания, заданий и учебных результатов.</span></label><button type="submit" disabled={busy}>{busy?"Создаём…":"Создать приглашение"}<Icon name="plus" size={17}/></button></form>{error?<FamilyError error={error}/>:null}{invite?<div className="family-invite-created" role="status"><label>Личная ссылка для родителя<input readOnly value={invite} onFocus={e=>e.currentTarget.select()}/></label><button className="secondary" type="button" onClick={()=>void navigator.clipboard.writeText(invite).catch(setError)}>Скопировать ссылку</button><Link href={invite}>Открыть приглашение<Icon name="arrow" size={17}/></Link></div>:null}</section>;
+
+function FamilyLinks({revision, refresh}: {revision: number; refresh: () => void}) {
+  const { dashboard } = useWorkspace();
+  const userID = dashboard.user.id;
+  const [offset, setOffset] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const key = `${offset}:${revision}`;
+  const [data, setData] = useState<{key: string; page?: CatalogPage<GuardianLink>; error?: unknown}>({key: ""});
+
+  useEffect(() => {
+    const c = new AbortController();
+    familyApi.links(offset, c.signal).then(parseGuardianLinks)
+      .then(page => { if (!c.signal.aborted) setData({key, page}); })
+      .catch((error: unknown) => { if (!c.signal.aborted) setData({key, error}); });
+    return () => c.abort();
+  }, [key, offset]);
+
+  async function update(linkID: string, action: "confirm" | "revoke") {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (action === "confirm") await familyApi.confirmGuardian(linkID);
+      else await familyApi.revoke(linkID);
+      refresh();
+    } catch (e) { setError(e); } finally { setBusy(false); }
+  }
+
+  return <section className="family-section">
+    <header><h2>Подтверждённые связи и приглашения</h2><button type="button" className="secondary" onClick={refresh}>Обновить связи</button></header>
+    {error ? <FamilyError error={error}/> : null}
+    {data.key !== key ? <p role="status">Загружаем связи…</p> : data.error ? <FamilyError error={data.error} retry={refresh}/> : data.page && <>
+      {!data.page.items.length && <p className="muted">Родительских связей пока нет.</p>}
+      <div className="family-links">{data.page.items.map(link => {
+        const child = link.student_id === userID;
+        const parent = link.guardian_id === userID;
+        const teacher = !child && !parent && dashboard.user.role === "tutor";
+        const pending = link.status === "pending" || link.status === "awaiting_student";
+        const expired = pending && new Date(link.expires_at) <= new Date();
+        const relation = teacher && dashboard.relations.find(r => r.student_id === link.student_id && r.status === "active");
+        const status = expired ? "Срок приглашения истёк" : {
+          awaiting_student: "Ожидает согласия ученика", pending: "Ожидает подтверждения родителя",
+          active: "Доступ открыт", revoked: "Доступ отозван"
+        }[link.status];
+        return <article key={link.id}>
+          <div><h3>{child ? link.guardian_email : link.student_name}</h3>
+            {teacher && <p>{link.guardian_email}</p>}
+            <p>{status}</p>
+            {pending && !expired && <small>До {familyDate(link.expires_at)}</small>}
+            {child && !expired && link.status === "awaiting_student" && <p>После вашего согласия этот родитель сможет принять приглашение и видеть ваше расписание, задания и учебные результаты.</p>}
+          </div>
+          <div className="actions">
+            {child && !expired && link.status === "awaiting_student" && <button type="button" disabled={busy} onClick={() => void update(link.id, "confirm")}>Разрешить доступ родителю</button>}
+            {parent && link.status === "active" && <Link className="button" href={`/family/${link.student_id}`}>Кабинет ребёнка<Icon name="arrow" size={17}/></Link>}
+            {teacher && <Link className="inline-link" href={relation ? `/calendar/planner?relation=${relation.id}` : "/calendar/planner"}>Рабочий план</Link>}
+            {link.status !== "revoked" && (!teacher || pending) && <button type="button" className="secondary" disabled={busy} onClick={() => void update(link.id, "revoke")}>{pending ? "Отменить приглашение" : "Отозвать доступ"}</button>}
+          </div>
+        </article>;
+      })}</div>
+      <ReviewPager page={data.page} label="Страницы семейных связей" change={setOffset}/>
+    </>}
+  </section>;
 }
-function TeacherNotes(){const[studentID,setStudentID]=useState("");return <section className="family-section"><h2>Комментарии для родителей</h2><StudentPicker value={studentID} change={setStudentID}/>{studentID?<NoteEditor key={studentID} studentID={studentID}/>:null}</section>;}
+
+function GuardianForm({studentID, onCreated}: {studentID?: string; onCreated: () => void}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const [invite, setInvite] = useState("");
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    const form = e.currentTarget;
+    const email = String(new FormData(form).get("email") ?? "");
+    setBusy(true);
+    setError(undefined);
+    setInvite("");
+    try {
+      const result = studentID ? await familyApi.requestGuardian(studentID, email) : await familyApi.invite(email);
+      setInvite(new URL(parseGuardianInvite(result).accept_url, location.origin).href);
+      form.reset();
+      onCreated();
+    } catch (e) { setError(e); } finally { setBusy(false); }
+  }
+
+  return <>
+    <form className="family-invite-form" onSubmit={submit}>
+      <label>Email родителя<input type="email" name="email" autoComplete="off" maxLength={254} required/></label>
+      {studentID ? <p className="muted">Ученик подтвердит запрос в разделе «Семья». Родителю передайте личную ссылку.</p> :
+        <label className="family-consent"><input type="checkbox" required/><span>Разрешаю просмотр моего расписания, заданий и учебных результатов.</span></label>}
+      <button type="submit" disabled={busy}>{busy ? "Создаём…" : studentID ? "Пригласить родителя" : "Создать приглашение"}<Icon name="plus" size={17}/></button>
+    </form>
+    {error ? <FamilyError error={error}/> : null}
+    {invite && <div className="family-invite-created" role="status">
+      <label>Личная ссылка для родителя<input readOnly value={invite} onFocus={e => e.currentTarget.select()}/></label>
+      <button className="secondary" type="button" onClick={() => void navigator.clipboard.writeText(invite).catch(setError)}>Скопировать ссылку</button>
+      {!studentID && <Link href={invite}>Открыть приглашение<Icon name="arrow" size={17}/></Link>}
+    </div>}
+  </>;
+}
+
 function NoteEditor({studentID}:{studentID:string}){
  const[revision,setRevision]=useState(0),[offset,setOffset]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>(),[data,setData]=useState<{key:string;page?:CatalogPage<GuardianNote>;error?:unknown}>({key:""});const key=`${revision}:${offset}`,pending=useRef<{body:string;id:string}|undefined>(undefined);
  useEffect(()=>{const c=new AbortController();familyApi.notes(studentID,offset,c.signal).then(parseGuardianNotes).then(page=>{if(!c.signal.aborted)setData({key,page});}).catch((error:unknown)=>{if(!c.signal.aborted)setData({key,error});});return()=>c.abort();},[studentID,offset,key]);

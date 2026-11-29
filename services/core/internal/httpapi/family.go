@@ -13,6 +13,8 @@ import (
 
 func (s *Server) familyRoutes(r chi.Router) {
 	r.Get("/api/v1/family/links", s.guardianLinks)
+	r.Post("/api/v1/family/students/{studentID}/requests", s.requestGuardianInvitation)
+	r.Post("/api/v1/family/links/{linkID}/confirm", s.confirmGuardianRequest)
 	r.Post("/api/v1/family/invitations", s.createGuardianInvitation)
 	r.Post("/api/v1/family/invitations/preview", s.guardianInvitation)
 	r.Post("/api/v1/family/invitations/accept", s.guardianInvitation)
@@ -22,6 +24,12 @@ func (s *Server) familyRoutes(r chi.Router) {
 	r.Post("/api/v1/family/notes", s.guardianNote)
 	r.Get("/api/v1/family/students/{studentID}/notes", s.guardianNotes)
 	r.Post("/api/v1/family/notes/{noteID}/withdraw", s.withdrawGuardianNote)
+	r.Get("/api/v1/family/students/{studentID}/billing", s.familyBilling)
+	r.Get("/api/v1/family/relations/{relationID}/payments", s.familyPaymentHistory)
+	r.Post("/api/v1/family/relations/{relationID}/payments", s.requestFamilyPayment)
+	r.Get("/api/v1/family/payments/pending", s.pendingFamilyPayments)
+	r.Get("/api/v1/family/payments/{paymentID}/receipt", s.familyPaymentReceipt(false))
+	r.Patch("/api/v1/family/payments/{paymentID}", s.decideFamilyPayment)
 }
 func (s *Server) guardianNotes(w http.ResponseWriter, r *http.Request) {
 	u, e := s.currentUser(r)
@@ -64,6 +72,39 @@ func (s *Server) createGuardianInvitation(w http.ResponseWriter, r *http.Request
 	}
 	link, token, e := s.store.CreateGuardianInvitation(r.Context(), u, in)
 	catalogRespond(w, 201, map[string]any{"link": link, "accept_url": "/family-invite#token=" + token}, e)
+}
+func (s *Server) requestGuardianInvitation(w http.ResponseWriter, r *http.Request) {
+	u, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var in struct {
+		GuardianEmail string `json:"guardian_email"`
+	}
+	if err = decodeJSON(r, &in); err != nil {
+		WriteError(w, err)
+		return
+	}
+	link, token, err := s.store.RequestGuardianInvitation(r.Context(), u, chi.URLParam(r, "studentID"), in.GuardianEmail)
+	catalogRespond(w, 201, map[string]any{"link": link, "accept_url": "/family-invite#token=" + token}, err)
+}
+
+func (s *Server) confirmGuardianRequest(w http.ResponseWriter, r *http.Request) {
+	u, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var in struct {
+		ConfirmShare bool `json:"confirm_share"`
+	}
+	if err = decodeJSON(r, &in); err != nil || !in.ConfirmShare {
+		WriteError(w, apperr.ErrBadRequest)
+		return
+	}
+	err = s.store.ConfirmGuardianRequest(r.Context(), u, chi.URLParam(r, "linkID"))
+	catalogRespond(w, 200, map[string]string{"status": "confirmed"}, err)
 }
 func (s *Server) guardianInvitation(w http.ResponseWriter, r *http.Request) {
 	u, e := s.currentUser(r)
