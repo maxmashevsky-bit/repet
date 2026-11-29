@@ -15,27 +15,47 @@ export class ApiError extends Error {
   }
 }
 
+const requestErrors: Record<number, string> = {
+  400: "Проверьте заполненные поля и повторите попытку.",
+  401: "Сеанс завершён. Войдите снова.",
+  403: "У вас нет доступа к этому действию.",
+  404: "Данные больше недоступны.",
+  409: "Данные изменились. Обновите страницу, прежде чем повторить действие.",
+  413: "Файл или данные слишком большие.",
+  415: "Этот формат файла не поддерживается.",
+  422: "Действие недоступно в текущем состоянии.",
+  429: "Слишком много запросов. Подождите и попробуйте снова.",
+};
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init.headers ?? {})
-    },
-    cache: "no-store"
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(init.headers ?? {})
+      },
+      cache: "no-store"
+    });
+  } catch (cause) {
+    if (init.signal?.aborted) throw cause;
+    throw new ApiError("Проверьте подключение к интернету и повторите попытку.", 0);
+  }
+  const payload: unknown = await response.json().catch(error => {
+    if (init.signal?.aborted) throw error;
+    if (response.ok && response.status !== 204) throw new ApiError("Сервис временно недоступен. Повторите попытку позже.", 502);
+    return undefined;
   });
-  const payload = (await response.json().catch(() => ({}))) as unknown;
   if (!response.ok) {
-    let message = "Не удалось выполнить запрос";
     let code: string | undefined;
     if (typeof payload === "object" && payload && "error" in payload) {
       const err = payload.error;
       if (typeof err === "object" && err && "code" in err && typeof err.code === "string") code = err.code;
-      if (typeof err === "object" && err && "message" in err && typeof err.message === "string") {
-        message = err.message;
-      }
     }
+    const message = code === "email_unverified" ? "Подтвердите электронную почту, чтобы открыть кабинет." :
+      requestErrors[response.status] ?? (response.status >= 500 ? "Сервис временно недоступен. Повторите попытку позже." : "Не удалось выполнить запрос.");
     const retryAfter = response.headers.get("Retry-After");
     const retryAt = retryAfter === null ? NaN : /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
     throw new ApiError(message, response.status, code, Number.isFinite(retryAt) ? retryAt : undefined);

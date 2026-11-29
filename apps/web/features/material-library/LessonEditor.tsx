@@ -39,6 +39,29 @@ function exerciseInput(value: ExerciseDraft): ExerciseInput {
 }
 function exerciseSignature(value: ExerciseDraft) { return JSON.stringify([value.kind, value.prompt, value.optionsText, value.difficulty, value.position, value.answer, value.explanation, value.configText, value.hintsText??"",value.media??[]]); }
 function previewConfig(value: string) { try { return JSON.parse(value) as Record<string, unknown>; } catch { return undefined; } }
+
+function VisualSettings({kind, value, change}: {kind: Exercise["kind"]; value: string; change: (value: string) => void}) {
+  const config = previewConfig(value);
+  const fields = kind === "number_line" ? [
+    {key: "min", label: "Начало отрезка", min: -1000, max: 1000},
+    {key: "max", label: "Конец отрезка", min: -1000, max: 1000},
+    {key: "step", label: "Шаг", min: 1, max: 100},
+  ] : kind === "grid_select" ? [
+    {key: "rows", label: "Строки", min: 1, max: 8},
+    {key: "columns", label: "Столбцы", min: 1, max: 8},
+  ] : [];
+  const raw = <label>Настройки задания (JSON)<textarea rows={8} value={value} maxLength={32000} spellCheck={false} onChange={event => change(event.target.value)} /></label>;
+  if (!fields.length) return raw;
+  return <>
+    <div className="visual-setting-fields">
+      {fields.map(field => <label key={field.key}>{field.label}<input type="number" min={field.min} max={field.max} step={1}
+        value={typeof config?.[field.key] === "number" ? String(config[field.key]) : ""}
+        onChange={event => change(JSON.stringify({...config, [field.key]: event.target.value === "" ? null : event.target.valueAsNumber}, null, 2))} /></label>)}
+    </div>
+    <details className="editor-advanced"><summary>Расширенные настройки</summary>{raw}</details>
+  </>;
+}
+
 function topicChain(id: string, topics: Topic[]) {
   const chain: Topic[] = [];
   const seen = new Set<string>();
@@ -129,6 +152,16 @@ function EditorSession({ initial }: { initial: EditorData }) {
     change({ topic_id: "", ...(selected ? { track: selected.track, grade_min: selected.grade_min, grade_max: selected.grade_max, difficulty: selected.difficulty } : {}) });
   }
   function updateExercise(clientID: string, patch: Partial<ExerciseDraft>) { setExercises((items) => items.map((item) => item.clientID === clientID ? { ...item, ...patch } : item)); setMessage(""); }
+  function moveExercise(index: number, direction: number) {
+    setExercises(items => {
+      const next = index + direction;
+      if (next < 0 || next >= items.length) return items;
+      const ordered = [...items];
+      [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
+      return ordered.map((item, position) => item.position === position ? item : {...item, position});
+    });
+    setMessage("");
+  }
   function validate() {
     parseExample(fields.example);
     if (!courseID || !fields.topic_id || !fields.title.trim()) throw new Error("Выберите курс и тему, заполните название урока.");
@@ -263,9 +296,18 @@ function EditorSession({ initial }: { initial: EditorData }) {
   return <section className="material-editor">
     <Link href="/tasks/library" className="inline-link arrow-link material-back"><Icon name="arrow" className="back" size={17} />В библиотеку</Link>
     {id?<PDFSourcePanel lessonID={id} dirty={dirty||busy} refreshKey={saved+exercises.map(e=>e.saved??"").join("")} onPageReviewed={()=>{revisionRef.current++;setPendingPublication(true);}} onExplanation={text=>change({content:fields.content?`${fields.content}\n\n${text}`:text})} onAdd={(prompt,kind,media)=>setExercises(items=>[...items,{clientID:crypto.randomUUID(),kind,prompt,media,configText:"{}",optionsText:"",difficulty:fields.difficulty,position:Math.min(1000000,Math.max(-1,...items.map(e=>e.position))+1),answer:"",explanation:""}])}/>:null}
-    <form ref={form} onSubmit={save}>
+    <form ref={form} onSubmit={save} aria-busy={busy}>
       <header className="material-page-heading"><div><p className="material-kicker">{dirty ? "Есть несохранённые изменения" : "Черновик"}</p><h1>{id ? "Редактирование урока" : "Новый урок"}</h1></div><div className="actions"><button type="submit" className="secondary" disabled={busy || conflict}>{busy ? "Сохраняем…" : "Сохранить черновик"}</button><button type="button" disabled={!canPublish} onClick={preparePublication}>Опубликовать<Icon name="arrow" size={18} /></button></div></header>
-      <div className="material-editor-tabs" role="tablist" aria-label="Режим редактора"><button type="button" role="tab" id="material-edit-tab" aria-selected={mode === "edit"} aria-controls="material-editor-panel" disabled={busy} onClick={() => setMode("edit")}>Редактирование</button><button type="button" role="tab" id="material-preview-tab" aria-selected={mode === "preview"} aria-controls="material-editor-panel" disabled={busy} onClick={() => setMode("preview")}><Icon name="eye" size={18} />Предпросмотр</button></div>
+      <div className="material-editor-tabs" role="tablist" aria-label="Режим редактора" onKeyDown={event => {
+        if (busy || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? "edit" : event.key === "End" ? "preview" : mode === "edit" ? "preview" : "edit";
+        setMode(next);
+        event.currentTarget.querySelector<HTMLButtonElement>(`#material-${next}-tab`)?.focus();
+      }}>
+        <button type="button" role="tab" id="material-edit-tab" aria-selected={mode === "edit"} aria-controls="material-editor-panel" tabIndex={mode === "edit" ? 0 : -1} disabled={busy} onClick={() => setMode("edit")}>Редактирование</button>
+        <button type="button" role="tab" id="material-preview-tab" aria-selected={mode === "preview"} aria-controls="material-editor-panel" tabIndex={mode === "preview" ? 0 : -1} disabled={busy} onClick={() => setMode("preview")}><Icon name="eye" size={18} />Предпросмотр</button>
+      </div>
       {error ? <LibraryError error={error} /> : null}{message ? <p className="material-success" role="status"><Icon name="check" size={18} />{message}</p> : null}
       {conflict ? <button type="button" className="secondary" onClick={reloadDraft}>Загрузить актуальный черновик</button> : null}
       <div id="material-editor-panel" role="tabpanel" aria-labelledby={mode === "edit" ? "material-edit-tab" : "material-preview-tab"}>
@@ -276,9 +318,13 @@ function EditorSession({ initial }: { initial: EditorData }) {
           <section className="material-editor-section"><h2>Содержание урока</h2><label>Текст урока<textarea aria-label="Текст урока" rows={12} value={fields.content} onChange={(e) => change({ content: e.target.value })} maxLength={250000} /></label></section>
           <ExampleEditor value={fields.example} change={example=>change({example})}/>
           <section className="material-editor-section"><div className="material-results-heading"><h2>Упражнения <span>{exercises.length}</span></h2><button type="button" className="secondary" onClick={() => setExercises((items) => [...items, { clientID: crypto.randomUUID(), kind: "text", configText: "{}", prompt: "", optionsText: "", difficulty: 1, position: Math.min(1000000, Math.max(-1, ...items.map((item) => item.position)) + 1), answer: "", explanation: "" }])}><Icon name="plus" size={17} />Добавить упражнение</button></div>
-            {!exercises.length ? <p className="muted">Упражнений пока нет.</p> : exercises.map((exercise, index) => <div className="material-exercise-editor" key={exercise.clientID}><div className="material-results-heading"><h3>Упражнение {index + 1}</h3>{!exercise.id ? <button type="button" className="icon-button" aria-label={`Удалить несохранённое упражнение ${index + 1}`} title="Удалить несохранённое упражнение" disabled={exercise.pendingCreate} onClick={() => setExercises((items) => items.filter((item) => item.clientID !== exercise.clientID))}><Icon name="close" size={18} /></button> : null}</div><div className="material-two-fields"><label>Тип упражнения<Select aria-label="Тип упражнения" value={exercise.kind} onChange={(e) => updateExercise(exercise.clientID, { kind: e.target.value as Exercise["kind"], answer: "", configText: JSON.stringify(defaultVisualConfig(e.target.value), null, 2) })}>{Object.entries(exerciseRegistry).map(([kind, entry]) => <option key={kind} value={kind}>{entry.label}</option>)}</Select></label><label>Сложность упражнения<Select aria-label="Сложность упражнения" value={exercise.difficulty} onChange={(e) => updateExercise(exercise.clientID, { difficulty: Number(e.target.value) })}>{difficultyLabels.slice(1).map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></label></div><label>Условие упражнения<textarea aria-label="Условие упражнения" rows={3} value={exercise.prompt} onChange={(e) => updateExercise(exercise.clientID, { prompt: e.target.value })} maxLength={20000} required /></label>
+            {!exercises.length ? <p className="muted">Упражнений пока нет.</p> : exercises.map((exercise, index) => <div className="material-exercise-editor" key={exercise.clientID}><div className="material-results-heading"><h3>Упражнение {index + 1}</h3><div className="editor-order">
+                <button type="button" className="secondary" disabled={index === 0} aria-label={`Выше: упражнение ${index + 1}`} onClick={() => moveExercise(index, -1)}>↑</button>
+                <button type="button" className="secondary" disabled={index === exercises.length - 1} aria-label={`Ниже: упражнение ${index + 1}`} onClick={() => moveExercise(index, 1)}>↓</button>
+                </div>{!exercise.id ? <button type="button" className="icon-button" aria-label={`Удалить несохранённое упражнение ${index + 1}`} title="Удалить несохранённое упражнение" disabled={exercise.pendingCreate} onClick={() => setExercises((items) => items.filter((item) => item.clientID !== exercise.clientID))}><Icon name="close" size={18} /></button> : null}</div><div className="material-two-fields"><label>Тип упражнения<Select aria-label="Тип упражнения" value={exercise.kind} onChange={(e) => updateExercise(exercise.clientID, { kind: e.target.value as Exercise["kind"], answer: "", configText: JSON.stringify(defaultVisualConfig(e.target.value), null, 2) })}>{Object.entries(exerciseRegistry).map(([kind, entry]) => <option key={kind} value={kind}>{entry.label}</option>)}</Select></label><label>Сложность упражнения<Select aria-label="Сложность упражнения" value={exercise.difficulty} onChange={(e) => updateExercise(exercise.clientID, { difficulty: Number(e.target.value) })}>{difficultyLabels.slice(1).map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></label></div><label>Условие упражнения<textarea aria-label="Условие упражнения" rows={3} value={exercise.prompt} onChange={(e) => updateExercise(exercise.clientID, { prompt: e.target.value })} maxLength={20000} required /></label>
               {exercise.media?.map((m,i)=><div className="pdf-attached-figure" key={m.asset_id}><img src={`/api/v1/pdf-assets/${m.asset_id}`} alt={m.alt}/><label>Описание рисунка<input aria-label={`Описание рисунка ${i+1}`} value={m.alt} maxLength={1000} required onChange={e=>updateExercise(exercise.clientID,{media:exercise.media?.map((v,n)=>n===i?{...v,alt:e.target.value}:v)})}/></label><button type="button" className="icon-button" aria-label={`Убрать рисунок ${i+1}`} title="Убрать рисунок" onClick={()=>updateExercise(exercise.clientID,{media:exercise.media?.filter(v=>v.asset_id!==m.asset_id)})}><Icon name="close" size={18}/></button></div>)}
-              {isVisual(exercise.kind) ? <label>Настройки задания (JSON)<textarea aria-label="Настройки задания (JSON)" rows={8} value={exercise.configText} maxLength={32000} spellCheck={false} onChange={(event) => updateExercise(exercise.clientID, { configText: event.target.value, answer: "" })} required /></label> : null}
+              {isVisual(exercise.kind) ? <VisualSettings kind={exercise.kind} value={exercise.configText}
+                change={configText => updateExercise(exercise.clientID, {configText, answer: ""})} /> : null}
               {exercise.kind === "single_choice" || exercise.kind === "multiple_choice" ? <label>Варианты ответа, каждый с новой строки<textarea aria-label="Варианты ответа, каждый с новой строки" rows={4} value={exercise.optionsText} onChange={(e) => updateExercise(exercise.clientID, { optionsText: e.target.value })} required /></label> : null}
               <div className="material-private-key"><div className="material-kicker"><Icon name="lock" size={16} />Закрытый ключ</div><ExerciseKeyFields kind={exercise.kind} config={previewConfig(exercise.configText)} options={options(exercise)} answer={exercise.answer} change={(answer) => updateExercise(exercise.clientID, { answer })} /><label>Закрытое пояснение<textarea aria-label="Закрытое пояснение" rows={2} value={exercise.explanation} onChange={(e) => updateExercise(exercise.clientID, { explanation: e.target.value })} maxLength={10000} /></label><label>Подсказки (по одной на строку)<textarea aria-label="Подсказки" rows={3} value={exercise.hintsText??""} onChange={(e)=>updateExercise(exercise.clientID,{hintsText:e.target.value})} maxLength={20000} /></label></div>
             </div>)}

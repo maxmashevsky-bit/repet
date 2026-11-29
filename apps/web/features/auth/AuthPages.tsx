@@ -84,7 +84,7 @@ export function RegisterPage() {
           <input type="checkbox" checked={acceptTerms} onChange={(event) => setAcceptTerms(event.target.checked)} />
           <span>Я принимаю <Link href="/terms">условия использования</Link> и <Link href="/privacy">политику конфиденциальности</Link></span>
         </label>
-        {error ? <p className="field-error">{error}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
         <button type="submit" disabled={loading || !acceptTerms}>{loading ? "Создаём..." : "Создать аккаунт"}</button>
       </form>
       <p className="centered"><Link className="button secondary" href={loginHref}>Уже есть аккаунт? Войти</Link></p>
@@ -122,7 +122,7 @@ export function LoginPage() {
       <form onSubmit={submit} className="form-stack">
         <label>Электронная почта<input autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} type="email" required /></label>
         <label>Пароль<input autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} type="password" required /></label>
-        {error ? <p className="field-error">{error}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
         <button type="submit" disabled={loading}>{loading ? "Входим..." : "Войти"}</button>
       </form>
       <p className="centered"><Link href="/forgot-password">Забыли пароль?</Link></p>
@@ -153,7 +153,7 @@ export function ForgotPasswordPage() {
       {done ? <p className="notice">Запрос принят. Если адрес связан с аккаунтом, проверьте почту и папку «Спам». Ранее полученный код действует 30 минут. <Link href="/reset-password">Ввести код</Link></p> : null}
       <form onSubmit={submit} className="form-stack">
         <label>Электронная почта<input autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} type="email" required /></label>
-        {error ? <p className="field-error">{error}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
         <button type="submit">Отправить инструкцию</button>
       </form>
     </PublicShell>
@@ -184,7 +184,7 @@ export function ResetPasswordPage() {
       <form onSubmit={submit} className="form-stack">
         <label>Код восстановления<input autoComplete="one-time-code" value={token} onChange={(event) => setToken(event.target.value)} required /></label>
         <label>Новый пароль<input autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} type="password" minLength={8} required /></label>
-        {error ? <p className="field-error">{error}</p> : null}
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
         <button type="submit">Сохранить пароль</button>
       </form>
     </PublicShell>

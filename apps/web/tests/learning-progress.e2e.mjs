@@ -32,30 +32,57 @@ test("learning: three answers survive a closed tab, pinned version, hints, histo
  const context=await browser.newContext({storageState:await student.storageState(),viewport:{width:1440,height:1000}});
  const errors=[],keyRequests=[];function watch(p){p.on("pageerror",e=>errors.push(e.message));p.on("request",r=>{if(r.url().includes("answer-keys"))keyRequests.push(r.url());});}
  page=await context.newPage();watch(page);const url=`${baseURL}/tasks/library/${lesson.id}`;await page.goto(url);
- await expect(page.locator(".engine-exercise")).toHaveCount(5);await expect(page.locator("body")).not.toContainText("RepetHint:");
- const originalRun=await page.locator(".learning-progress").getAttribute("data-learning-id");
- const solve=async(index,answer,status="Верно")=>{const region=page.locator(".engine-exercise").nth(index);await region.getByRole("textbox").fill(answer);await region.getByRole("button",{name:index===4?"Отправить преподавателю":"Проверить ответ",exact:true}).click();await expect(region.locator(".engine-status")).toHaveText(status);};
- await solve(0,"9","Неверно");await page.getByRole("button",{name:"Подсказка 0 / 2",exact:true}).click();await expect(page.getByText("RepetHint: начни с единицы.",{exact:false})).toBeVisible();
- await solve(0,"1");await solve(1,"2");await solve(2,"3");await expect(page.locator(".learning-counts")).toContainText("3 / 5");
- await expect(page.getByRole("button",{name:"Завершить урок",exact:true})).toBeDisabled();await page.close();
+ const player=()=>page.getByRole("region",{name:"Прохождение урока"});
+ const next=async number=>{
+  await page.getByRole("button",{name:"Продолжить",exact:true}).click();
+  await expect(page.locator(".player-step-heading")).toHaveText(`Задача ${number}`);
+ };
+ const select=async number=>{
+  await page.getByRole("navigation",{name:"Шаги урока"}).getByRole("button",{name:new RegExp(`Задача ${number}$`)}).click();
+  await expect(page.locator(".player-step-heading")).toHaveText(`Задача ${number}`);
+ };
+ const solve=async(answer,status="Верно")=>{
+  const region=page.locator(".engine-exercise");
+  await region.getByRole("textbox").fill(answer);
+  await region.getByRole("button",{name:status.startsWith("Требует")?"Отправить преподавателю":"Проверить ответ",exact:true}).click();
+  await expect(region.locator(".engine-status")).toHaveText(status);
+ };
+ await page.getByRole("button",{name:"Начать урок",exact:true}).click();await next(1);
+ await expect(page.locator("body")).not.toContainText("RepetHint:");
+ const originalRun=await player().getAttribute("data-learning-id");
+ await solve("9","Неверно");await page.getByRole("button",{name:"Подсказка 0 / 2",exact:true}).click();await expect(page.getByText("RepetHint: начни с единицы.",{exact:false})).toBeVisible();
+ await solve("1");await next(2);await solve("2");await next(3);await solve("3");
+ await next(4);await page.close();
  // A new publication must not replace the learner's unfinished version.
  const updated=await call(teacher,"PUT",lp,{...input,content:"Новая версия урока.",expected_revision:exercises.at(-1).draft_revision});
  const updatedExercise=await call(teacher,"PUT",lp+`/exercises/${exercises[3].id}`,{expected_revision:updated.draft_revision,kind:"numeric",prompt:"Введите 40.",difficulty:1,position:3,options:[],answer_key:{answer:"40"}});
  await call(teacher,"POST",lp+"/publish",{expected_revision:updatedExercise.draft_revision});
  page=await context.newPage();watch(page);await page.goto(url);
- await expect(page.locator(".learning-progress")).toHaveAttribute("data-learning-id",originalRun);
- await expect(page.locator(".engine-correct")).toHaveCount(3);await expect(page.locator(".material-prose")).toHaveText(input.content);
- for(let i=0;i<3;i++)await expect(page.locator(".engine-exercise").nth(i).getByRole("textbox")).toHaveValue(String(i+1));
- await solve(3,"4");await solve(4,"Подробное решение ученика.","Требует проверки преподавателем");
+ await expect(player()).toHaveAttribute("data-learning-id",originalRun);
+ await expect(page.locator(".player-step-heading")).toHaveText("Задача 4");
+ const nav=page.getByRole("navigation",{name:"Шаги урока"});
+ await nav.getByRole("button",{name:/Объяснение/}).click();await expect(page.locator(".material-prose")).toHaveText(input.content);
+ for(let i=1;i<=3;i++){
+  await select(i);
+  await expect(page.locator(".engine-exercise").getByRole("textbox")).toHaveValue(String(i));
+  await expect(page.locator(".engine-status")).toHaveText("Верно");
+ }
+ await select(4);await expect(page.locator(".engine-exercise")).toContainText("Введите 4.");await solve("4");
+ await next(5);await solve("Подробное решение ученика.","Требует проверки преподавателем");
  await page.getByRole("button",{name:"Завершить урок",exact:true}).click();await expect(page.getByRole("heading",{name:"Урок завершён",exact:true})).toBeVisible();
  const history=page.locator(".learning-history").first();await expect(history.locator(".learning-history-item")).toHaveCount(6);await expect(history).toContainText("Неверно");await expect(history).toContainText("Подсказок: 1");
  const attempts=await call(teacher,"GET",lp+"/attempts?limit=100&offset=0");const manual=attempts.items.find(a=>a.kind==="long_text");assert.ok(manual);
- await call(teacher,"PUT",lp+`/attempts/${manual.id}/review`,{status:"correct",feedback:"Решение принято."});await page.getByRole("button",{name:"Обновить результаты",exact:true}).click();await expect(page.locator(".engine-correct")).toHaveCount(5);
+ await call(teacher,"PUT",lp+`/attempts/${manual.id}/review`,{status:"correct",feedback:"Решение принято."});await page.getByRole("button",{name:"Обновить результаты",exact:true}).click();
+ await expect(page.locator(".learning-counts div").filter({hasText:"Верно"}).locator("dd")).toHaveText("5");
  await page.screenshot({path:artifacts+"completed-desktop.png",fullPage:true});
  await page.setViewportSize({width:375,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:artifacts+"completed-mobile.png",fullPage:true});
- await page.getByRole("button",{name:"Пройти заново",exact:true}).click();await expect(page.locator(".learning-progress")).not.toHaveAttribute("data-learning-id",originalRun);
- await expect(page.locator(".learning-counts")).toContainText("0 / 5");await expect(page.locator(".material-prose")).toHaveText("Новая версия урока.");
- await expect(page.locator(".learning-history").last()).toContainText("Прохождение 1");await expect(page.locator("body")).not.toContainText("PRIVATE-ANSWER");
- await page.getByRole("button",{name:"История прохождения 1",exact:true}).click();await expect(page.getByRole("region",{name:"Ответы прошлого прохождения"})).toContainText("Подробное решение ученика.");
+ await page.getByRole("button",{name:"Пройти ещё раз",exact:true}).click();
+ await expect(player()).toBeVisible();await expect(player()).not.toHaveAttribute("data-learning-id",originalRun);
+ await expect(page.locator(".material-prose")).toHaveText("Новая версия урока.");
+ const restarted=await call(student,"GET",lp+"/learning-attempts/current");
+ assert.equal(restarted.attempt.answered_exercises,0);
+ const savedAnswers=await call(student,"GET",lp+`/learning-attempts/${originalRun}/answers?limit=20&offset=0`);
+ assert.ok(savedAnswers.items.some(answer=>answer.answer.value==="Подробное решение ученика."));
+ await expect(page.locator("body")).not.toContainText("PRIVATE-ANSWER");
  assert.deepEqual(errors,[]);assert.deepEqual(keyRequests,[]);
 });

@@ -28,6 +28,10 @@ const nav = [
   { href: "/tasks", label: "Задания" }
 ];
 
+function currentSection(pathname: string, href: string) {
+  return pathname === href ? "page" : pathname.startsWith(href + "/") ? "location" : undefined;
+}
+
 export function useWorkspace() {
   const value = useContext(Context);
   if (!value) throw new Error("useWorkspace must be used inside AppShell");
@@ -37,7 +41,10 @@ export function useWorkspace() {
 export function AppShell({ children }: { children: ReactNode }) {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const drawer = useRef<HTMLDialogElement>(null);
   const pathname = usePathname();
   const router = useRouter();
   const notificationEpoch=useRef(0),conversationEpoch=useRef(0),dashboardEpoch=useRef(0);
@@ -49,7 +56,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       const next=await productApi.dashboard();
       if(generation===dashboardEpoch.current)setDashboard(previous=>({...next,notifications:notifications===notificationEpoch.current||!previous?next.notifications:previous.notifications,conversations:conversations===conversationEpoch.current||!previous?next.conversations:previous.conversations}));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось загрузить данные");
+      if (generation === dashboardEpoch.current) {
+        setError(err instanceof Error ? err.message : "Не удалось загрузить данные");
+        setSessionExpired(err instanceof ApiError && err.status === 401);
+      }
     }
   }
 
@@ -71,11 +81,21 @@ export function AppShell({ children }: { children: ReactNode }) {
           return;
         }
         setError(err instanceof Error ? err.message : "Не удалось загрузить данные");
+        setSessionExpired(err instanceof ApiError && err.status === 401);
       }
     }
     void load();
     return () => { active = false; };
-  }, [router]);
+  }, [router, loadAttempt]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1181px)");
+    function closeOnDesktop(event: MediaQueryListEvent) {
+      if (event.matches) drawer.current?.close();
+    }
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
 
   usePolling(async(signal)=>{
     const generation=notificationEpoch.current;
@@ -103,15 +123,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const unread = useMemo(() => dashboard?.notifications.filter((item) => !item.read_at).length ?? 0, [dashboard]);
 
   if (!dashboard && !error) {
-    return <div className="full-state">Загружаем «Репет»...</div>;
+    return <main className="full-state"><p role="status">Загружаем кабинет…</p></main>;
   }
 
   if (!dashboard) {
     return (
       <main className="full-state">
         <h1>Не удалось открыть кабинет</h1>
-        <p>{error}</p>
-        <Link className="button" href="/login">Войти заново</Link>
+        <p role="alert">{error}</p>
+        {sessionExpired ? <Link className="button" href="/login">Войти заново</Link> :
+          <button type="button" onClick={() => { setError(""); setLoadAttempt(value => value + 1); }}>Повторить</button>}
       </main>
     );
   }
@@ -124,47 +145,57 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Brand href={dashboardPath} />
           <nav className="top-nav" aria-label="Главное меню">
             {nav.map((item) => (
-              <Link key={item.href} href={item.href} className={pathname === item.href || pathname.startsWith(item.href + "/") ? "active" : ""}>
+              <Link key={item.href} href={item.href} aria-current={currentSection(pathname, item.href)} className={currentSection(pathname, item.href) ? "active" : ""}>
                 {item.label}
               </Link>
             ))}
           </nav>
           <div className="header-actions">
             <NotificationsPopover unread={unread} />
-            <Link href="/settings" className="profile-link" title={dashboard.user.display_name} aria-label={`Профиль: ${dashboard.user.display_name}`}>
+            <Link href="/settings" className="profile-link" title={dashboard.user.display_name} aria-label={`Профиль: ${dashboard.user.display_name}`} aria-current={currentSection(pathname, "/settings")}>
               <span className="avatar" aria-hidden="true">{dashboard.user.display_name.slice(0, 1)}</span>
               <span className="profile-copy">
                 <strong>{dashboard.user.display_name}</strong>
-                <small>{dashboard.user.role === "tutor" ? "Преподаватель" : "Ученик"}</small>
+                <small>{dashboard.user.role === "tutor" ? "Преподаватель" : dashboard.user.role === "admin" ? "Администратор" : "Личный кабинет"}</small>
               </span>
               <Icon name="chevron" size={17} />
             </Link>
-            <button className="icon-button mobile-only" type="button" aria-label="Открыть меню" onClick={() => setMenuOpen(true)}>
+            <button className="icon-button mobile-only" type="button" aria-label="Открыть меню" aria-haspopup="dialog" aria-controls="workspace-mobile-menu" aria-expanded={menuOpen} onClick={event => {
+              event.currentTarget.focus({ preventScroll: true });
+              drawer.current?.showModal();
+              setMenuOpen(true);
+            }}>
               <Icon name="menu" />
             </button>
           </div>
         </header>
 
-        {menuOpen ? (
-          <div className="drawer-layer" role="presentation" onClick={() => setMenuOpen(false)}>
-            <aside className="drawer" role="dialog" aria-modal="true" aria-label="Мобильное меню" onClick={(event) => event.stopPropagation()}>
-              <button className="icon-button drawer-close" type="button" aria-label="Закрыть меню" onClick={() => setMenuOpen(false)}><Icon name="close" /></button>
-              {nav.map((item) => (
-                <Link key={item.href} href={item.href} onClick={() => setMenuOpen(false)}>
-                  {item.label}
-                </Link>
-              ))}
-              <Link href="/settings" onClick={() => setMenuOpen(false)}>Настройки</Link>
-              <button type="button" onClick={logout}>Выйти</button>
-            </aside>
-          </div>
-        ) : null}
+        <dialog id="workspace-mobile-menu" className="drawer" ref={drawer} aria-label="Мобильное меню" onClose={() => setMenuOpen(false)}
+          onClick={event => {
+            if (event.target !== event.currentTarget) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (event.clientX < bounds.left || event.clientX > bounds.right) event.currentTarget.close();
+          }}>
+          <button className="icon-button drawer-close" type="button" aria-label="Закрыть меню" onClick={() => drawer.current?.close()}><Icon name="close" /></button>
+          <nav aria-label="Главное меню">
+            {nav.map(item => <Link key={item.href} href={item.href} aria-current={currentSection(pathname, item.href)} onClick={() => drawer.current?.close()}>
+              {item.label}
+            </Link>)}
+            <Link href="/settings" aria-current={currentSection(pathname, "/settings")} onClick={() => drawer.current?.close()}>Настройки</Link>
+          </nav>
+          <button type="button" className="secondary" onClick={() => {
+            void logout().catch(() => {
+              drawer.current?.close();
+              setError("Не удалось выйти. Повторите попытку в настройках.");
+            });
+          }}>Выйти</button>
+        </dialog>
 
-        <main id="content" className="content-shell">
+        <main id="content" className="content-shell" tabIndex={-1}>
           {error ? (
-            <div className="notice error">
+            <div className="notice error" role="alert">
               {error}
-              <button type="button" onClick={refresh}>Повторить</button>
+              {sessionExpired ? <Link className="button" href="/login">Войти заново</Link> : <button type="button" onClick={refresh}>Повторить</button>}
             </div>
           ) : null}
           {children}

@@ -20,7 +20,8 @@ export function DashboardPage() {
 function LessonHero() {
   const { dashboard } = useWorkspace();
   const now = new Date();
-  const lesson = dashboard.lessons.filter((item) => new Date(item.ends_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
+  const lesson = dashboard.lessons.filter(item => item.status === "scheduled" && Date.parse(item.ends_at) > now.getTime())
+    .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at))[0];
 
   return (
     <article className="hero-card dashboard-hero">
@@ -28,13 +29,9 @@ function LessonHero() {
       <div className="hero-content">
         <p className="eyebrow">Ближайшее занятие</p>
         <h2>{lesson?.title ?? "Расписание свободно"}</h2>
-        {lesson ? (
-          <>
-            <p className="hero-meta"><Icon name="calendar" size={19} />{formatDateTime(lesson.starts_at, dashboard.user.timezone)}</p>
-          </>
-        ) : <p className="hero-topic">Ближайших занятий пока нет.</p>}
+        {lesson ? <p className="hero-meta"><Icon name="calendar" size={19} />{formatDateTime(lesson.starts_at, dashboard.user.timezone)}</p> : null}
         <div className="actions hero-actions">
-          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
+          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}&lesson=${lesson.id}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
           <Link className="button hero-secondary" href="/messages">Написать преподавателю</Link>
         </div>
       </div>
@@ -92,20 +89,20 @@ function WeekStrip() {
 
 function StudentDashboard() {
   const { dashboard } = useWorkspace();
-  const currentTask = dashboard.assignments.find((item) => item.status === "assigned" || item.status === "revision");
+  const currentTask = dashboard.assignments.filter(item => item.status === "assigned" || item.status === "revision")
+    .sort((first, second) => Date.parse(first.due_at) - Date.parse(second.due_at))[0];
+  const checkedTask = dashboard.assignments.find(item => item.status === "done");
   const lastConversation = dashboard.conversations[0];
 
   return (
     <section className="dashboard-page">
       <div className="page-title">
         <h1>Добрый день, {dashboard.user.display_name}!</h1>
-        <p>Вот что важно сегодня</p>
       </div>
       <div className="dashboard-primary">
         <LessonHero />
         <TodayCard />
       </div>
-      <WeekStrip />
       <div className="dashboard-cards">
         <article className="panel summary-card task-summary">
           <div className="summary-heading"><span className="soft-icon terracotta-soft"><Icon name="task" /></span><h2>Нужно сделать</h2></div>
@@ -114,21 +111,26 @@ function StudentDashboard() {
               <strong className="summary-title">{currentTask.title}</strong>
               <p>{currentTask.topic}</p>
               <p className="deadline"><Icon name="clock" size={18} />До {formatDateTime(currentTask.due_at, dashboard.user.timezone)}</p>
-              <Link className="button terracotta" href={currentTask.kind==="material"||currentTask.html?`/tasks/${currentTask.id}`:`/tasks?task=${currentTask.id}`}>Продолжить <Icon name="arrow" size={18} /></Link>
+              <Link className="button terracotta" href={`/tasks/${currentTask.id}`}>{currentTask.status === "revision" ? "Доработать" : currentTask.material?.attempt ? "Продолжить" : "Открыть задание"} <Icon name="arrow" size={18} /></Link>
             </>
           ) : <p className="empty">Заданий к выполнению пока нет.</p>}
         </article>
         <article className="panel summary-card">
-          <div className="summary-heading"><span className="soft-icon"><Icon name="chat" /></span><h2>Сообщения</h2></div>
-          {lastConversation ? <><strong className="summary-title">{lastConversation.tutor_name}</strong><p>{lastConversation.last_message || "Диалог готов к общению."}</p></> : <p className="empty">Диалог появится после подтверждения связи.</p>}
-          <Link className="inline-link arrow-link" href="/messages">Открыть сообщения <Icon name="arrow" size={18} /></Link>
+          <div className="summary-heading"><span className="soft-icon"><Icon name="chart" /></span><h2>Результаты</h2></div>
+          {checkedTask ? <>
+            <strong className="summary-title">{checkedTask.title}</strong>
+            {checkedTask.score != null && <p>{checkedTask.score} из {checkedTask.max_score} баллов</p>}
+            <Link className="inline-link arrow-link" href={`/tasks/${checkedTask.id}`}>Открыть проверенную работу <Icon name="arrow" size={18} /></Link>
+          </> : <p className="empty">Проверенных работ пока нет.</p>}
+          <Link className="inline-link arrow-link" href="/tasks/review">Перейти к повторению <Icon name="arrow" size={18} /></Link>
         </article>
         <article className="panel summary-card">
-          <div className="summary-heading"><span className="soft-icon"><Icon name="chart" /></span><h2>Сейчас изучаем</h2></div>
-          <strong className="summary-title">{currentTask?.topic || "Тема пока не выбрана"}</strong>
-          <p className="muted">{currentTask?.subject || "Новые темы появятся после назначения заданий."}</p>
+          <div className="summary-heading"><span className="soft-icon"><Icon name="chat" /></span><h2>Сообщения</h2></div>
+          {lastConversation ? <><strong className="summary-title">{lastConversation.tutor_name}</strong><p>{lastConversation.last_message || "Сообщений пока нет."}</p></> : <p className="empty">Диалог появится после подтверждения связи.</p>}
+          <Link className="inline-link arrow-link" href={lastConversation ? `/messages?conversation=${lastConversation.id}` : "/messages"}>Открыть сообщения <Icon name="arrow" size={18} /></Link>
         </article>
       </div>
+      <WeekStrip />
     </section>
   );
 }
@@ -151,7 +153,10 @@ function TeacherDashboard() {
   const students = relations.filter((relation) => relation.status === "active");
 
   const [showAllStudents, setShowAllStudents] = useState(false);
-  const visibleStudents = showAllStudents ? students : students.slice(0, 4);
+  const [studentQuery, setStudentQuery] = useState("");
+  const filteredStudents = students.filter(student => (chats.get(student.student_id)?.student_name ?? "Ученик")
+    .toLocaleLowerCase("ru").includes(studentQuery.trim().toLocaleLowerCase("ru")));
+  const visibleStudents = showAllStudents ? filteredStudents : students.slice(0, 4);
 
   const work = (
     <div className={`panel ${styles.workspace}`}>
@@ -164,7 +169,7 @@ function TeacherDashboard() {
           <ul className={styles.rows}>
             {schedule.map((lesson) => (
               <li key={lesson.id}>
-                <Link className={styles.scheduleRow} href={`/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, user.timezone)}`}>
+                <Link className={styles.scheduleRow} href={`/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, user.timezone)}&lesson=${lesson.id}`}>
                   <time dateTime={lesson.starts_at}>{formatTime(lesson.starts_at, user.timezone)}</time>
                   <span className={styles.rowCopy}>
                     <strong>{lesson.title}</strong>
@@ -181,7 +186,7 @@ function TeacherDashboard() {
       <section className={styles.workspaceSection} aria-labelledby="teacher-review">
         <div className={styles.sectionHeader}>
           <h2 id="teacher-review">На проверке{review.length ? <span className={styles.count}>{review.length}</span> : null}</h2>
-          {review.length ? <Link className={styles.sectionLink} href="/tasks?status=submitted">Все работы <Icon name="arrow" size={16} /></Link> : null}
+          {review.length ? <Link className={styles.sectionLink} href="/tasks?status=submitted#review-assignments">Все работы <Icon name="arrow" size={16} /></Link> : null}
         </div>
         {review.length ? (
           <ul className={styles.rows}>
@@ -212,11 +217,12 @@ function TeacherDashboard() {
           </button>
         )}
       </div>
+      {showAllStudents ? <label className="search-field teacher-roster-search"><Icon name="search" size={18} /><input aria-label="Найти ученика" placeholder="Найти ученика" value={studentQuery} onChange={event => setStudentQuery(event.target.value)} /></label> : null}
       {students.length ? (
         <ul className={styles.rows} id="teacher-roster">
-          {visibleStudents.map((student, index) => {
+          {visibleStudents.map(student => {
             const chat = chats.get(student.student_id);
-            const name = chat?.student_name || `Ученик ${index + 1}`;
+            const name = chat?.student_name || "Ученик";
             return (
               <li key={student.id}>
                 <Link className={styles.studentRow} href={chat ? `/messages?conversation=${chat.id}` : "/messages"} aria-label={`Сообщения: ${name}`}>
@@ -232,6 +238,7 @@ function TeacherDashboard() {
           })}
         </ul>
       ) : <p className={styles.empty}>Учеников пока нет.</p>}
+      {showAllStudents && !visibleStudents.length ? <p className={styles.empty} role="status">По этому запросу учеников нет.</p> : null}
       <InviteStudent />
     </section>
   );
@@ -239,7 +246,13 @@ function TeacherDashboard() {
   return (
     <TeacherDashboardLayout
       userID={user.id}
-      heading={<><h1>Добрый день, {user.display_name}!</h1><time dateTime={today}>{todayLabel}</time></>}
+      heading={<><h1>Добрый день, {user.display_name}!</h1><time dateTime={today}>{todayLabel}</time>
+        <div className="actions teacher-quick-actions">
+          {students.length ? <Link className="button" href="/calendar?view=day&action=create"><Icon name="plus" size={18} />Добавить занятие</Link> :
+            <a className="button" href="#invite-student"><Icon name="plus" size={18} />Пригласить ученика</a>}
+          {students.length ? <Link className="button secondary" href="/tasks#create-assignment">Создать задание</Link> : null}
+        </div>
+      </>}
       sections={{ work, students: roster, tools: <TeacherTools /> }}
     />
   );

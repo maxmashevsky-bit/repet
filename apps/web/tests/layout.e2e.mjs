@@ -59,8 +59,9 @@ async function layoutIssues(page){return page.evaluate(()=>{
   if(!clipped&&(rect.right>innerWidth+1||rect.left< -1))issues.push(`${el.tagName}.${el.className}: outside viewport`);
   if(el.matches("button,.button")&&el.scrollWidth>el.clientWidth+2&&getComputedStyle(el).textOverflow!=="ellipsis")issues.push(`control overflow: ${el.textContent?.trim().slice(0,70)}`);
  }
- const composer=document.querySelector(".composer"),area=composer?.querySelector("textarea"),send=composer?.querySelector("button");
- if(area&&send&&area.getBoundingClientRect().right>send.getBoundingClientRect().left)issues.push("composer fields overlap");
+ const composer=document.querySelector(".conversation-thread:not([hidden]) .composer"),area=composer?.querySelector("textarea"),send=composer?.querySelector('button[type="submit"]'),attachment=composer?.querySelector('button[type="button"]');
+ const boxes=[attachment,area,send].filter(Boolean).map(el=>el.getBoundingClientRect()).filter(box=>box.width&&box.height);
+ if(boxes.some((box,index)=>index>0&&boxes[index-1].right>box.left+1))issues.push("composer fields overlap");
  return issues;
 });}
 async function resize(page,width){await page.setViewportSize({width,height:900});await page.evaluate(()=>scrollTo({top:0,left:0,behavior:"instant"}));await page.waitForTimeout(80);}
