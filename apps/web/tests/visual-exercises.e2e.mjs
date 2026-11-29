@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -20,7 +21,7 @@ test("visual exercises: real mouse, touch and keyboard interactions with server 
   t.after(() => Promise.all([teacherAPI.dispose(), studentAPI.dispose()]));
   async function call(api, method, url, data, status = 200) { const res = await api.fetch(url, { method, ...(data ? { data } : {}) }); assert.equal(res.status(), status, `${method} ${url}: ${await res.text()}`); return res.json(); }
   const suffix = crypto.randomUUID();
-  const register = (api, role) => call(api, "POST", "/api/v1/auth/register", { email: `${role}-${suffix}@example.test`, display_name: role === "tutor" ? "Автор визуальных задач" : "Ученик визуальных задач", password: "RepetTest123!", role, accept_terms: true }, 201);
+  const register = (api, role) => registerFixture(api, baseURL, { email: `${role}-${suffix}@example.test`, display_name: role === "tutor" ? "Автор визуальных задач" : "Ученик визуальных задач", password: "RepetTest123!", role, accept_terms: true });
   await register(teacherAPI, "tutor"); const { user: student } = await register(studentAPI, "student");
   const invitation = await call(teacherAPI, "POST", "/api/v1/invitations", { student_email: student.email }, 201);
   await call(studentAPI, "POST", `/api/v1/invitations/${invitation.token}/accept`, {}, 201);
@@ -38,8 +39,12 @@ test("visual exercises: real mouse, touch and keyboard interactions with server 
     ["geometry", "Постройте отрезки AB и BC.", { mode: "connect", rows: 5, columns: 5, points }, '["a:b","b:c"]'],
     ["geometry", "Выберите треугольник.", { mode: "select", rows: 5, columns: 5, points, objects: [{ id: "seg", label: "Отрезок AB", kind: "segment", point_ids: ["a", "b"] }, { id: "tri", label: "Треугольник", kind: "polygon", point_ids: ["a", "b", "c"] }] }, '["tri"]']
   ];
-  for (const [position, [kind, prompt, config, answer]] of cases.entries()) await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/exercises`, { kind, prompt, config, options: [], difficulty: 2, position, answer_key: { answer, explanation: "VISUAL-SECRET-KEY" } }, 201);
-  await call(teacherAPI, "POST", `${base}/courses/${course.id}/publish`, {}); await call(teacherAPI, "POST", `${base}/topics/${topic.id}/publish`, {}); await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/publish`, {});
+  let revision = lesson.draft_revision;
+  for (const [position, [kind, prompt, config, answer]] of cases.entries()) {
+    const exercise = await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/exercises`, { expected_revision: revision, request_nonce: crypto.randomUUID(), kind, prompt, config, options: [], difficulty: 2, position, answer_key: { answer, explanation: "VISUAL-SECRET-KEY" } }, 201);
+    revision = exercise.draft_revision;
+  }
+  await call(teacherAPI, "POST", `${base}/courses/${course.id}/publish`, {}); await call(teacherAPI, "POST", `${base}/topics/${topic.id}/publish`, {}); await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/publish`, { expected_revision: revision });
   const author = await browser.newContext({ storageState: await teacherAPI.storageState(), viewport: { width: 1440, height: 1000 } });
   const reader = await browser.newContext({ storageState: await studentAPI.storageState(), viewport: { width: 1440, height: 1000 } });
   const mobileContext = await browser.newContext({ storageState: await studentAPI.storageState(), viewport: { width: 375, height: 900 }, hasTouch: true, isMobile: true });

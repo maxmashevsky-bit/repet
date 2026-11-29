@@ -11,5 +11,5 @@ export async function teacherAccess(): Promise<"allowed" | "unauthorized" | "for
   if (response.status === 401) return "unauthorized";
   if (!response.ok) throw new Error("Не удалось проверить доступ к урокам");
   const user = await response.json();
-  return user.role === "tutor" ? "allowed" : "forbidden";
+  return user.role === "tutor" && (user.email_verified === true || user.email_verification_required === false) ? "allowed" : "forbidden";
 }

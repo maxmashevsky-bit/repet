@@ -13,8 +13,9 @@ export type ExerciseMedia = { asset_id: string; alt: string };
 export type Exercise = { id: string; kind: "text" | "numeric" | "single_choice" | "multiple_choice" | "long_text" | "number_line" | "grid_select" | "matching" | "ordering" | "geometry"; prompt: string; options: string[]; difficulty: number; position: number; config?: Record<string, unknown>; hint_count?: number; media?: ExerciseMedia[] };
 export type AnswerKey = { exercise_id: string; answer: string; explanation: string; hints?: string[] };
 export type ExerciseInput = Omit<Exercise, "id" | "hint_count"> & { answer_key: { answer: string; explanation: string; hints?: string[] } };
+export type ExerciseWriteResult = Exercise & { draft_revision: number };
 export type LessonVersion = LessonInput & { id: string; number: number; exercises: Exercise[]; created_at: string; published_at: string | null };
-export type LearningLesson = { id: string; course_id: string; author_id: string; author_name: string; status: CatalogStatus; has_unpublished_changes: boolean; version: LessonVersion };
+export type LearningLesson = { id: string; course_id: string; author_id: string; author_name: string; status: CatalogStatus; draft_revision: number; has_unpublished_changes: boolean; version: LessonVersion };
 export type CatalogQuery = { q?: string; track?: string; grade?: string; difficulty?: string; course_id?: string; topic_id?: string; author_id?: string; status?: string; limit?: number; offset?: number };
 
 const base = "/api/v1/catalog";
@@ -38,12 +39,19 @@ export const catalogApi = {
   lessons: (filter: CatalogQuery = {}, signal?: AbortSignal) => request<CatalogPage<LearningLesson>>(base + "/lessons" + query(filter), { signal }),
   lesson: (id: string, signal?: AbortSignal) => request<LearningLesson>(`${base}/lessons/${encodeURIComponent(id)}`, { signal }),
   createLesson: (id: string, input: LessonInput) => write<LearningLesson>(`/courses/${encodeURIComponent(id)}/lessons`, input),
-  updateLesson: (id: string, input: LessonInput) => write<LearningLesson>(`/lessons/${encodeURIComponent(id)}`, input, "PUT"),
-  publishLesson: (id: string) => write<LearningLesson>(`/lessons/${encodeURIComponent(id)}/publish`, {}),
+  updateLesson: (id: string, input: LessonInput, expectedRevision: number) => write<LearningLesson>(`/lessons/${encodeURIComponent(id)}`, { ...input, expected_revision: expectedRevision }, "PUT"),
+  publishLesson: (id: string, expectedRevision: number) => write<LearningLesson>(`/lessons/${encodeURIComponent(id)}/publish`, { expected_revision: expectedRevision }),
   versions: (id: string, signal?: AbortSignal) => request<CatalogPage<LessonVersion>>(`${base}/lessons/${encodeURIComponent(id)}/versions?limit=1`, { signal }),
   version: (id: string, number: number, signal?: AbortSignal) => request<LearningLesson>(`${base}/lessons/${encodeURIComponent(id)}/versions/${number}`, { signal }),
   keys: (id: string, signal?: AbortSignal) => request<{ items: AnswerKey[] }>(`${base}/lessons/${encodeURIComponent(id)}/answer-keys`, { signal }),
-  saveExercise: (id: string, input: ExerciseInput, exerciseID?: string) => write<Exercise>(`/lessons/${encodeURIComponent(id)}/exercises${exerciseID ? `/${encodeURIComponent(exerciseID)}` : ""}`, input, exerciseID ? "PUT" : "POST")
+  saveExercise: (id: string, input: ExerciseInput, expectedRevision: number, exerciseID?: string, requestNonce?: string) => {
+    if (!exerciseID && !requestNonce) throw new Error("Exercise creation requires a stable request nonce");
+    return request<ExerciseWriteResult>(`${base}/lessons/${encodeURIComponent(id)}/exercises${exerciseID ? `/${encodeURIComponent(exerciseID)}` : ""}`, {
+      method: exerciseID ? "PUT" : "POST",
+      body: JSON.stringify({ ...input, expected_revision: expectedRevision }),
+      ...(exerciseID ? {} : { headers: { "Idempotency-Key": requestNonce! } })
+    });
+  }
 };
 
 export async function allCatalogPages<T>(load: (offset: number) => Promise<CatalogPage<T>>): Promise<T[]> {

@@ -97,7 +97,11 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	}
 	register := func(prefix, role string) (domain.User, *http.Cookie) {
 		t.Helper()
-		status, data, cookie := request("POST", "/api/v1/auth/register", map[string]any{"display_name": prefix, "email": prefix + unique + "@example.test", "password": "password123", "role": role, "accept_terms": true}, nil)
+		email := prefix + unique + "@example.test"
+		if role == "tutor" {
+			return fixtureTutor(t, st, email, prefix, "password123")
+		}
+		status, data, cookie := request("POST", "/api/v1/auth/register", map[string]any{"display_name": prefix, "email": email, "password": "password123", "accept_terms": true}, nil)
 		if status != 201 || cookie == nil {
 			t.Fatalf("register: %d %s", status, data)
 		}
@@ -170,15 +174,15 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	call("POST", cp+"/lessons", badLesson, tutorCookie, 400)
 	decode(call("POST", cp+"/lessons", lessonInput, tutorCookie, 201), &lesson)
 	lp := base + "/lessons/" + lesson.ID
-	call("POST", lp+"/publish", map[string]any{}, tutorCookie, 422)
-	call("POST", lp+"/publish", map[string]any{"created_by": tutor.ID}, tutorCookie, 400)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tutorCookie, 422)
+	call("POST", lp+"/publish", map[string]any{"created_by": tutor.ID, "expected_revision": lesson.DraftRevision}, tutorCookie, 400)
 	call("POST", cp+"/publish", map[string]any{}, tutorCookie, 200)
 	call("POST", tp+"/publish", map[string]any{}, tutorCookie, 422)
 	call("POST", base+"/topics/"+root.ID+"/publish", map[string]any{}, tutorCookie, 200)
 	call("POST", tp+"/publish", map[string]any{}, tutorCookie, 200)
 	call("GET", lp, nil, studentCookie, 404)
-	call("PUT", lp, lessonInput, otherTutorCookie, 404)
-	call("POST", lp+"/publish", map[string]any{}, studentCookie, 403)
+	call("PUT", lp, fixtureLessonEdit(lessonInput, lesson.DraftRevision), otherTutorCookie, 404)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), studentCookie, 403)
 	key1 := "private-answer-one-" + unique
 	key2 := "private-answer-two-" + unique
 	exInput := domain.ExerciseInput{Kind: "text", Prompt: "Объясни закономерность", Difficulty: 2, AnswerKey: domain.AnswerKeyInput{Answer: key1, Explanation: "Закрытое объяснение"}}
@@ -186,15 +190,15 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	badExercise := exInput
 	badExercise.Kind = "single_choice"
 	badExercise.Options = []string{"1", "2"}
-	call("POST", lp+"/exercises", badExercise, tutorCookie, 400)
+	call("POST", lp+"/exercises", fixtureExerciseWrite(badExercise, lesson.DraftRevision, "invalid-choice"), tutorCookie, 400)
 	badExercise.AnswerKey.Answer = "1"
 	badJSONExercise := badExercise
 	badJSONExercise.Options = []string{"\x00", "2"}
 	badJSONExercise.AnswerKey.Answer = "\x00"
-	call("POST", lp+"/exercises", badJSONExercise, tutorCookie, 400)
+	call("POST", lp+"/exercises", fixtureExerciseWrite(badJSONExercise, lesson.DraftRevision, "invalid-option"), tutorCookie, 400)
 	var choiceExercise domain.Exercise
-	decode(call("POST", lp+"/exercises", badExercise, tutorCookie, 201), &choiceExercise)
-	data := call("POST", lp+"/exercises", exInput, tutorCookie, 201)
+	decode(call("POST", lp+"/exercises", fixtureExerciseWrite(badExercise, lesson.DraftRevision, "create-choice"), tutorCookie, 201), &choiceExercise)
+	data := call("POST", lp+"/exercises", fixtureExerciseWrite(exInput, choiceExercise.DraftRevision, "create-text"), tutorCookie, 201)
 	decode(data, &exercise)
 	assertNoCatalogKeys(t, data, key1, key2)
 	ep := lp + "/exercises/" + exercise.ID
@@ -216,7 +220,7 @@ func TestLearningCatalogPostgres(t *testing.T) {
 		t.Fatal("published topic tree not visible")
 	}
 	call("GET", lp, nil, studentCookie, 404)
-	decode(call("POST", lp+"/publish", map[string]any{}, tutorCookie, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(exercise.DraftRevision), tutorCookie, 200), &lesson)
 	if lesson.Version.Number != 1 || lesson.HasUnpublishedChanges {
 		t.Fatalf("publication: %+v", lesson)
 	}
@@ -238,13 +242,13 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	}
 	lessonInput.Title = "Новая редакция"
 	lessonInput.Content = "Изменённый текст"
-	decode(call("PUT", lp, lessonInput, tutorCookie, 200), &lesson)
+	decode(call("PUT", lp, fixtureLessonEdit(lessonInput, lesson.DraftRevision), tutorCookie, 200), &lesson)
 	if !lesson.HasUnpublishedChanges || lesson.Version.Number != 0 {
 		t.Fatal("draft changes not tracked")
 	}
 	exInput.Prompt = "Новый вопрос"
 	exInput.AnswerKey.Answer = key2
-	call("PUT", ep, exInput, tutorCookie, 200)
+	decode(call("PUT", ep, fixtureExerciseWrite(exInput, lesson.DraftRevision, ""), tutorCookie, 200), &exercise)
 	var stillPublished domain.LearningLesson
 	decode(call("GET", lp, nil, studentCookie, 200), &stillPublished)
 	if !reflect.DeepEqual(published.Version, stillPublished.Version) {
@@ -267,7 +271,7 @@ func TestLearningCatalogPostgres(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], responses[i], _ = request("POST", lp+"/publish", map[string]any{}, tutorCookie)
+			codes[i], responses[i], _ = request("POST", lp+"/publish", fixtureCatalogRevision(exercise.DraftRevision), tutorCookie)
 		}(i)
 	}
 	wg.Wait()
@@ -332,7 +336,7 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	secondInput.Difficulty = 5
 	var second domain.LearningLesson
 	decode(call("POST", cp+"/lessons", secondInput, tutorCookie, 201), &second)
-	call("POST", base+"/lessons/"+second.ID+"/publish", map[string]any{}, tutorCookie, 200)
+	call("POST", base+"/lessons/"+second.ID+"/publish", fixtureCatalogRevision(second.DraftRevision), tutorCookie, 200)
 	for _, query := range []string{"?course_id=" + course.ID + "&q=редакция", "?course_id=" + course.ID + "&track=olympiad&grade=5&difficulty=3", "?author_id=" + tutor.ID + "&course_id=" + course.ID + "&topic_id=" + root.ID + "&q=Изменённый"} {
 		var page domain.CatalogPage[domain.LearningLesson]
 		data = call("GET", base+"/lessons"+query, nil, studentCookie, 200)
@@ -358,12 +362,12 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	call("GET", lp+"/answer-keys?version=2147483648", nil, tutorCookie, 400)
 	tooFar := exInput
 	tooFar.Position = 1000001
-	call("PUT", ep, tooFar, tutorCookie, 400)
+	call("PUT", ep, fixtureExerciseWrite(tooFar, exercise.DraftRevision, ""), tutorCookie, 400)
 	call("PUT", tp, domain.TopicInput{Title: "Слишком большая позиция", Position: 1000001}, tutorCookie, 400)
 	call("GET", lp+"/answer-keys?version=-1", nil, tutorCookie, 400)
 	call("GET", lp+"/answer-keys?owner_id="+tutor.ID, nil, tutorCookie, 400)
-	call("POST", lp+"/exercises", exInput, studentCookie, 403)
-	call("PUT", ep, exInput, otherTutorCookie, 404)
+	call("POST", lp+"/exercises", fixtureExerciseWrite(exInput, exercise.DraftRevision, "create-denied"), studentCookie, 403)
+	call("PUT", ep, fixtureExerciseWrite(exInput, exercise.DraftRevision, ""), otherTutorCookie, 404)
 	var foundCourses domain.CatalogPage[domain.Course]
 	decode(call("GET", base+"/courses?author_id="+tutor.ID+"&track=olympiad&grade=11&q=математика", nil, studentCookie, 200), &foundCourses)
 	if foundCourses.Total != 1 {
@@ -382,7 +386,7 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	call("GET", lp, nil, studentCookie, 404)
 	call("GET", lp+"/versions/2", nil, studentCookie, 404)
 	call("GET", lp, nil, tutorCookie, 200)
-	call("POST", lp+"/publish", map[string]any{}, tutorCookie, 200)
+	call("POST", lp+"/publish", fixtureCatalogRevision(exercise.DraftRevision), tutorCookie, 200)
 	call("POST", cp+"/archive", map[string]any{}, tutorCookie, 200)
 	call("GET", cp, nil, studentCookie, 404)
 	call("GET", lp, nil, studentCookie, 404)
@@ -425,7 +429,7 @@ func TestLearningCatalogPostgres(t *testing.T) {
 	}
 	call("GET", lp+"/versions/0", nil, otherTutorCookie, 404)
 	call("GET", lp+"/answer-keys", nil, otherTutorCookie, 404)
-	call("POST", lp+"/publish", nil, otherStudentCookie, 403)
+	call("POST", lp+"/publish", fixtureCatalogRevision(exercise.DraftRevision), otherStudentCookie, 403)
 	courseInput.Visibility = "linked_students"
 	call("PUT", cp, courseInput, tutorCookie, 200)
 	if _, err := pool.Exec(ctx, `update relations set status='ended' where tutor_id=$1 and student_id=$2`, tutor.ID, student.ID); err != nil {

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -25,7 +26,7 @@ test("one lesson, five exercise types, real checking and teacher review", { time
     return response.json();
   }
   const suffix = crypto.randomUUID();
-  const register = (api, role) => call(api, "POST", "/api/v1/auth/register", { email: `${role}-${suffix}@example.test`, display_name: role === "tutor" ? "Автор упражнений" : "Ученик упражнений", password: "RepetTest123!", role, accept_terms: true }, 201);
+  const register = (api, role) => registerFixture(api, baseURL, { email: `${role}-${suffix}@example.test`, display_name: role === "tutor" ? "Автор упражнений" : "Ученик упражнений", password: "RepetTest123!", role, accept_terms: true });
   await register(teacherAPI, "tutor"); const { user: student } = await register(studentAPI, "student");
   const invitation = await call(teacherAPI, "POST", "/api/v1/invitations", { student_email: student.email }, 201);
   await call(studentAPI, "POST", `/api/v1/invitations/${invitation.token}/accept`, {}, 201);
@@ -109,7 +110,8 @@ test("one lesson, five exercise types, real checking and teacher review", { time
   await learner.evaluate(() => window.scrollTo(0, 0));
   assert.equal(await learner.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "mobile overflow");
   await learner.screenshot({ path: path.join(artifacts, "five-types-mobile.png"), fullPage: true }); await learner.screenshot({ path: path.join(artifacts, "five-types-mobile-top.png") });
-  await call(teacherAPI, "PUT", `${base}/lessons/${lesson.id}`, { ...lessonInput, content: "Новая публикация" }); await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/publish`, {});
+  const edited = await call(teacherAPI, "PUT", `${base}/lessons/${lesson.id}`, { ...lessonInput, content: "Новая публикация", expected_revision: publicLesson.draft_revision });
+  await call(teacherAPI, "POST", `${base}/lessons/${lesson.id}/publish`, { expected_revision: edited.draft_revision });
   await numeric.getByLabel("Число или дробь").fill("2/4"); await numeric.getByRole("button", { name: "Проверить ответ" }).click(); await expect(numeric.getByRole("status")).toHaveText("Верно");
   await call(studentAPI,"POST",`${base}/lessons/${lesson.id}/exercises/${publicLesson.version.exercises.find(e=>e.kind==="numeric").id}/attempts`,{version_id:publicLesson.version.id,request_id:crypto.randomUUID(),answer:{value:"2/4"}},409);
   assert.deepEqual(keyRequests, []); assert.deepEqual(errors, []);

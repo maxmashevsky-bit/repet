@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +35,8 @@ func TestLearningRewardsPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer srv.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -80,11 +82,18 @@ func TestLearningRewardsPostgres(t *testing.T) {
 		}
 	}
 	register := func(role string) (*http.Client, domain.User) {
+		t.Helper()
 		c := client()
+		email, name := id()+"@example.test", "Rewards "+role
+		if role == "tutor" {
+			user, cookie := fixtureTutor(t, st, email, name, "RewardsTesting123!")
+			c.Jar.SetCookies(&url.URL{Scheme: "http", Host: srv.Listener.Addr().String()}, []*http.Cookie{cookie})
+			return c, user
+		}
 		var out struct {
 			User domain.User `json:"user"`
 		}
-		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": id() + "@example.test", "display_name": "Rewards " + role, "role": role, "password": "RewardsTesting123!", "accept_terms": true}, 201, &out)
+		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": email, "display_name": name, "password": "RewardsTesting123!", "accept_terms": true}, 201, &out)
 		return c, out.User
 	}
 	tc, tutor := register("tutor")
@@ -130,9 +139,10 @@ func TestLearningRewardsPostgres(t *testing.T) {
 			kind = "long_text"
 			key = "[manual]"
 		}
-		call(tc, "POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: "Own exercise", Options: options, Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Hints: []string{"Hint"}}}, 201, &exercises[i])
+		call(tc, "POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: "Own exercise", Options: options, Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Hints: []string{"Hint"}}}, lesson.DraftRevision, id()), 201, &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
-	call(tc, "POST", lp+"/publish", map[string]any{}, 200, &lesson)
+	call(tc, "POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), 200, &lesson)
 	var run domain.LearningState
 	var manual []domain.ExerciseAttempt
 	var firstRun string

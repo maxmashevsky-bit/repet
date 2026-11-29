@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -16,7 +17,7 @@ test("teacher assigns a saved selection, student solves, teacher reviews and rep
  t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();});
  const call=async(api,method,url,data,status=200)=>{const r=await api.fetch(url,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${url}: ${await r.text()}`);return r.json();};
  const unique=crypto.randomUUID();
- for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await call(api,"POST","/api/v1/auth/register",{email:`${role}-${unique}@example.test`,display_name:role==="tutor"?"Преподаватель заданий":"Ученик заданий",password:"AssignmentTest123!",role,accept_terms:true},201);
+ for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await registerFixture(api, baseURL, {email:`${role}-${unique}@example.test`,display_name:role==="tutor"?"Преподаватель заданий":"Ученик заданий",password:"AssignmentTest123!",role,accept_terms:true});
  const me=await call(student,"GET","/api/v1/me");const invitation=await call(teacher,"POST","/api/v1/invitations",{student_email:me.email},201);const relation=await call(student,"POST",`/api/v1/invitations/${invitation.token}/accept`,{},201);
  const calendar=await call(teacher,"POST","/api/v1/lessons",{relation_id:relation.id,title:"Занятие по сложению",starts_at:new Date(Date.now()+3600000).toISOString(),ends_at:new Date(Date.now()+7200000).toISOString()},201);
  const base="/api/v1/catalog",title=`Сложение для назначения ${unique.slice(0,8)}`;
@@ -25,8 +26,9 @@ test("teacher assigns a saved selection, student solves, teacher reviews and rep
  const lesson=await call(teacher,"POST",`${base}/courses/${course.id}/lessons`,{topic_id:topic.id,title,summary:"Работаем с числами.",content:"При сложении положительного числа двигаемся вправо.",track:"school",grade_min:1,grade_max:5,difficulty:1},201);
  const lp=`${base}/lessons/${lesson.id}`;
  const specs=[{kind:"numeric",prompt:"Сколько будет 5 + 2?",answer:"7"},{kind:"numeric",prompt:"Сколько будет 4 + 4?",answer:"8"},{kind:"long_text",prompt:"Объясни свой способ сложения.",answer:""}];
- for(const [i,e]of specs.entries())await call(teacher,"POST",lp+"/exercises",{kind:e.kind,prompt:e.prompt,options:[],difficulty:1,position:i,answer_key:{answer:e.answer,explanation:"PRIVATE_HOMEWORK_KEY"}},201);
- await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});await call(teacher,"POST",lp+"/publish",{});
+ let revision=lesson.draft_revision;
+ for(const [i,e]of specs.entries())revision=(await call(teacher,"POST",lp+"/exercises",{expected_revision:revision,request_nonce:crypto.randomUUID(),kind:e.kind,prompt:e.prompt,options:[],difficulty:1,position:i,answer_key:{answer:e.answer,explanation:"PRIVATE_HOMEWORK_KEY"}},201)).draft_revision;
+ await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});await call(teacher,"POST",lp+"/publish",{expected_revision:revision});
  const tc=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000}}),tp=await tc.newPage();
  const errors=[];tp.on("pageerror",e=>errors.push(e.message));
  await tp.goto(baseURL+"/tasks");const composer=tp.locator(".material-assignment-composer");
@@ -41,7 +43,7 @@ test("teacher assigns a saved selection, student solves, teacher reviews and rep
  await composer.getByRole("button",{name:"Назначить материал",exact:true}).click();await composer.getByRole("link",{name:"Открыть назначение",exact:true}).click();await expect(tp).toHaveURL(/\/tasks\/[a-f0-9-]{36}$/);assert.equal(nonces[0],nonces[1]);const assignedID=new URL(tp.url()).pathname.split("/").at(-1);
  await expect(tp.getByRole("heading",{name:"Результат ученика",exact:true})).toBeVisible();
  const mc=await browser.newContext({storageState:await student.storageState(),viewport:{width:375,height:900},isMobile:true,hasTouch:true});const sp=await mc.newPage();sp.on("pageerror",e=>errors.push(e.message));const keys=[];sp.on("request",r=>{if(r.url().includes("answer-keys"))keys.push(r.url());});
- await sp.goto(baseURL+"/");await expect(sp.locator(".task-summary")).toContainText(title);await sp.locator(".task-summary").getByRole("link",{name:"Продолжить",exact:true}).tap();await expect(sp).toHaveURL(`${baseURL}/tasks/${assignedID}`);
+ await sp.goto(baseURL+"/dashboard");await expect(sp.locator(".task-summary")).toContainText(title);await sp.locator(".task-summary").getByRole("link",{name:"Продолжить",exact:true}).tap();await expect(sp).toHaveURL(`${baseURL}/tasks/${assignedID}`);
  await sp.getByRole("button",{name:"Начать выполнение",exact:true}).tap();await sp.getByRole("button",{name:"Продолжить",exact:true}).tap();
  await sp.getByRole("textbox",{name:"Число или дробь"}).fill("9");await sp.getByRole("button",{name:"Проверить ответ",exact:true}).tap();await expect(sp.locator(".engine-status")).toHaveText("Неверно");await sp.getByRole("textbox",{name:"Число или дробь"}).fill("7");await sp.getByRole("button",{name:"Проверить ответ",exact:true}).tap();await expect(sp.locator(".engine-status")).toHaveText("Верно");await sp.getByRole("button",{name:"Продолжить",exact:true}).tap();await sp.reload();await expect(sp.locator(".player-step-heading")).toHaveText("Задача 2");
  await expect(sp.getByText("Сколько будет 4 + 4?",{exact:true})).toHaveCount(0);await sp.getByRole("textbox",{name:"Развёрнутое решение"}).fill("Делаю два шага вправо от пяти.");await sp.getByRole("button",{name:"Отправить преподавателю",exact:true}).tap();await expect(sp.locator(".engine-status")).toContainText("Требует проверки");await sp.getByRole("button",{name:"Завершить урок",exact:true}).tap();await expect(sp.getByRole("heading",{name:"Урок завершён",exact:true})).toBeVisible();

@@ -2,13 +2,15 @@
 
 import { FormEvent, useState } from "react";
 import Link from "next/link";
-import { authApi, productApi } from "../../shared/api/client";
+import { productApi } from "../../shared/api/client";
 import { useWorkspace } from "../app-shell/AppShell";
 import { Icon } from "../ui/Icon";
 import {TeachingSettings} from "./TeachingSettings";
+import { AccountSessions } from "./AccountSessions";
+import { AccountPrivacy } from "./AccountPrivacy";
 
 export function SettingsPage() {
-  const { dashboard, refresh } = useWorkspace();
+  const { dashboard, logout, refresh } = useWorkspace();
   const [displayName, setDisplayName] = useState(dashboard.user.display_name);
   const [timezone, setTimezone] = useState(dashboard.user.timezone);
   const [message, setMessage] = useState("");
@@ -24,11 +26,6 @@ export function SettingsPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось сохранить профиль");
     }
-  }
-
-  async function logout() {
-    await authApi.logout();
-    window.location.href = "/login";
   }
 
   return (
@@ -52,16 +49,9 @@ export function SettingsPage() {
         {error ? <p className="field-error">{error}</p> : null}
         {message ? <p className="status-ok">{message}</p> : null}
       </form>
-      <section id="security" className="panel">
-        <h2>Безопасность</h2>
-        <p>Чтобы завершить сеанс на этом устройстве, выйдите из аккаунта.</p>
-      </section>
+      <AccountSessions timezone={dashboard.user.timezone}/>
       {dashboard.user.role==="tutor"?<TeachingSettings/>:null}
-      <section id="privacy" className="panel">
-        <h2>Приватность</h2>
-        <p>Роль аккаунта: {dashboard.user.role === "tutor" ? "преподаватель" : "ученик"}.</p>
-        <a href="/privacy">Политика конфиденциальности</a>
-      </section>
+      <AccountPrivacy timezone={dashboard.user.timezone}/>
     </section>
   );
 }

@@ -1,0 +1,1 @@
+drop table catalog_exercise_write_requests;

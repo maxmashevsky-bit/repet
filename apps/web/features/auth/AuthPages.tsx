@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FormEvent, useState, useEffect } from "react";
+import { FormEvent, useState, useEffect, useRef } from "react";
 import { authApi, productApi, ApiError } from "../../shared/api/client";
-import type { Role, User } from "../../shared/api/types";
+import type { User } from "../../shared/api/types";
+import { afterAuthentication, authHref, clearVerificationReturn, dashboardPath, rememberVerificationReturn, tutorInvitationPath, verificationReturn } from "../../shared/lib/auth-navigation";
 import { Brand } from "../ui/Brand";
 import { Icon } from "../ui/Icon";
 
@@ -22,7 +23,7 @@ function PublicShell({
   return (
     <main className="auth-page">
       <header className="auth-topbar">
-        <Brand href="/login" />
+        <Brand />
         <div className="auth-top-action">
           <Link className="button secondary" href={actionHref}><span>{actionText} </span>{actionLabel}</Link>
         </div>
@@ -38,7 +39,8 @@ function PublicShell({
 export function RegisterPage() {
   const router = useRouter();
   const search = useSearchParams();
-  const [role, setRole] = useState<Role>("student");
+  const returnTo = search.get("returnTo");
+  const loginHref = authHref("/login", returnTo);
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -52,8 +54,8 @@ export function RegisterPage() {
     setLoading(true);
     setError("");
     try {
-      const result = await authApi.register({ displayName, email, password, role, acceptTerms });
-      router.push(result.user.email_verification_required && !result.user.email_verified ? `/verify-email?sent=${result.verification_email_sent ? "1" : "0"}` : authApi.safeReturnTo(search.get("returnTo")));
+      const result = await authApi.register({ displayName, email, password, acceptTerms });
+      router.push(afterAuthentication(result.user, returnTo, result.verification_email_sent));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Регистрация не удалась");
     } finally {
@@ -62,24 +64,11 @@ export function RegisterPage() {
   }
 
   return (
-    <PublicShell actionText="Уже есть аккаунт?" actionLabel="Войти" actionHref="/login">
+    <PublicShell actionText="Уже есть аккаунт?" actionLabel="Войти" actionHref={loginHref}>
       <p className="eyebrow">Добро пожаловать</p>
       <h1>Создайте аккаунт</h1>
-      <p className="muted">Для учеников и преподавателей</p>
+      <p className="muted">{returnTo === tutorInvitationPath ? "Укажите адрес, на который получили приглашение." : "Преподавательский доступ открывается по приглашению."}</p>
       <form onSubmit={submit} className="form-stack">
-        <fieldset className="role-grid">
-          <legend>Кто вы?</legend>
-          <button type="button" aria-pressed={role === "student"} className={role === "student" ? "role-card active" : "role-card"} onClick={() => setRole("student")}>
-            <span className="role-icon"><Icon name="book" size={36} /></span>
-            <strong>Я ученик</strong>
-            {role === "student" ? <span className="role-check"><Icon name="check" size={16} /></span> : null}
-          </button>
-          <button type="button" aria-pressed={role === "tutor"} className={role === "tutor" ? "role-card active" : "role-card"} onClick={() => setRole("tutor")}>
-            <span className="role-icon"><Icon name="monitor" size={36} /></span>
-            <strong>Я учитель</strong>
-            {role === "tutor" ? <span className="role-check"><Icon name="check" size={16} /></span> : null}
-          </button>
-        </fieldset>
         <label>Имя и фамилия<input autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Как к вам обращаться" required /></label>
         <label>Электронная почта<input autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" type="email" required /></label>
         <label>
@@ -98,7 +87,7 @@ export function RegisterPage() {
         {error ? <p className="field-error">{error}</p> : null}
         <button type="submit" disabled={loading || !acceptTerms}>{loading ? "Создаём..." : "Создать аккаунт"}</button>
       </form>
-      <p className="centered"><Link className="button secondary" href="/login">Уже есть аккаунт? Войти</Link></p>
+      <p className="centered"><Link className="button secondary" href={loginHref}>Уже есть аккаунт? Войти</Link></p>
     </PublicShell>
   );
 }
@@ -106,6 +95,7 @@ export function RegisterPage() {
 export function LoginPage() {
   const router = useRouter();
   const search = useSearchParams();
+  const registerHref = authHref("/register", search.get("returnTo"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -117,7 +107,7 @@ export function LoginPage() {
     setError("");
     try {
       const result = await authApi.login({ email, password });
-      router.push(result.user.email_verification_required && !result.user.email_verified ? "/verify-email" : authApi.safeReturnTo(search.get("returnTo")));
+      router.push(afterAuthentication(result.user, search.get("returnTo")));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Проверьте email и пароль");
     } finally {
@@ -126,7 +116,7 @@ export function LoginPage() {
   }
 
   return (
-    <PublicShell actionText="Нет аккаунта?" actionLabel="Создать" actionHref="/register">
+    <PublicShell actionText="Нет аккаунта?" actionLabel="Создать" actionHref={registerHref}>
       <p className="eyebrow">Вход</p>
       <h1>Вход в аккаунт</h1>
       <form onSubmit={submit} className="form-stack">
@@ -136,7 +126,7 @@ export function LoginPage() {
         <button type="submit" disabled={loading}>{loading ? "Входим..." : "Войти"}</button>
       </form>
       <p className="centered"><Link href="/forgot-password">Забыли пароль?</Link></p>
-      <p className="centered">Нет аккаунта? <Link href="/register">Создать</Link></p>
+      <p className="centered">Нет аккаунта? <Link href={registerHref}>Создать</Link></p>
     </PublicShell>
   );
 }
@@ -160,7 +150,7 @@ export function ForgotPasswordPage() {
   return (
     <PublicShell actionText="Вспомнили пароль?" actionLabel="Войти" actionHref="/login">
       <h1>Восстановление пароля</h1>
-      {done ? <p className="notice">Если аккаунт существует, письмо с кодом отправлено. <Link href="/reset-password">Ввести код</Link></p> : null}
+      {done ? <p className="notice">Запрос принят. Если адрес связан с аккаунтом, проверьте почту и папку «Спам». Ранее полученный код действует 30 минут. <Link href="/reset-password">Ввести код</Link></p> : null}
       <form onSubmit={submit} className="form-stack">
         <label>Электронная почта<input autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} type="email" required /></label>
         {error ? <p className="field-error">{error}</p> : null}
@@ -202,15 +192,134 @@ export function ResetPasswordPage() {
 }
 
 export function VerifyEmailPage() {
-  const router=useRouter(),search=useSearchParams();
-  const [user,setUser]=useState<User|null>(null),[ready,setReady]=useState(false),[token,setToken]=useState(""),[busy,setBusy]=useState(false),[done,setDone]=useState(false),[error,setError]=useState(search.get("sent")==="0"?"Аккаунт создан, но письмо не отправилось. Попробуйте отправить его ещё раз.":""),[notice,setNotice]=useState(search.get("sent")==="1"?"Письмо отправлено. Проверьте входящие и папку «Спам».":""),[cooldown,setCooldown]=useState(0);
-  useEffect(()=>{
-    const value=new URLSearchParams(window.location.hash.slice(1)).get("token");
-    if(value)history.replaceState(null,"","/verify-email");
-    productApi.me().then(user=>{if(value)setToken(value);setUser(user);if(user.email_verified){setDone(true);setError("");}}).catch(err=>{if(!(err instanceof ApiError&&err.status===401))setError("Не удалось загрузить аккаунт. Обновите страницу.");}).finally(()=>setReady(true));
-  },[]);
-  useEffect(()=>{if(cooldown<=0)return;const timer=setTimeout(()=>setCooldown(value=>Math.max(0,value-1)),1000);return()=>clearTimeout(timer);},[cooldown]);
-  async function confirm(event:FormEvent){event.preventDefault();setBusy(true);setError("");try{const result=await authApi.verifyEmail(token);setUser(result.user);setDone(true);setToken("");}catch{setError("Ссылка недействительна, истекла или относится к другому аккаунту. Запросите новое письмо.");}finally{setBusy(false);}}
-  async function resend(){setBusy(true);setError("");setNotice("");try{const result=await authApi.resendVerification();if(result.status==="verified"){setDone(true);return;}setNotice("Письмо отправлено. Ссылка действует один час.");setCooldown(60);}catch(err){if(err instanceof ApiError&&err.status===409){setError("Письмо уже запрашивали. Подождите минуту перед повторной отправкой.");setCooldown(60);}else setError("Не удалось отправить письмо. Повторите позже; если ошибка остаётся, сообщите администратору.");}finally{setBusy(false);}}
-  return <PublicShell actionText="Другой аккаунт?" actionLabel="Войти" actionHref="/login"><p className="eyebrow">Безопасность аккаунта</p><h1>{done?"Почта подтверждена":"Подтвердите почту"}</h1>{!ready?<p role="status">Загружаем...</p>:done?<><p>Теперь можно перейти к занятиям.</p><button onClick={()=>router.push("/")}>Открыть кабинет</button></>:!user?<p>Войдите в аккаунт, для которого пришло письмо, затем снова откройте ссылку из письма. <Link href="/login?returnTo=%2Fverify-email">Войти</Link></p>:<div className="form-stack"><p className="muted">Отправим ссылку на <strong>{user.email}</strong>. Откройте её в этом браузере и подтвердите адрес.</p>{notice?<p className="notice" role="status">{notice}</p>:null}{token?<form onSubmit={confirm}><button disabled={busy} type="submit">{busy?"Подтверждаем...":"Подтвердить электронную почту"}</button></form>:null}<button className="secondary" disabled={busy||cooldown>0} onClick={resend}>{cooldown>0?`Повторить через ${cooldown} с`:busy?"Отправляем...":"Отправить письмо ещё раз"}</button></div>}{error?<p role="alert" className="field-error">{error}</p>:null}</PublicShell>;
+  const router = useRouter();
+  const search = useSearchParams();
+  const [user, setUser] = useState<User | null>(null);
+  const [ready, setReady] = useState(false);
+  const [token, setToken] = useState("");
+  const emailLinkToken = useRef("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [destination, setDestination] = useState(dashboardPath);
+  const [error, setError] = useState(search.get("sent") === "0" ? "Аккаунт создан, но письмо не отправилось. Попробуйте отправить его ещё раз." : "");
+  const [notice, setNotice] = useState(search.get("sent") === "1" ? "Письмо отправлено. Проверьте входящие и папку «Спам»." : "");
+  const [retryAt, setRetryAt] = useState(0);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    const linkToken = new URLSearchParams(window.location.hash.slice(1)).get("token");
+    if (linkToken) {
+      emailLinkToken.current = linkToken;
+      history.replaceState(history.state, "", window.location.pathname + window.location.search);
+    }
+    let active = true;
+    productApi.me().then(account => {
+      if (!active) return;
+      setUser(account);
+      setDestination(verificationReturn(account.id, new URLSearchParams(window.location.search)));
+      if (account.email_verified) {
+        setDone(true);
+        setError("");
+      }
+    }).catch(err => {
+      if (active && !(err instanceof ApiError && err.status === 401)) setError("Не удалось загрузить аккаунт. Обновите страницу.");
+    }).finally(() => {
+      if (!active) return;
+      setToken(emailLinkToken.current);
+      setReady(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+      setCooldown(remaining);
+      if (remaining === 0) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryAt]);
+
+  function waitUntil(deadline: number) {
+    setRetryAt(deadline);
+    setCooldown(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+  }
+
+  async function confirm(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await authApi.verifyEmail(token);
+      setUser(result.user);
+      setDestination(verificationReturn(result.user.id, search));
+      setDone(true);
+      emailLinkToken.current = "";
+      setToken("");
+    } catch {
+      setError("Ссылка недействительна, истекла или относится к другому аккаунту. Запросите новое письмо.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resend() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await authApi.resendVerification();
+      if (result.status === "verified") {
+        setDone(true);
+        return;
+      }
+      if (user) rememberVerificationReturn(user.id, destination);
+      setNotice("Письмо отправлено. Ссылка действует один час.");
+      waitUntil(Date.now() + 60_000);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError("Достигнут лимит запросов. Повторная отправка станет доступна после ожидания.");
+        waitUntil(Math.max(Date.now() + 1000, err.retryAt ?? Date.now() + 60_000));
+      } else if (err instanceof ApiError && err.status === 409) {
+        setError("Письмо уже запрашивали. Подождите минуту перед повторной отправкой.");
+        waitUntil(Date.now() + 60_000);
+      } else {
+        setError("Не удалось отправить письмо. Попробуйте позже или сообщите администратору.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function continueToDestination() {
+    if (user) clearVerificationReturn(user.id);
+    router.replace(destination);
+  }
+
+  const invitationDestination = destination.startsWith("/invite/") || destination === tutorInvitationPath;
+  const continueLabel = invitationDestination ? "Вернуться к приглашению" : destination === dashboardPath ? "Открыть кабинет" : "Продолжить";
+
+  return (
+    <PublicShell actionText="Другой аккаунт?" actionLabel="Войти" actionHref="/login">
+      <p className="eyebrow">Безопасность аккаунта</p>
+      <h1>{done ? "Почта подтверждена" : "Подтвердите почту"}</h1>
+      {!ready ? <p role="status">Загружаем...</p> : done ? <>
+        <p>{destination === tutorInvitationPath ? "Теперь можно принять приглашение для преподавателя." : "Теперь можно перейти к занятиям."}</p>
+        <button onClick={continueToDestination}>{continueLabel}</button>
+      </> : !user ? (
+        <p>Войдите в аккаунт, для которого пришло письмо, затем снова откройте ссылку из письма. <Link href={authHref("/login", "/verify-email")}>Войти</Link></p>
+      ) : (
+        <div className="form-stack">
+          <p className="muted">Отправим ссылку на <strong>{user.email}</strong>. Откройте её в этом браузере и подтвердите адрес.</p>
+          {notice ? <p className="notice" role="status">{notice}</p> : null}
+          {token ? <form onSubmit={confirm}><button disabled={busy} type="submit">{busy ? "Подтверждаем..." : "Подтвердить электронную почту"}</button></form> : null}
+          <button className="secondary" disabled={busy || cooldown > 0} onClick={resend}>
+            {cooldown > 0 ? `Повторить через ${cooldown} с` : busy ? "Отправляем..." : "Отправить письмо ещё раз"}
+          </button>
+        </div>
+      )}
+      {error ? <p role="alert" className="field-error">{error}</p> : null}
+    </PublicShell>
+  );
 }

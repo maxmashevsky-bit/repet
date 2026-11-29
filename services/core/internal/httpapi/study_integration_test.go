@@ -33,7 +33,8 @@ func TestStudySessionsPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	server := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer server.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -77,7 +78,11 @@ func TestStudySessionsPostgres(t *testing.T) {
 	}
 	register := func(role string) (domain.User, *http.Cookie) {
 		t.Helper()
-		data, _ := json.Marshal(map[string]any{"email": id() + "@example.test", "display_name": "Study " + role, "password": "StudyTesting123!", "role": role, "accept_terms": true})
+		email, name := id()+"@example.test", "Study "+role
+		if role == "tutor" {
+			return fixtureTutor(t, st, email, name, "StudyTesting123!")
+		}
+		data, _ := json.Marshal(map[string]any{"email": email, "display_name": name, "password": "StudyTesting123!", "accept_terms": true})
 		r, e := server.Client().Post(server.URL+"/api/v1/auth/register", "application/json", bytes.NewReader(data))
 		if e != nil {
 			t.Fatal(e)
@@ -127,8 +132,8 @@ func TestStudySessionsPostgres(t *testing.T) {
 			kind, key, prompt, number = "long_text", "[manual]", "Объясните решение.", 20
 		}
 		var ex domain.Exercise
-		call("POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: prompt, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_STUDY_SOLUTION", Hints: []string{"PRIVATE_STUDY_HINT"}}}, tc, 201, &ex)
-		call("POST", lp+"/publish", map[string]any{}, tc, 200, &lesson)
+		call("POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: prompt, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_STUDY_SOLUTION", Hints: []string{"PRIVATE_STUDY_HINT"}}}, lesson.DraftRevision, id()), tc, 201, &ex)
+		call("POST", lp+"/publish", fixtureCatalogRevision(ex.DraftRevision), tc, 200, &lesson)
 		source = lesson
 		var bank domain.BankExercise
 		call("POST", "/api/v1/exercise-bank", domain.BankExerciseInput{LessonID: lesson.ID, ExerciseID: ex.ID, BankMetadata: domain.BankMetadata{Grade: 9, Direction: "oge", Topic: "Числа", ExamNumber: &number, Source: "Own demonstration", Attribution: tutor.DisplayName, RightsStatus: "own", License: "Permission to use"}}, tc, 201, &bank)

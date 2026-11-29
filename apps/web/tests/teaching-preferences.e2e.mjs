@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -9,7 +10,7 @@ test("teaching preferences are personal, persist, reject stale writes and fit mo
  await mkdir(dir,{recursive:true});const browser=await chromium.launch({headless:true,...(process.env.REPET_CHROME_PATH?{executablePath:process.env.REPET_CHROME_PATH}:{})}),a=await request.newContext({baseURL}),b=await request.newContext({baseURL}),student=await request.newContext({baseURL});
  t.after(async()=>{await browser.close();for(const api of[a,b,student])await api.dispose();});
  async function call(api,method,path,data,status=200){const r=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${path}: ${await r.text()}`);return r.json();}
- const nonce=crypto.randomUUID();for(const[i,api]of[a,b,student].entries())await call(api,"POST","/api/v1/auth/register",{email:`teaching-${i}-${nonce}@example.test`,display_name:i===2?"Ученик":"Преподаватель Александра Константинопольская-Рождественская",role:i===2?"student":"tutor",password:"TeachingBrowser123!",accept_terms:true},201);
+ const nonce=crypto.randomUUID();for(const[i,api]of[a,b,student].entries())await registerFixture(api, baseURL, {email:`teaching-${i}-${nonce}@example.test`,display_name:i===2?"Ученик":"Преподаватель Александра Константинопольская-Рождественская",role:i===2?"student":"tutor",password:"TeachingBrowser123!",accept_terms:true});
  const context=await browser.newContext({storageState:await a.storageState(),viewport:{width:1440,height:1000}}),page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));
  await page.goto(baseURL+"/settings");await page.getByRole("link",{name:"Преподавание",exact:true}).click();const form=page.locator("#teaching");await expect(form.getByRole("checkbox",{name:"Математика",exact:true})).toBeChecked();await form.getByRole("checkbox",{name:"Физика",exact:true}).check();for(let i=1;i<=11;i++)if(![7,8,9].includes(i))await form.getByRole("checkbox",{name:String(i),exact:true}).uncheck();await form.getByLabel("Предпочтительная длительность, мин").fill("45");await form.getByRole("button",{name:"Сохранить настройки преподавания",exact:true}).click();await expect(form.getByText("Настройки преподавания сохранены",{exact:true})).toBeVisible();
  await page.reload();await expect(form.getByRole("checkbox",{name:"Физика",exact:true})).toBeChecked();await expect(form.getByRole("checkbox",{name:"1",exact:true})).not.toBeChecked();await expect(form.getByLabel("Предпочтительная длительность, мин")).toHaveValue("45");

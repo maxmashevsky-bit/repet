@@ -8,8 +8,11 @@ import { LibraryError, LibraryLoading } from "../material-library/LibraryUI";
 import { Icon } from "../ui/Icon";
 import { ExerciseRenderer, type SubmitExercise } from "./ExerciseRenderer";
 import { answerError, parseAttempt, parseAttemptsPage } from "./schema";
+import { useWorkspace } from "../app-shell/AppShell";
 
 export function LessonExercises({ lessonID, versionID, exercises, mode }: { lessonID: string; versionID: string; exercises: Exercise[]; mode: "student" | "author" | "reader" }) {
+  const { dashboard } = useWorkspace();
+  const draftContext = mode === "student" && dashboard.user.role === "student" ? { userID: dashboard.user.id, runID: `lesson:${lessonID}`, versionID } : undefined;
   const [retry, setRetry] = useState(0);
   const key = `${lessonID}:${versionID}:${retry}:${mode}`;
   const [state, setState] = useState<{ key: string; items?: ExerciseAttempt[]; error?: unknown }>({ key: "" });
@@ -22,12 +25,13 @@ export function LessonExercises({ lessonID, versionID, exercises, mode }: { less
   const submit: SubmitExercise = async (exercise, answer, requestID) => {
     const attempt = parseAttempt(await exerciseApi.submit(lessonID, versionID, exercise.id, answer, requestID));
     if (attempt.exercise_id !== exercise.id || attempt.version_id !== versionID || answerError(exercise, attempt.answer)) throw new Error("Unexpected exercise response");
+    setState(current => current.key === key ? { ...current, items: [attempt, ...(current.items ?? [])] } : current);
     return attempt;
   };
   if (mode !== "reader" && state.key !== key) return <LibraryLoading />;
   if (mode !== "reader" && state.error) return <LibraryError error={state.error} retry={() => setRetry((value) => value + 1)} />;
   return <section className="material-exercises"><div className="material-results-heading"><h2>Упражнения <span>{exercises.length}</span></h2>{mode === "student" ? <button className="secondary" type="button" onClick={() => setRetry((value) => value + 1)}><Icon name="arrow" size={16} />Обновить результаты</button> : null}</div>
-    {exercises.map((exercise, index) => <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} submit={mode === "student" ? submit : undefined} initialAttempt={mode === "student" ? state.items?.find((attempt) => attempt.version_id === versionID && attempt.exercise_id === exercise.id) : undefined} />)}
+    {exercises.map((exercise, index) => <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} draftContext={draftContext} submit={mode === "student" ? submit : undefined} initialAttempt={mode === "student" ? state.items?.find((attempt) => attempt.version_id === versionID && attempt.exercise_id === exercise.id) : undefined} />)}
     {mode === "author" ? <section className="engine-reviews"><h2>Решения учеников</h2><button type="button" className="secondary" onClick={() => setRetry((value) => value + 1)}><Icon name="arrow" size={16} />Обновить решения</button>{state.items?.filter((item) => item.kind === "long_text").length ? state.items.filter((item) => item.kind === "long_text").map((attempt) => <ReviewSolution key={`${attempt.id}:${attempt.status}`} lessonID={lessonID} attempt={attempt} reviewed={(updated) => setState((current) => ({ ...current, items: current.items?.map((item) => item.id === updated.id ? updated : item) }))} />) : <p className="muted">Решений на проверку пока нет.</p>}</section> : null}
   </section>;
 }

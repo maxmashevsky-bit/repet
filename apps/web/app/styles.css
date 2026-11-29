@@ -1,3 +1,11 @@
+@font-face {
+  font-family: "Repet Sans";
+  src: url("/fonts/RepetSans-Medium.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
 :root {
   --color-bg: #f5f7f7;
   --color-surface: #ffffff;
@@ -18,7 +26,8 @@
   --radius-md: 8px;
   --shadow-soft: 0 8px 28px rgba(25, 48, 36, .06);
   --focus: 0 0 0 3px rgba(94, 133, 101, .23);
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-system: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "Repet Sans", var(--font-system);
 }
 
 * { box-sizing: border-box; }
@@ -201,7 +210,6 @@ small { line-height: 1.35; }
   .planner-dialog { padding: 20px; } .planner-form-pair { gap: 12px; } .planner-result-list > div { font-size: 13px; gap: 12px; }
 }
 
-.lesson-library-entry { margin-top: 12px; }
 .lesson-library > .inline-link { margin-bottom: 24px; }
 .library-heading { display: flex; justify-content: space-between; align-items: center; gap: 24px; margin-bottom: 28px; }
 .library-heading h1, .lesson-reader-heading h1 { font-size: 38px; line-height: 1.2; letter-spacing: 0; overflow-wrap: anywhere; }
@@ -487,7 +495,7 @@ small { line-height: 1.35; }
 .icon-button:hover, .bell-button:hover { background: #f1ece5; color: var(--color-text); border-color: transparent; }
 .back { transform: rotate(180deg); }
 
-.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 30px; line-height: 1; font-weight: 800; letter-spacing: 0; white-space: nowrap; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--font-system); font-size: 30px; line-height: 1; font-weight: 800; letter-spacing: 0; white-space: nowrap; }
 .brand-symbol { display: block; flex: 0 0 auto; width: 40px; height: 40px; color: var(--color-primary-deep); }
 .brand-symbol-accent { fill: var(--color-orange); }
 .skip-link { position: absolute; left: 16px; top: -80px; z-index: 60; background: #fff; padding: 10px 14px; border-radius: var(--radius-sm); }
@@ -587,15 +595,6 @@ small { line-height: 1.35; }
 .auth-card h1, .auth-card h2 { margin-bottom: 8px; font-size: 28px; line-height: 1.3; }
 .auth-card > .muted { margin-bottom: 24px; font-size: 16px; }
 .form-stack { display: grid; gap: 15px; }
-.role-grid { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.role-grid legend { font-weight: 800; margin-bottom: 10px; }
-.role-card { min-height: 132px; position: relative; display: grid; justify-items: center; align-content: center; gap: 6px; color: var(--color-text); background: rgba(255,255,255,.48); border-color: var(--color-border); padding: 16px; text-align: center; }
-.role-card:hover { color: var(--color-text); background: #f7f4ef; border-color: #cfc6bc; }
-.role-card > span:not(.role-icon, .role-check) { color: var(--color-muted); font-size: 13px; font-weight: 500; }
-.role-icon { color: var(--color-muted); }
-.role-card.active { background: #f6f9f5; border-color: var(--color-primary-deep); box-shadow: 0 0 0 1px rgba(63,118,89,.1); }
-.role-card.active .role-icon { color: var(--color-primary-deep); }
-.role-check { width: 25px; height: 25px; position: absolute; right: 14px; top: 14px; display: grid; place-items: center; border-radius: 50%; background: var(--color-primary-deep); color: #fff; }
 .password-row { display: block; position: relative; }
 .password-row input { padding-right: 52px; }
 .password-toggle { width: 44px; min-height: 42px; padding: 0; position: absolute; right: 2px; top: 2px; background: transparent; border: 0; color: var(--color-muted); }
@@ -940,8 +939,6 @@ small { line-height: 1.35; }
   .benefit-icon { width: 42px; height: 42px; }
   .auth-promo > .brand-symbol.decorative { display: none; }
   .auth-card { max-width: none; padding: 22px 18px; }
-  .role-grid { grid-template-columns: 1fr; }
-  .role-card { min-height: 112px; }
   .dashboard-primary, .dashboard-cards, .teacher-overview, .messages-layout, .messages-layout.with-context, .calendar-layout, .tasks-layout, .tasks-layout.teacher, .settings-layout { grid-template-columns: 1fr; }
   .dashboard-cards > :last-child { grid-column: auto; }
   .dashboard-hero, .task-hero { min-height: 330px; padding: 26px 22px; }
@@ -1178,11 +1175,6 @@ small { line-height: 1.35; }
 .auth-card { max-width: none; padding: 32px; border-radius: 8px; box-shadow: var(--shadow-soft); }
 .auth-card > .muted { font-size: 14px; margin-bottom: 24px; }
 .auth-card .eyebrow { margin-bottom: 8px; }
-.role-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
-.role-card { min-height: 104px; padding: 16px 12px; gap: 8px; }
-.role-card > span:not(.role-icon,.role-check) { font-size: 12px; line-height: 1.5; }
-.role-icon .ui-icon { width: 26px; height: 26px; }
-.role-check { width: 20px; height: 20px; right: 8px; top: 8px; }
 .auth-card .check-row { align-items: flex-start; gap: 10px; font-size: 12px; }
 .check-row > input { margin: 3px 0 0; }
 .auth-footer { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px 24px; font-size: 12px; }
@@ -1289,6 +1281,12 @@ small { line-height: 1.35; }
 .family-section small, .family-section time, .family-topic span, .family-results span { color: var(--color-muted); font-size: 13px; }
 .family-invite-form { display: grid; max-width: 640px; gap: 20px; }
 .family-invite-form > button { justify-self: start; }
+.family-billing-account + .family-billing-account { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--color-border); }
+.family-payment-form { margin: 20px 0 28px; }
+.family-payment-form > p { margin: 0; }
+.family-payment-form input[type="file"] { max-width: 100%; }
+.calendar-workflow { display: grid; gap: 16px; margin-bottom: 16px; }
+.calendar-workflow .actions { flex-wrap: wrap; }
 .family-consent { display: flex; align-items: start; gap: 12px; font-weight: 400; }
 .family-consent input { flex: 0 0 20px; width: 20px; height: 20px; min-height: 20px; margin: 2px 0 0; accent-color: var(--color-primary-deep); }
 .family-invite-created { display: grid; gap: 16px; max-width: 640px; margin-top: 24px; }
@@ -1453,3 +1451,8 @@ small { line-height: 1.35; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+.planner-help { margin-block: 24px; border-top: 1px solid var(--color-border); padding-block: 16px; }
+.planner-help summary { cursor: pointer; font-weight: 600; }
+.planner-help ol { max-width: 70ch; padding-left: 1.5rem; line-height: 1.55; }
+.planner-help li + li { margin-top: .5rem; }

@@ -4,7 +4,7 @@ GO_SERVICE := ./services/core
 NODE ?= node
 PNPM ?= pnpm
 
-.PHONY: api test lint vet race migrate web web-build typecheck staticcheck govulncheck gosec audit sbom license-check secret-scan container-scan security-checks
+.PHONY: api test lint vet race migrate web web-build typecheck staticcheck govulncheck gosec audit sbom license-check secret-scan container-scan security-checks test-security-targets access-inventory
 
 api:
 	cd $(GO_SERVICE) && go run ./cmd/api
@@ -35,27 +35,40 @@ typecheck:
 	cd apps/web && $(PNPM) typecheck
 
 staticcheck:
-	cd $(GO_SERVICE) && command -v staticcheck >/dev/null 2>&1 && staticcheck ./... || echo "staticcheck is not installed"
+	@command -v staticcheck >/dev/null 2>&1 || { printf '%s\n' "staticcheck is not installed; provision it explicitly" >&2; exit 127; }
+	cd $(GO_SERVICE) && staticcheck ./...
 
 govulncheck:
-	cd $(GO_SERVICE) && command -v govulncheck >/dev/null 2>&1 && govulncheck ./... || echo "govulncheck is not installed"
+	@command -v govulncheck >/dev/null 2>&1 || { printf '%s\n' "govulncheck is not installed; provision it explicitly" >&2; exit 127; }
+	cd $(GO_SERVICE) && govulncheck ./...
 
 gosec:
-	cd $(GO_SERVICE) && command -v gosec >/dev/null 2>&1 && gosec ./... || echo "gosec is not installed"
+	@command -v gosec >/dev/null 2>&1 || { printf '%s\n' "gosec is not installed; provision it explicitly" >&2; exit 127; }
+	cd $(GO_SERVICE) && gosec ./...
 
 audit:
 	cd apps/web && $(PNPM) audit --audit-level high
 
 sbom:
-	command -v syft >/dev/null 2>&1 && syft . -o spdx-json=sbom.spdx.json || echo "syft is not installed"
+	@command -v syft >/dev/null 2>&1 || { printf '%s\n' "syft is not installed; provision it explicitly" >&2; exit 127; }
+	syft . -o spdx-json=sbom.spdx.json
 
 license-check:
-	command -v go-licenses >/dev/null 2>&1 && cd $(GO_SERVICE) && go-licenses check ./... || echo "go-licenses is not installed"
+	@command -v go-licenses >/dev/null 2>&1 || { printf '%s\n' "go-licenses is not installed; provision it explicitly" >&2; exit 127; }
+	cd $(GO_SERVICE) && go-licenses check ./...
 
 secret-scan:
-	command -v gitleaks >/dev/null 2>&1 && gitleaks detect --no-git || echo "gitleaks is not installed"
+	@command -v gitleaks >/dev/null 2>&1 || { printf '%s\n' "gitleaks is not installed; provision it explicitly" >&2; exit 127; }
+	gitleaks git --redact --no-banner --log-opts=--all .
 
 container-scan:
-	command -v trivy >/dev/null 2>&1 && trivy fs . || echo "trivy is not installed"
+	@command -v trivy >/dev/null 2>&1 || { printf '%s\n' "trivy is not installed; provision it explicitly" >&2; exit 127; }
+	trivy fs --exit-code 1 .
 
-security-checks: govulncheck gosec audit secret-scan sbom license-check container-scan
+security-checks: staticcheck govulncheck gosec audit secret-scan sbom license-check container-scan
+
+test-security-targets:
+	sh scripts/tests/security-targets.sh
+
+access-inventory:
+	sh scripts/check-access-inventory.sh

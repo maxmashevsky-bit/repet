@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -17,7 +18,7 @@ test("learning: three answers survive a closed tab, pinned version, hints, histo
  t.after(async()=>{try{if(page&&!page.isClosed())await page.screenshot({path:artifacts+"final.png",fullPage:true});}finally{await browser.close();await teacher.dispose();await student.dispose();}});
  async function call(api,method,url,data,status=200){const r=await api.fetch(url,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${url}: ${await r.text()}`);return r.json();}
  const suffix=crypto.randomUUID();
- for(const [api,role]of [[teacher,"tutor"],[student,"student"]])await call(api,"POST","/api/v1/auth/register",{email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Преподаватель прогресса":"Ученик прогресса",role,password:"LearningTest123!",accept_terms:true},201);
+ for(const [api,role]of [[teacher,"tutor"],[student,"student"]])await registerFixture(api, baseURL, {email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Преподаватель прогресса":"Ученик прогресса",role,password:"LearningTest123!",accept_terms:true});
  const {email}=await call(student,"GET","/api/v1/me");
  const invite=await call(teacher,"POST","/api/v1/invitations",{student_email:email},201);await call(student,"POST",`/api/v1/invitations/${invite.token}/accept`,{},201);
  const base="/api/v1/catalog";
@@ -26,8 +27,8 @@ test("learning: three answers survive a closed tab, pinned version, hints, histo
  const input={topic_id:topic.id,title:"Пять шагов",content:"Первоначальный текст урока.",track:"school",grade_min:1,grade_max:11,difficulty:1};
  const lesson=await call(teacher,"POST",`${base}/courses/${c.id}/lessons`,input,201),lp=`${base}/lessons/${lesson.id}`;
  const exercises=[];
- for(let i=0;i<5;i++)exercises.push(await call(teacher,"POST",lp+"/exercises",{kind:i===4?"long_text":"numeric",prompt:i===4?"Объясните ход решения.":`Введите ${i+1}.`,difficulty:1,position:i,options:[],answer_key:{answer:String(i+1),explanation:"PRIVATE-ANSWER",hints:i===0?["RepetHint: начни с единицы.","RepetHint: ещё одна подсказка."]:[]}},201));
- await call(teacher,"POST",`${base}/courses/${c.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});await call(teacher,"POST",lp+"/publish",{});
+ for(let i=0;i<5;i++)exercises.push(await call(teacher,"POST",lp+"/exercises",{expected_revision:exercises.at(-1)?.draft_revision??lesson.draft_revision,request_nonce:crypto.randomUUID(),kind:i===4?"long_text":"numeric",prompt:i===4?"Объясните ход решения.":`Введите ${i+1}.`,difficulty:1,position:i,options:[],answer_key:{answer:String(i+1),explanation:"PRIVATE-ANSWER",hints:i===0?["RepetHint: начни с единицы.","RepetHint: ещё одна подсказка."]:[]}},201));
+ await call(teacher,"POST",`${base}/courses/${c.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});await call(teacher,"POST",lp+"/publish",{expected_revision:exercises.at(-1).draft_revision});
  const context=await browser.newContext({storageState:await student.storageState(),viewport:{width:1440,height:1000}});
  const errors=[],keyRequests=[];function watch(p){p.on("pageerror",e=>errors.push(e.message));p.on("request",r=>{if(r.url().includes("answer-keys"))keyRequests.push(r.url());});}
  page=await context.newPage();watch(page);const url=`${baseURL}/tasks/library/${lesson.id}`;await page.goto(url);
@@ -38,9 +39,9 @@ test("learning: three answers survive a closed tab, pinned version, hints, histo
  await solve(0,"1");await solve(1,"2");await solve(2,"3");await expect(page.locator(".learning-counts")).toContainText("3 / 5");
  await expect(page.getByRole("button",{name:"Завершить урок",exact:true})).toBeDisabled();await page.close();
  // A new publication must not replace the learner's unfinished version.
- await call(teacher,"PUT",lp,{...input,content:"Новая версия урока."});
- await call(teacher,"PUT",lp+`/exercises/${exercises[3].id}`,{kind:"numeric",prompt:"Введите 40.",difficulty:1,position:3,options:[],answer_key:{answer:"40"}});
- await call(teacher,"POST",lp+"/publish",{});
+ const updated=await call(teacher,"PUT",lp,{...input,content:"Новая версия урока.",expected_revision:exercises.at(-1).draft_revision});
+ const updatedExercise=await call(teacher,"PUT",lp+`/exercises/${exercises[3].id}`,{expected_revision:updated.draft_revision,kind:"numeric",prompt:"Введите 40.",difficulty:1,position:3,options:[],answer_key:{answer:"40"}});
+ await call(teacher,"POST",lp+"/publish",{expected_revision:updatedExercise.draft_revision});
  page=await context.newPage();watch(page);await page.goto(url);
  await expect(page.locator(".learning-progress")).toHaveAttribute("data-learning-id",originalRun);
  await expect(page.locator(".engine-correct")).toHaveCount(3);await expect(page.locator(".material-prose")).toHaveText(input.content);

@@ -19,9 +19,10 @@ import { classLabel, difficultyLabels, LessonArticle, LibraryError, LibraryLoadi
 import { ExampleEditor } from "../learning-player/ExampleEditor";
 import { parseExample } from "../learning-player/model";
 import { PDFSourcePanel } from "../pdf-import/PDFSourcePanel";
+import { ExerciseCreateOutbox, type PendingExerciseCreate } from "../lesson-library/catalog-write-guards";
 
 type EditorData = { courses: Course[]; topics: Topic[]; lesson?: LearningLesson; keys: AnswerKey[] };
-type ExerciseDraft = { clientID: string; id?: string; saved?: string; kind: Exercise["kind"]; prompt: string; optionsText: string; difficulty: number; position: number; answer: string; explanation: string; configText: string; hintsText?: string; media?:Exercise["media"] };
+type ExerciseDraft = { clientID: string; id?: string; saved?: string; pendingCreate?: boolean; kind: Exercise["kind"]; prompt: string; optionsText: string; difficulty: number; position: number; answer: string; explanation: string; configText: string; hintsText?: string; media?:Exercise["media"] };
 type Dialog = { kind: "course" | "topic" } | { kind: "publish"; course: Course; chain: Topic[] };
 const blank: LessonInput = { title: "", summary: "", content: "", topic_id: "", track: "school", grade_min: 1, grade_max: 11, difficulty: 1 };
 
@@ -79,6 +80,9 @@ function EditorSession({ initial }: { initial: EditorData }) {
   const router = useRouter();
   const form = useRef<HTMLFormElement>(null);
   const idRef = useRef(initial.lesson?.id);
+  const revisionRef = useRef(initial.lesson?.draft_revision ?? 0);
+  const createOutbox = useRef(new ExerciseCreateOutbox());
+  const discardConfirmed = useRef(false);
   const [id, setID] = useState(initial.lesson?.id);
   const [courses, setCourses] = useState(initial.courses);
   const [topics, setTopics] = useState(initial.topics);
@@ -96,6 +100,7 @@ function EditorSession({ initial }: { initial: EditorData }) {
   const [mode, setMode] = useState<"edit" | "preview">("edit");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [message, setMessage] = useState("");
   const course = courses.find((item) => item.id === courseID);
@@ -104,7 +109,7 @@ function EditorSession({ initial }: { initial: EditorData }) {
 
   useEffect(() => {
     if (!dirty) return;
-    const beforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (!discardConfirmed.current) { event.preventDefault(); event.returnValue = ""; } };
     const follow = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || !(event.target instanceof Element)) return;
       const anchor = event.target.closest("a");
@@ -150,26 +155,76 @@ function EditorSession({ initial }: { initial: EditorData }) {
   }
 
   async function saveDraft() {
+    if (conflict) throw new Error("Урок изменён в другом редакторе. Загрузите актуальный черновик.");
     validate();
     let currentID = idRef.current;
     const input = lessonInput(fields);
-    if (!currentID) {
-      const created = await catalogApi.createLesson(courseID, input);
-      currentID = created.id; idRef.current = currentID; setID(currentID); setSaved(JSON.stringify(input)); setPendingPublication(true);
-    } else if (JSON.stringify(input) !== saved) {
-      await catalogApi.updateLesson(currentID, input); setSaved(JSON.stringify(input)); setPendingPublication(true);
-    }
     const working = exercises.map((item) => ({ ...item }));
+    async function sendCreate(lessonID: string, item: ExerciseDraft, request: PendingExerciseCreate) {
+      item.pendingCreate = true;
+      try {
+        const result = await catalogApi.saveExercise(lessonID, request.input, request.expectedRevision, undefined, request.nonce);
+        if (!result?.id || result.draft_revision !== request.expectedRevision + 1) throw new Error("Не удалось подтвердить сохранение упражнения. Повторите сохранение.");
+        // The receipt acknowledges one write, even if our PDF page edits advanced the revision in the meantime.
+        revisionRef.current += result.draft_revision - request.expectedRevision;
+        item.id = result.id; item.saved = request.signature; item.pendingCreate = false;
+        createOutbox.current.complete(item.clientID);
+        setPendingPublication(true);
+      } catch (err) {
+        // A catalog validation error is definitive; the author can correct the uncommitted request.
+        if (err instanceof ApiError && err.status === 400 && err.code === "bad_request") {
+          createOutbox.current.complete(item.clientID);
+          item.pendingCreate = false;
+        }
+        throw err;
+      }
+    }
     try {
+      // Resolve lost POST responses before issuing any write with a newer payload.
+      if (currentID) for (const item of working) {
+        const pending = createOutbox.current.get(item.clientID);
+        if (pending) await sendCreate(currentID, item, pending);
+      }
+      if (!currentID) {
+        const created = await catalogApi.createLesson(courseID, input);
+        currentID = created.id; idRef.current = currentID; setID(currentID); revisionRef.current = created.draft_revision;
+        setSaved(JSON.stringify(input)); setPendingPublication(true);
+      } else if (JSON.stringify(input) !== saved) {
+        const expected = revisionRef.current;
+        const updated = await catalogApi.updateLesson(currentID, input, expected);
+        revisionRef.current += updated.draft_revision - expected;
+        setSaved(JSON.stringify(input)); setPendingPublication(true);
+      }
       for (const item of working) {
         const payload = exerciseInput(item);
         const signature = exerciseSignature(item);
         if (item.id && item.saved === signature) continue;
-        const result = await catalogApi.saveExercise(currentID, payload, item.id);
-        item.id = result.id; item.saved = signature; setPendingPublication(true);
+        if (!item.id) {
+          const request = createOutbox.current.begin(item.clientID, payload, revisionRef.current, signature);
+          await sendCreate(currentID, item, request);
+        } else {
+          const expected = revisionRef.current;
+          const result = await catalogApi.saveExercise(currentID, payload, expected, item.id);
+          revisionRef.current += result.draft_revision - expected;
+          item.saved = signature; setPendingPublication(true);
+        }
       }
     } finally { setExercises(working); }
     return currentID;
+  }
+
+  function saveError(err: unknown) {
+    if (err instanceof ApiError && err.status === 409) {
+      setConflict(true);
+      setError(new Error("Черновик изменён или запрос конфликтует с сохранённым. Ваши правки оставлены в редакторе. Загрузите актуальный черновик перед продолжением."));
+    } else setError(err);
+  }
+
+  function reloadDraft() {
+    if (!window.confirm("Загрузить актуальный черновик? Несохранённые правки будут потеряны.")) return;
+    discardConfirmed.current = true;
+    if (id) window.location.replace(`/tasks/library/${id}/edit`);
+    else window.location.reload();
   }
 
   async function save(event: FormEvent) {
@@ -177,7 +232,7 @@ function EditorSession({ initial }: { initial: EditorData }) {
     try {
       const result = await saveDraft(); setMessage("Черновик сохранён.");
       if (!initial.lesson) router.replace(`/tasks/library/${result}/edit`, { scroll: false });
-    } catch (err) { setError(err); } finally { setBusy(false); }
+    } catch (err) { saveError(err); } finally { setBusy(false); }
   }
 
   async function preparePublication() {
@@ -198,20 +253,21 @@ function EditorSession({ initial }: { initial: EditorData }) {
       const currentID = await saveDraft();
       if (dialog.course.status !== "published") await catalogApi.publishCourse(dialog.course.id);
       for (const topic of dialog.chain) if (topic.status !== "published") await catalogApi.publishTopic(topic.id);
-      await catalogApi.publishLesson(currentID);
+      await catalogApi.publishLesson(currentID, revisionRef.current);
       setPendingPublication(false); setDialog(null); router.push(`/tasks/library/${currentID}`);
-    } catch (err) { setDialog(null); setError(err); } finally { setBusy(false); }
+    } catch (err) { setDialog(null); saveError(err); } finally { setBusy(false); }
   }
 
   const previewExercises: Exercise[] = exercises.map((item) => ({ id: item.id ?? item.clientID, kind: item.kind, prompt: item.prompt, options: options(item), difficulty: item.difficulty, position: item.position, config: previewConfig(item.configText),media:item.media }));
-  const canPublish = !busy && (!id || dirty || pendingPublication || initial.lesson?.status !== "published");
+  const canPublish = !busy && !conflict && (!id || dirty || pendingPublication || initial.lesson?.status !== "published");
   return <section className="material-editor">
     <Link href="/tasks/library" className="inline-link arrow-link material-back"><Icon name="arrow" className="back" size={17} />В библиотеку</Link>
-    {id?<PDFSourcePanel lessonID={id} dirty={dirty||busy} refreshKey={saved+exercises.map(e=>e.saved??"").join("")} onExplanation={text=>change({content:fields.content?`${fields.content}\n\n${text}`:text})} onAdd={(prompt,kind,media)=>setExercises(items=>[...items,{clientID:crypto.randomUUID(),kind,prompt,media,configText:"{}",optionsText:"",difficulty:fields.difficulty,position:Math.min(1000000,Math.max(-1,...items.map(e=>e.position))+1),answer:"",explanation:""}])}/>:null}
+    {id?<PDFSourcePanel lessonID={id} dirty={dirty||busy} refreshKey={saved+exercises.map(e=>e.saved??"").join("")} onPageReviewed={()=>{revisionRef.current++;setPendingPublication(true);}} onExplanation={text=>change({content:fields.content?`${fields.content}\n\n${text}`:text})} onAdd={(prompt,kind,media)=>setExercises(items=>[...items,{clientID:crypto.randomUUID(),kind,prompt,media,configText:"{}",optionsText:"",difficulty:fields.difficulty,position:Math.min(1000000,Math.max(-1,...items.map(e=>e.position))+1),answer:"",explanation:""}])}/>:null}
     <form ref={form} onSubmit={save}>
-      <header className="material-page-heading"><div><p className="material-kicker">{dirty ? "Есть несохранённые изменения" : "Черновик"}</p><h1>{id ? "Редактирование урока" : "Новый урок"}</h1></div><div className="actions"><button type="submit" className="secondary" disabled={busy}>{busy ? "Сохраняем…" : "Сохранить черновик"}</button><button type="button" disabled={!canPublish} onClick={preparePublication}>Опубликовать<Icon name="arrow" size={18} /></button></div></header>
+      <header className="material-page-heading"><div><p className="material-kicker">{dirty ? "Есть несохранённые изменения" : "Черновик"}</p><h1>{id ? "Редактирование урока" : "Новый урок"}</h1></div><div className="actions"><button type="submit" className="secondary" disabled={busy || conflict}>{busy ? "Сохраняем…" : "Сохранить черновик"}</button><button type="button" disabled={!canPublish} onClick={preparePublication}>Опубликовать<Icon name="arrow" size={18} /></button></div></header>
       <div className="material-editor-tabs" role="tablist" aria-label="Режим редактора"><button type="button" role="tab" id="material-edit-tab" aria-selected={mode === "edit"} aria-controls="material-editor-panel" disabled={busy} onClick={() => setMode("edit")}>Редактирование</button><button type="button" role="tab" id="material-preview-tab" aria-selected={mode === "preview"} aria-controls="material-editor-panel" disabled={busy} onClick={() => setMode("preview")}><Icon name="eye" size={18} />Предпросмотр</button></div>
       {error ? <LibraryError error={error} /> : null}{message ? <p className="material-success" role="status"><Icon name="check" size={18} />{message}</p> : null}
+      {conflict ? <button type="button" className="secondary" onClick={reloadDraft}>Загрузить актуальный черновик</button> : null}
       <div id="material-editor-panel" role="tabpanel" aria-labelledby={mode === "edit" ? "material-edit-tab" : "material-preview-tab"}>
         {mode === "preview" ? <div className="material-preview"><p className="material-kicker">{course?.title} · {classLabel(fields.grade_min, fields.grade_max)}</p><h2>{fields.title || "Без названия"}</h2><LessonArticle lesson={fields} exercises={previewExercises} /></div> : <fieldset disabled={busy} className="material-fieldset">
           <section className="material-editor-section"><h2>Основное</h2><div className="material-two-fields"><div><label>Курс<Select aria-label="Курс" value={courseID} onChange={(e) => selectCourse(e.target.value)} required disabled={Boolean(id)}><option value="">Выберите курс</option>{courses.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</Select></label>{!id ? <button type="button" className="link-button material-add-link" onClick={() => setDialog({ kind: "course" })}><Icon name="plus" size={16} />Новый курс</button> : null}</div><div><label>Тема<Select aria-label="Тема" value={fields.topic_id} onChange={(e) => change({ topic_id: e.target.value })} required disabled={!courseID}><option value="">Выберите тему</option>{courseTopics.map((topic) => <option key={topic.id} value={topic.id}>{topicLabel(topic, topics)}</option>)}</Select></label><button type="button" className="link-button material-add-link" disabled={!course} onClick={() => setDialog({ kind: "topic" })}><Icon name="plus" size={16} />Новая тема</button></div></div>
@@ -220,7 +276,7 @@ function EditorSession({ initial }: { initial: EditorData }) {
           <section className="material-editor-section"><h2>Содержание урока</h2><label>Текст урока<textarea aria-label="Текст урока" rows={12} value={fields.content} onChange={(e) => change({ content: e.target.value })} maxLength={250000} /></label></section>
           <ExampleEditor value={fields.example} change={example=>change({example})}/>
           <section className="material-editor-section"><div className="material-results-heading"><h2>Упражнения <span>{exercises.length}</span></h2><button type="button" className="secondary" onClick={() => setExercises((items) => [...items, { clientID: crypto.randomUUID(), kind: "text", configText: "{}", prompt: "", optionsText: "", difficulty: 1, position: Math.min(1000000, Math.max(-1, ...items.map((item) => item.position)) + 1), answer: "", explanation: "" }])}><Icon name="plus" size={17} />Добавить упражнение</button></div>
-            {!exercises.length ? <p className="muted">Упражнений пока нет.</p> : exercises.map((exercise, index) => <div className="material-exercise-editor" key={exercise.clientID}><div className="material-results-heading"><h3>Упражнение {index + 1}</h3>{!exercise.id ? <button type="button" className="icon-button" aria-label={`Удалить несохранённое упражнение ${index + 1}`} title="Удалить несохранённое упражнение" onClick={() => setExercises((items) => items.filter((item) => item.clientID !== exercise.clientID))}><Icon name="close" size={18} /></button> : null}</div><div className="material-two-fields"><label>Тип упражнения<Select aria-label="Тип упражнения" value={exercise.kind} onChange={(e) => updateExercise(exercise.clientID, { kind: e.target.value as Exercise["kind"], answer: "", configText: JSON.stringify(defaultVisualConfig(e.target.value), null, 2) })}>{Object.entries(exerciseRegistry).map(([kind, entry]) => <option key={kind} value={kind}>{entry.label}</option>)}</Select></label><label>Сложность упражнения<Select aria-label="Сложность упражнения" value={exercise.difficulty} onChange={(e) => updateExercise(exercise.clientID, { difficulty: Number(e.target.value) })}>{difficultyLabels.slice(1).map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></label></div><label>Условие упражнения<textarea aria-label="Условие упражнения" rows={3} value={exercise.prompt} onChange={(e) => updateExercise(exercise.clientID, { prompt: e.target.value })} maxLength={20000} required /></label>
+            {!exercises.length ? <p className="muted">Упражнений пока нет.</p> : exercises.map((exercise, index) => <div className="material-exercise-editor" key={exercise.clientID}><div className="material-results-heading"><h3>Упражнение {index + 1}</h3>{!exercise.id ? <button type="button" className="icon-button" aria-label={`Удалить несохранённое упражнение ${index + 1}`} title="Удалить несохранённое упражнение" disabled={exercise.pendingCreate} onClick={() => setExercises((items) => items.filter((item) => item.clientID !== exercise.clientID))}><Icon name="close" size={18} /></button> : null}</div><div className="material-two-fields"><label>Тип упражнения<Select aria-label="Тип упражнения" value={exercise.kind} onChange={(e) => updateExercise(exercise.clientID, { kind: e.target.value as Exercise["kind"], answer: "", configText: JSON.stringify(defaultVisualConfig(e.target.value), null, 2) })}>{Object.entries(exerciseRegistry).map(([kind, entry]) => <option key={kind} value={kind}>{entry.label}</option>)}</Select></label><label>Сложность упражнения<Select aria-label="Сложность упражнения" value={exercise.difficulty} onChange={(e) => updateExercise(exercise.clientID, { difficulty: Number(e.target.value) })}>{difficultyLabels.slice(1).map((label, i) => <option key={label} value={i + 1}>{label}</option>)}</Select></label></div><label>Условие упражнения<textarea aria-label="Условие упражнения" rows={3} value={exercise.prompt} onChange={(e) => updateExercise(exercise.clientID, { prompt: e.target.value })} maxLength={20000} required /></label>
               {exercise.media?.map((m,i)=><div className="pdf-attached-figure" key={m.asset_id}><img src={`/api/v1/pdf-assets/${m.asset_id}`} alt={m.alt}/><label>Описание рисунка<input aria-label={`Описание рисунка ${i+1}`} value={m.alt} maxLength={1000} required onChange={e=>updateExercise(exercise.clientID,{media:exercise.media?.map((v,n)=>n===i?{...v,alt:e.target.value}:v)})}/></label><button type="button" className="icon-button" aria-label={`Убрать рисунок ${i+1}`} title="Убрать рисунок" onClick={()=>updateExercise(exercise.clientID,{media:exercise.media?.filter(v=>v.asset_id!==m.asset_id)})}><Icon name="close" size={18}/></button></div>)}
               {isVisual(exercise.kind) ? <label>Настройки задания (JSON)<textarea aria-label="Настройки задания (JSON)" rows={8} value={exercise.configText} maxLength={32000} spellCheck={false} onChange={(event) => updateExercise(exercise.clientID, { configText: event.target.value, answer: "" })} required /></label> : null}
               {exercise.kind === "single_choice" || exercise.kind === "multiple_choice" ? <label>Варианты ответа, каждый с новой строки<textarea aria-label="Варианты ответа, каждый с новой строки" rows={4} value={exercise.optionsText} onChange={(e) => updateExercise(exercise.clientID, { optionsText: e.target.value })} required /></label> : null}

@@ -22,9 +22,10 @@ import (
 const DefaultOrganizationID = "00000000-0000-4000-8000-000000000001"
 
 type Store struct {
-	db      *pgxpool.Pool
-	objects objectstorage.ObjectStorage
-	pdf     PDFExtractor
+	db         *pgxpool.Pool
+	objects    objectstorage.ObjectStorage
+	pdf        PDFExtractor
+	background [len(backgroundJobNames)]jobCounters
 }
 
 type PDFExtractor interface {
@@ -272,10 +273,14 @@ func (s *Store) CreateLesson(ctx context.Context, actor domain.User, relationID,
 }
 
 func (s *Store) ListLessons(ctx context.Context, actor domain.User) ([]domain.Lesson, error) {
-	return s.ListLessonsPage(ctx, actor, 0)
+	return s.listLessonsPage(ctx, actor, 0, true)
 }
 
 func (s *Store) ListLessonsPage(ctx context.Context, actor domain.User, offset int) ([]domain.Lesson, error) {
+	return s.listLessonsPage(ctx, actor, offset, false)
+}
+
+func (s *Store) listLessonsPage(ctx context.Context, actor domain.User, offset int, dashboard bool) ([]domain.Lesson, error) {
 	if offset < 0 || offset > 100000 {
 		return nil, apperr.ErrBadRequest
 	}
@@ -283,10 +288,14 @@ func (s *Store) ListLessonsPage(ctx context.Context, actor domain.User, offset i
 		select id::text, relation_id::text, tutor_id::text, student_id::text, title, starts_at, ends_at, status, created_at
 		from lessons
 		where organization_id=$1 and ($2='admin' or tutor_id=$3 or student_id=$3)
-		order by starts_at desc, id desc
+		order by
+		  case when $5 and starts_at between now()-interval '7 days' and now()+interval '7 days' then 0
+		       when $5 and ends_at>=now() then 1 else 2 end,
+		  case when $5 and ends_at>=now() then starts_at end asc,
+		  starts_at desc, id desc
 		limit 100
 		offset $4
-	`, actor.OrganizationID, string(actor.Role), actor.ID, offset)
+	`, actor.OrganizationID, string(actor.Role), actor.ID, offset, dashboard)
 	if err != nil {
 		return nil, err
 	}

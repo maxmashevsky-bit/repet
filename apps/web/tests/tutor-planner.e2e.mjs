@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -16,10 +17,10 @@ test("teacher roster, weekly plan, conflicts, pause, windows, income and persist
  t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();await other.dispose();});
  const call=async(api,method,path,data,status=200)=>{const r=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${path}: ${await r.text()}`);return r.json();};
  const unique=crypto.randomUUID();
- for(const [api,role,name]of[[teacher,"tutor","Учитель плана"],[student,"student","Ученик плана"],[other,"tutor","Другой учитель"]])await call(api,"POST","/api/v1/auth/register",{email:`${name.length}-${role}-${unique}@example.test`,display_name:name,password:"PlannerTest123!",role,accept_terms:true},201);
+ for(const [api,role,name]of[[teacher,"tutor","Учитель плана"],[student,"student","Ученик плана"],[other,"tutor","Другой учитель"]])await registerFixture(api, baseURL, {email:`${name.length}-${role}-${unique}@example.test`,display_name:name,password:"PlannerTest123!",role,accept_terms:true});
  const context=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000},hasTouch:true}),page=await context.newPage();
  const errors=[];page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
- await page.goto(baseURL+"/");await page.getByRole("link",{name:"Ученики и план",exact:true}).click();
+ await page.goto(baseURL+"/dashboard");await page.getByRole("link",{name:"Ученики и план",exact:true}).click();
  await expect(page).toHaveURL(baseURL+"/calendar/planner");await expect(page.getByRole("heading",{name:"Первый ученик"})).toBeVisible();
  const addStudent=async(name,price,contact)=>{await page.getByRole("button",{name:"Добавить ученика",exact:true}).first().click();const d=page.getByRole("dialog");await d.getByLabel("Имя и фамилия").fill(name);await d.getByLabel("Класс / предмет").fill("7 класс · математика");await d.getByLabel("Цена за урок, ₽").fill(String(price));await d.getByLabel("Контакт",{exact:true}).fill(contact);await d.getByRole("button",{name:"Сохранить ученика"}).click();await expect(d).toHaveCount(0);};
  await addStudent("Алексей Тестов",1200,"@alexey_test");await addStudent("Мария Тестова",1500,"https://example.test/student");

@@ -1,7 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -39,6 +42,7 @@ const catalogVersionJSON = `(to_jsonb(v)-'search_vector'-'sealed'-'course_id'-'l
  'options',e.options,'difficulty',e.difficulty,'position',e.position,'config',e.config,'media',e.media,'hint_count',coalesce((select jsonb_array_length(k.hints) from exercise_answer_keys k where k.exercise_id=e.id),0)) order by e.position,e.exercise_key)
  from exercises e where e.version_id=v.id),'[]'::jsonb))`
 const catalogLessonJSON = `jsonb_build_object('id',l.id,'course_id',l.course_id,'author_id',l.author_id,
+ 'draft_revision',case when ` + catalogOwner + ` then l.draft_revision else l.published_revision end,
  'author_name',u.display_name,'status',l.status,'has_unpublished_changes',
  (` + catalogOwner + ` and l.draft_revision is distinct from l.published_revision),'version',` + catalogVersionJSON + `,
  'provenance',(select to_jsonb(p)-'lesson_id' from learning_lesson_provenance p where p.lesson_id=l.id))`
@@ -403,7 +407,10 @@ func (s *Store) learningCourse(ctx context.Context, actor domain.User, id string
 	return courseID, catalogError(err)
 }
 
-func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id string, in domain.LearningLessonInput) (domain.LearningLesson, error) {
+func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id string, in domain.LearningLessonInput, expectedRevision ...int) (domain.LearningLesson, error) {
+	if err := validateCatalogRevision(expectedRevision); err != nil {
+		return domain.LearningLesson{}, err
+	}
 	if err := validateLearningLesson(&in); err != nil {
 		return domain.LearningLesson{}, err
 	}
@@ -411,23 +418,48 @@ func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id 
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
+	var result domain.LearningLesson
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		if _, err := advanceLearningDraft(ctx, tx, id, expectedRevision...); err != nil {
+			return err
+		}
 		example, _ := json.Marshal(in.Example)
 		_, err := tx.Exec(ctx, `update lesson_versions set topic_id=$2,title=$3,summary=$4,content=$5,track=$6,grade_min=$7,grade_max=$8,difficulty=$9,example=nullif($10::jsonb,'null'::jsonb) where lesson_id=$1 and number=0`, id, in.TopicID, in.Title, in.Summary, in.Content, in.Track, in.GradeMin, in.GradeMax, in.Difficulty, example)
 		if err != nil {
 			return err
 		}
-		return bumpLearningDraft(ctx, tx, id)
+		result, err = catalogJSON[domain.LearningLesson](ctx, tx, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4`, append(catalogArgs(actor), id)...)
+		return err
 	})
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
-	return s.GetLearningLesson(ctx, actor, id)
+	return result, nil
 }
 
-func bumpLearningDraft(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `update learning_lessons set draft_revision=draft_revision+1,updated_at=now() where id=$1`, id)
-	return err
+func validateCatalogRevision(expected []int) error {
+	if len(expected) > 1 || len(expected) == 1 && (expected[0] < 1 || expected[0] >= maxCatalogVersion) {
+		return apperr.ErrBadRequest
+	}
+	return nil
+}
+
+func catalogRevisionArg(expected []int) any {
+	if len(expected) == 1 {
+		return expected[0]
+	}
+	return nil
+}
+
+// All catalog mutations acquire the course lock before comparing the revision.
+func advanceLearningDraft(ctx context.Context, tx pgx.Tx, id string, expected ...int) (int, error) {
+	var revision int
+	err := tx.QueryRow(ctx, `update learning_lessons set draft_revision=draft_revision+1,updated_at=now()
+ where id=$1 and ($2::int is null or draft_revision=$2) returning draft_revision`, id, catalogRevisionArg(expected)).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) && len(expected) == 1 {
+		return 0, apperr.ErrConflict
+	}
+	return revision, err
 }
 
 func (s *Store) GetLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {
@@ -498,9 +530,23 @@ func validateExercise(in *domain.ExerciseInput) error {
 	return exercise.ValidateExerciseKey(domain.Exercise{Kind: in.Kind, Options: in.Options, Config: in.Config}, in.AnswerKey.Answer)
 }
 
-func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, exerciseID string, in domain.ExerciseInput) (domain.Exercise, error) {
-	if err := validateExercise(&in); err != nil {
-		return domain.Exercise{}, err
+func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, exerciseID string, in domain.ExerciseInput, guards ...domain.CatalogExerciseWriteGuard) (domain.Exercise, error) {
+	if len(guards) > 1 {
+		return domain.Exercise{}, apperr.ErrBadRequest
+	}
+	var expected []int
+	var nonce, fingerprint string
+	if len(guards) == 1 {
+		expected = []int{guards[0].ExpectedRevision}
+		nonce = guards[0].RequestNonce
+		if validateCatalogRevision(expected) != nil || exerciseID == "" && !ValidCatalogRequestNonce(nonce) || exerciseID != "" && nonce != "" {
+			return domain.Exercise{}, apperr.ErrBadRequest
+		}
+		var err error
+		fingerprint, err = catalogExerciseFingerprint(in, guards[0].ExpectedRevision)
+		if err != nil {
+			return domain.Exercise{}, apperr.ErrBadRequest
+		}
 	}
 	courseID, err := s.learningCourse(ctx, actor, lessonID)
 	if err != nil {
@@ -511,6 +557,30 @@ func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, e
 	}
 	var result domain.Exercise
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		// Replay follows authorization and the course lock, but precedes CAS: a lost
+		// response leaves the client's expected revision behind the committed write.
+		if nonce != "" {
+			var previousFingerprint string
+			var response []byte
+			err := tx.QueryRow(ctx, `select payload_fingerprint,response from catalog_exercise_write_requests
+ where lesson_id=$1 and actor_id=$2 and organization_id=$3 and request_nonce=$4`, lessonID, actor.ID, actor.OrganizationID, nonce).Scan(&previousFingerprint, &response)
+			if err == nil {
+				if previousFingerprint != fingerprint {
+					return apperr.ErrConflict
+				}
+				return json.Unmarshal(response, &result)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if err := validateExercise(&in); err != nil {
+			return err
+		}
+		revision, err := advanceLearningDraft(ctx, tx, lessonID, expected...)
+		if err != nil {
+			return err
+		}
 		if err := s.validatePDFMedia(ctx, tx, actor, in.Media); err != nil {
 			return err
 		}
@@ -541,19 +611,77 @@ func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, e
  on conflict(exercise_id) do update set answer=excluded.answer,explanation=excluded.explanation,hints=excluded.hints`, rowID, in.AnswerKey.Answer, in.AnswerKey.Explanation, hints); err != nil {
 			return err
 		}
-		result = domain.Exercise{ID: key, Kind: in.Kind, Prompt: in.Prompt, Options: in.Options, Difficulty: in.Difficulty, Position: in.Position, Config: in.Config, HintCount: len(in.AnswerKey.Hints), Media: in.Media}
-		return bumpLearningDraft(ctx, tx, lessonID)
+		result = domain.Exercise{DraftRevision: revision, ID: key, Kind: in.Kind, Prompt: in.Prompt, Options: in.Options, Difficulty: in.Difficulty, Position: in.Position, Config: in.Config, HintCount: len(in.AnswerKey.Hints), Media: in.Media}
+		if nonce != "" {
+			response, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `insert into catalog_exercise_write_requests(organization_id,actor_id,lesson_id,request_nonce,payload_fingerprint,response)
+ values($1,$2,$3,$4,$5,$6)`, actor.OrganizationID, actor.ID, lessonID, nonce, fingerprint, response)
+			return err
+		}
+		return nil
 	})
 	return result, err
 }
 
-func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {
+func ValidCatalogRequestNonce(nonce string) bool {
+	if len(nonce) < 8 || len(nonce) > 128 {
+		return false
+	}
+	for _, c := range nonce {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+func catalogExerciseFingerprint(in domain.ExerciseInput, expected int) (string, error) {
+	data, err := json.Marshal(struct {
+		ExpectedRevision int                  `json:"expected_revision"`
+		Input            domain.ExerciseInput `json:"input"`
+	}{expected, in})
+	if err != nil {
+		return "", err
+	}
+	// Canonical JSON makes object-key order and whitespace irrelevant, without
+	// rounding numeric configuration values through float64.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var canonical any
+	if err := decoder.Decode(&canonical); err != nil {
+		return "", err
+	}
+	data, err = json.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id string, expectedRevision ...int) (domain.LearningLesson, error) {
+	if err := validateCatalogRevision(expectedRevision); err != nil {
+		return domain.LearningLesson{}, err
+	}
 	var versionID string
 	courseID, err := s.learningCourse(ctx, actor, id)
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
+	var result domain.LearningLesson
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		if len(expectedRevision) == 1 {
+			var revision int
+			if err := tx.QueryRow(ctx, `select draft_revision from learning_lessons where id=$1`, id).Scan(&revision); err != nil {
+				return err
+			}
+			if revision != expectedRevision[0] {
+				return apperr.ErrConflict
+			}
+		}
 		var ready bool
 		err := tx.QueryRow(ctx, `select c.status='published' and `+catalogTopicPublished+`
  and (length(trim(v.content))>0 or exists(select 1 from exercises where version_id=v.id))
@@ -587,13 +715,21 @@ func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id
 		if _, err = tx.Exec(ctx, `update lesson_versions set sealed=true where id=$1`, versionID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update learning_lessons set published_version_id=$2,published_revision=draft_revision,status='published',updated_at=now() where id=$1`, id, versionID)
+		tag, err := tx.Exec(ctx, `update learning_lessons set published_version_id=$2,published_revision=draft_revision,status='published',updated_at=now()
+ where id=$1 and ($3::int is null or draft_revision=$3)`, id, versionID, catalogRevisionArg(expectedRevision))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return apperr.ErrConflict
+		}
+		result, err = catalogJSON[domain.LearningLesson](ctx, tx, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and l.id=$4 and v.id=$5`, append(catalogArgs(actor), id, versionID)...)
 		return err
 	})
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
-	return catalogJSON[domain.LearningLesson](ctx, s.db, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and l.id=$4 and v.id=$5`, append(catalogArgs(actor), id, versionID)...)
+	return result, nil
 }
 
 func (s *Store) ArchiveLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {

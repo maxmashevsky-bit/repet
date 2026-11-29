@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -16,15 +17,15 @@ test("teacher registers, filters and orders a cross-lesson bank collection, assi
  const unique=crypto.randomUUID();
  const names=["Преподаватель банка","Алексей Банк","Мария Банк"];
  const users=[];
- for(const [i,api]of[teacher,student,peer].entries()){const out=await call(api,"POST","/api/v1/auth/register",{email:`bank-${i}-${unique}@example.test`,display_name:names[i],password:"BankBrowser123!",role:i===0?"tutor":"student",accept_terms:true},201);users.push(out.user);}
+ for(const [i,api]of[teacher,student,peer].entries()){const out=await registerFixture(api, baseURL, {email:`bank-${i}-${unique}@example.test`,display_name:names[i],password:"BankBrowser123!",role:i===0?"tutor":"student",accept_terms:true});users.push(out.user);}
  for(const [api,u]of[[student,users[1]],[peer,users[2]]]){const inv=await call(teacher,"POST","/api/v1/invitations",{student_email:u.email},201);await call(api,"POST",`/api/v1/invitations/${inv.token}/accept`,{},201);}
  const base="/api/v1/catalog",course=await call(teacher,"POST",base+"/courses",{title:`Банк ${unique.slice(0,8)}`,track:"school",grade_min:5,grade_max:11,difficulty:1,visibility:"linked_students"},201);
  const topic=await call(teacher,"POST",`${base}/courses/${course.id}/topics`,{title:"Числовая прямая",position:0},201);await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});
  const sources=[];
  for(let i=0;i<3;i++){
   const lesson=await call(teacher,"POST",`${base}/courses/${course.id}/lessons`,{topic_id:topic.id,title:`Собственный пример ${i+1}`,summary:"Демонстрационный материал автора",content:"",track:"school",grade_min:5,grade_max:11,difficulty:2},201);
-  const exercise=await call(teacher,"POST",`${base}/lessons/${lesson.id}/exercises`,{kind:"numeric",prompt:`На числовой прямой: сколько будет ${i+3} + 4?`,options:[],difficulty:2,position:0,answer_key:{answer:String(i+7),explanation:"PRIVATE_BANK_BROWSER_SOLUTION"}},201);
-  await call(teacher,"POST",`${base}/lessons/${lesson.id}/publish`,{});sources.push({lesson,exercise});
+  const exercise=await call(teacher,"POST",`${base}/lessons/${lesson.id}/exercises`,{expected_revision:lesson.draft_revision,request_nonce:crypto.randomUUID(),kind:"numeric",prompt:`На числовой прямой: сколько будет ${i+3} + 4?`,options:[],difficulty:2,position:0,answer_key:{answer:String(i+7),explanation:"PRIVATE_BANK_BROWSER_SOLUTION"}},201);
+  await call(teacher,"POST",`${base}/lessons/${lesson.id}/publish`,{expected_revision:exercise.draft_revision});sources.push({lesson,exercise});
  }
  const tc=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000}}),tp=await tc.newPage(),errors=[];tp.on("pageerror",e=>errors.push(e.message));
  await tp.goto(`${baseURL}/tasks/library/${sources[0].lesson.id}`);const reg=tp.locator(".bank-register");await reg.locator("summary").click();
@@ -41,7 +42,7 @@ test("teacher registers, filters and orders a cross-lesson bank collection, assi
  await tp.route("**/api/v1/bank-collections",r=>r.request().method()==="POST"?r.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{message:"Test retry"}})}):r.continue());await selection.getByRole("button",{name:"Сохранить подборку",exact:true}).click();await expect(selection.getByRole("alert")).toBeVisible();await tp.unroute("**/api/v1/bank-collections");await selection.getByRole("button",{name:"Сохранить подборку",exact:true}).click();await expect(tp).toHaveURL(/\/bank\/collections\/[a-f0-9-]{36}$/);assert.equal(nonces[0],nonces[1]);
  const cid=new URL(tp.url()).pathname.split("/").at(-1),collection=await call(teacher,"GET",`/api/v1/bank-collections/${cid}`);
  assert.equal(collection.version.exercises.length,2);assert.equal(collection.provenance[0].exercise.prompt,sources[0].exercise.prompt);
- await call(teacher,"PUT",`${base}/lessons/${sources[0].lesson.id}/exercises/${sources[0].exercise.id}`,{kind:"numeric",prompt:"ИЗМЕНЕННЫЙ ИСТОЧНИК",options:[],difficulty:2,position:0,answer_key:{answer:"99",explanation:"Different key"}});await call(teacher,"POST",`${base}/lessons/${sources[0].lesson.id}/publish`,{});
+ const edited=await call(teacher,"PUT",`${base}/lessons/${sources[0].lesson.id}/exercises/${sources[0].exercise.id}`,{expected_revision:sources[0].exercise.draft_revision,kind:"numeric",prompt:"ИЗМЕНЕННЫЙ ИСТОЧНИК",options:[],difficulty:2,position:0,answer_key:{answer:"99",explanation:"Different key"}});await call(teacher,"POST",`${base}/lessons/${sources[0].lesson.id}/publish`,{expected_revision:edited.draft_revision});
  await tp.getByRole("checkbox",{name:names[1],exact:true}).check();await tp.getByRole("checkbox",{name:names[2],exact:true}).check();await tp.getByLabel("Срок сдачи",{exact:true}).fill(new Date(Date.now()+2*86400000).toISOString().slice(0,16));
  const assigned=tp.waitForResponse(r=>r.url().endsWith(`/bank-collections/${cid}/assign`)&&r.request().method()==="POST");await tp.getByRole("button",{name:"Назначить подборку",exact:true}).click();const batch=await(await assigned).json();assert.equal(batch.length,2);assert.ok(batch.every(r=>r.assignment));await expect(tp.locator(".bank-batch-results").getByRole("link")).toHaveCount(2);await tp.evaluate(()=>scrollTo(0,0));await tp.screenshot({path:artifacts+"collection-desktop.png",fullPage:true});
  const own=batch.find(r=>r.student_id===users[1].id).assignment,other=batch.find(r=>r.student_id===users[2].id).assignment;

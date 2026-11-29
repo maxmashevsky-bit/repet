@@ -10,12 +10,12 @@ export function proxy(request: NextRequest) {
   const hasSession = request.cookies.has("repet_session");
   if (!hasSession) {
     const loginURL = new URL("/login", request.url);
-    loginURL.searchParams.set("returnTo", pathname);
+    loginURL.searchParams.set("returnTo", pathname + request.nextUrl.search);
     return NextResponse.redirect(loginURL);
   }
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/", "/messages/:path*", "/calendar/:path*", "/tasks/:path*", "/settings/:path*", "/teaching/:path*"]
+  matcher: ["/dashboard", "/messages/:path*", "/calendar/:path*", "/tasks/:path*", "/settings/:path*", "/teaching/:path*"]
 };

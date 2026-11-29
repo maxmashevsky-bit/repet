@@ -1,5 +1,6 @@
 "use client";
 import { Select } from "../ui/Select";
+import { WeeklyGrid } from "./WeeklyGrid";
 
 
 import Link from "next/link";
@@ -16,7 +17,7 @@ type Tab = "students" | "week" | "windows" | "income";
 const tabs: [Tab, string][] = [["students", "Ученики"], ["week", "Типовая неделя"], ["windows", "Рабочие окна"], ["income", "Доход"]];
 type Editor = { kind: "student"; item: PlanStudent } | { kind: "lesson"; item: PlanLesson };
 
-export function TutorPlanner() {
+export function TutorPlanner({ relationID = "" }: { relationID?: string }) {
   const { dashboard,refresh } = useWorkspace();
   const [plan, setPlan] = useState<TutorPlan | null>(null);
   const [tab, setTab] = useState<Tab>("students");
@@ -31,12 +32,32 @@ export function TutorPlanner() {
   const exportNonce=useRef<{key:string;id:string}|null>(null);
   const busy = useRef(false);
   const tutor = dashboard.user.role === "tutor";
+  const relation = dashboard.relations.find(r => r.id === relationID && r.status === "active");
+  const linkedName = relation ? dashboard.conversations.find(c => c.student_id === relation.student_id)?.student_name ?? "" : null;
+  const openedRelation = useRef(false);
   useEffect(() => {
     if (!tutor) return;
     let current = true;
-    tutorPlannerApi.get().then(p => { if (current) { setPlan(p); setError(""); setDirty(false); } }).catch(e => { if (current) setError(e instanceof Error ? e.message : "Не удалось загрузить план"); }).finally(() => { if (current) setLoading(false); });
+    tutorPlannerApi.get().then(p => {
+      if (!current) return;
+      setPlan(p);
+      setError("");
+      setDirty(false);
+      if (relationID && !openedRelation.current) {
+        openedRelation.current = true;
+        if (linkedName === null) {
+          setError("Связь с этим учеником больше недоступна.");
+          return;
+        }
+        const existing = p.students.find(s => s.relation_id === relationID);
+        setEditor({ kind: "student", item: existing ?? {
+          id: crypto.randomUUID(), relation_id: relationID, name: linkedName, subject: "",
+          price_kopecks: p.calculator.price_kopecks, duration: p.calculator.duration, contact: ""
+        } });
+      }
+    }).catch(e => { if (current) setError(e instanceof Error ? e.message : "Не удалось загрузить план"); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [tutor, reload]);
+  }, [tutor, reload, relationID, linkedName]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
@@ -93,12 +114,9 @@ export function TutorPlanner() {
         <form className="planner-calendar-publish" onSubmit={e=>void publishCalendar(e)}><h3>Занятия в календаре</h3><label>С даты<input type="date" aria-label="Перенести с даты" min={todayISO(dashboard.user.timezone)} required value={from} disabled={exporting} onChange={e=>setFrom(e.target.value)}/></label><label>По дату<input type="date" aria-label="Перенести по дату" min={from} required value={to} disabled={exporting} onChange={e=>setTo(e.target.value)}/></label><button type="submit" disabled={saving||exporting||dirty||!p.lessons.length}><Icon name="calendar" size={18}/>{exporting?"Переносим…":"Перенести в календарь"}</button>{dirty?<p className="muted">Сначала сохраните изменения плана.</p>:null}{published?<p className="notice" role="status">Создано: {published.created}. Уже в календаре: {published.existing}. Без привязки: {published.unlinked}. На паузе: {published.paused}. <Link href={`/calendar?view=week&date=${published.from}`}>Открыть календарь</Link></p>:null}</form>
         <div className="planner-legend"><span className="lesson">Занятие</span><span className="free">Свободное окно</span><span className="conflict">Пересечение</span></div>
         {summary.conflictIDs.size ? <p className="planner-conflict-notice" role="status">Занятий с пересечениями: {summary.conflictIDs.size}. Они включены в плановую выручку.</p> : null}
-        <div className="planner-table-scroll"><table className="planner-week"><caption className="sr-only">Типовая неделя с 09:00 до 22:00, время профиля</caption><thead><tr><th>Время</th>{days.map(d => <th key={d}>{d}</th>)}</tr></thead><tbody>{slots.map(minute => <tr key={minute}><th scope="row">{clock(minute)}</th>{days.map((d, i) => {
-          const lessons = summary.active.filter(l => l.weekday === i + 1 && l.start_minute < minute + 30 && l.start_minute + l.duration > minute);
-          const free = p.windows.some(w => w.weekday === i + 1 && w.start_minute === minute);
-          const conflict = lessons.some(l => summary.conflictIDs.has(l.id));
-          return <td key={d} className={conflict ? "is-conflict" : lessons.length ? "has-lesson" : free ? "is-free" : ""}><button type="button" disabled={saving} aria-label={`${d}, ${clock(minute)}${lessons.length ? `, ${lessons.map(l => p.students.find(s => s.id === l.student_id)?.name).join(", ")}` : ", добавить занятие"}`} onClick={() => lessons.length ? setEditor({ kind: "lesson", item: { ...lessons[0] } }) : newLesson(i + 1, minute)}>{lessons.length ? lessons.map(l => <span key={l.id}><strong>{p.students.find(s => s.id === l.student_id)?.name}</strong><small>{clock(l.start_minute)}–{clock(l.start_minute + l.duration)}</small></span>) : free ? "Свободно" : <span aria-hidden="true">·</span>}</button></td>;
-        })}</tr>)}</tbody><tfoot><tr><th>Занятий</th>{summary.daily.map((d, i) => <td key={i}>{d.lessons}</td>)}</tr><tr><th>Часов</th>{summary.daily.map((d, i) => <td key={i}>{decimal(d.hours)}</td>)}</tr><tr><th>Выручка</th>{summary.daily.map((d, i) => <td key={i}>{money(d.revenue)}</td>)}</tr></tfoot></table></div>
+        <WeeklyGrid plan={p} summary={summary} disabled={saving || exporting}
+          create={newLesson} edit={lesson => setEditor({ kind: "lesson", item: { ...lesson } })}
+          move={(lesson, weekday, start_minute) => save({ ...p, lessons: p.lessons.map(item => item.id === lesson.id ? { ...item, weekday, start_minute } : item) })} />
         <h3 className="planner-subheading">Все занятия</h3><div className="planner-table-scroll"><table className="planner-table"><thead><tr><th>Ученик</th><th>День / время</th><th>Цена</th><th>Статус</th><th>Действия</th></tr></thead><tbody>{sortedLessons.map(l => { const s = p.students.find(s => s.id === l.student_id); return <tr key={l.id}><th scope="row">{s?.name}</th><td>{days[l.weekday - 1]}<small>{clock(l.start_minute)}–{clock(l.start_minute + l.duration)}</small></td><td>{money(s?.price_kopecks ?? 0)}</td><td>{l.paused ? "Пауза" : summary.conflictIDs.has(l.id) ? <span className="field-error">Пересечение</span> : "Идёт"}</td><td><div className="planner-row-actions"><button type="button" className="secondary" disabled={saving} onClick={() => setEditor({ kind: "lesson", item: { ...l } })}>Изменить</button><button type="button" className="secondary" disabled={saving} aria-label={`${l.paused ? "Возобновить" : "Пауза"}: ${s?.name}, ${days[l.weekday - 1]}, ${clock(l.start_minute)}`} onClick={() => void save({ ...p, lessons: p.lessons.map(x => x.id === l.id ? { ...x, paused: !x.paused } : x) })}>{l.paused ? "Возобновить" : "Пауза"}</button><button type="button" className="icon-button" title="Удалить занятие" aria-label={`Удалить занятие ${s?.name}, ${days[l.weekday - 1]}, ${clock(l.start_minute)}`} disabled={saving} onClick={() => { if (window.confirm("Удалить занятие из типовой недели?")) void save({ ...p, lessons: p.lessons.filter(x => x.id !== l.id) }); }}><Icon name="close" size={18} /></button></div></td></tr>; })}</tbody></table>{!p.lessons.length ? <p className="empty">В типовой неделе пока нет занятий.</p> : null}</div>
       </> : null}
       {tab === "windows" ? <>
@@ -116,6 +134,14 @@ export function TutorPlanner() {
         {model ? <><h3 className="planner-subheading">Сравнение форматов</h3><div className="planner-table-scroll"><table className="planner-table"><thead><tr><th>Формат</th><th>Полных групп</th><th>Мест</th><th>Ставка за час для цели</th><th>Мин. абонемент</th><th>Выручка</th><th>Сверх цели / дефицит</th></tr></thead><tbody>{model.formats.map((f, i) => <tr key={f.people}><th scope="row">{["Один на один", "Пара", "Мини-группа", "Группа", "Большая группа"][i]}<small>{f.people} чел.</small></th><td>{f.groups}</td><td>{f.places}</td><td>{money(f.hourly)}</td><td>{money(f.minimumSubscription)}</td><td>{money(f.revenue)}</td><td>{money(f.gap)}</td></tr>)}</tbody></table></div></> : null}
       </> : null}
     </div>
+    <details className="planner-help"><summary>Как пользоваться рабочим планом</summary>
+      <ol>
+        <li>Добавьте ученика. Укажите класс, тариф за урок, длительность и контакт. В поле «Аккаунт ученика» можно выбрать того, кто уже принял приглашение.</li>
+        <li>В типовой неделе добавьте отдельное занятие для каждого дня. Выберите «Пауза», чтобы временно исключить его из расписания и выручки. Пересечения подсвечиваются красным.</li>
+        <li>Отметьте получасовые рабочие окна и сохраните их. Во вкладке «Доход» можно сравнить индивидуальные и групповые занятия при вашей цене.</li>
+        <li>Чтобы ученики увидели занятия, выберите даты в типовой неделе и нажмите «Перенести в календарь». Уже опубликованное занятие можно перенести в самом календаре.</li>
+      </ol>
+    </details>
     {editor ? <PlanDialog title={editor.kind === "student" ? p.students.some(s => s.id === editor.item.id) ? "Изменить ученика" : "Добавить ученика" : p.lessons.some(l => l.id === editor.item.id) ? "Изменить занятие" : "Добавить занятие"} onClose={() => { if (!saving) setEditor(null); }}>
       {editor.kind === "student" ? <StudentForm item={editor.item} saving={saving} error={error} accounts={accounts.filter(a=>!p.students.some(s=>s.id!==editor.item.id&&s.relation_id===a.id))} names={p.students.filter(s => s.id !== editor.item.id).map(s => s.name)} onSubmit={async item => { if (await save({ ...p, students: [...p.students.filter(s => s.id !== item.id), item] })) setEditor(null); }} /> : <LessonForm item={editor.item} students={p.students} saving={saving} error={error} onSubmit={async item => { if (await save({ ...p, lessons: [...p.lessons.filter(l => l.id !== item.id), item] })) setEditor(null); }} />}
     </PlanDialog> : null}
@@ -132,7 +158,7 @@ function StudentForm({ item, saving, error, names, accounts,onSubmit }: { item: 
   const [draft, setDraft] = useState(item);
   const [localError, setLocalError] = useState("");
   function submit(e: FormEvent) { e.preventDefault(); const name = draft.name.trim(); if (names.some(n => n.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"))) { setLocalError("Ученик с таким именем уже есть. Укажите фамилию."); return; } if (draft.contact.trim() && !contactURL(draft.contact.trim())) { setLocalError("Введите @ник Telegram (5–32 символа) или полную ссылку http(s)."); return; } void onSubmit({ ...draft, name, subject: draft.subject.trim(), contact: draft.contact.trim() }); }
-  return <form className="form-stack" onSubmit={submit}><label>Аккаунт ученика<Select aria-label="Аккаунт ученика" disabled={saving} value={draft.relation_id??""} onChange={e=>setDraft({...draft,relation_id:e.target.value,name:draft.name||accounts.find(a=>a.id===e.target.value)?.name||""})}><option value="">Пока без аккаунта</option>{draft.relation_id&&!accounts.some(a=>a.id===draft.relation_id)?<option value={draft.relation_id}>Связь недоступна</option>:null}{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</Select></label><Link className="inline-link" href="/#invite-student">Пригласить нового ученика</Link><label>Имя и фамилия<input autoFocus required maxLength={120} value={draft.name} disabled={saving} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label><label>Класс / предмет<input maxLength={180} value={draft.subject} disabled={saving} placeholder="Например, 7 класс · математика" onChange={e => setDraft({ ...draft, subject: e.target.value })} /></label><div className="planner-form-pair"><label>Цена за урок, ₽<input required type="number" min={0} max={10000000} step="0.01" value={draft.price_kopecks / 100} disabled={saving} onChange={e => setDraft({ ...draft, price_kopecks: Math.round(Number(e.target.value) * 100) })} /></label><label>Длительность, мин<input required type="number" min={1} max={780} step={1} value={draft.duration} disabled={saving} onChange={e => setDraft({ ...draft, duration: Number(e.target.value) })} /></label></div><label>Контакт<input maxLength={1000} value={draft.contact} disabled={saving} placeholder="@username или https://…" onChange={e => setDraft({ ...draft, contact: e.target.value })} /></label>{localError || error ? <p className="field-error" role="alert">{localError || error}</p> : null}<button type="submit" disabled={saving || !draft.name.trim()}>{saving ? "Сохраняем…" : "Сохранить ученика"}</button></form>;
+  return <form className="form-stack" onSubmit={submit}><label>Аккаунт ученика<Select aria-label="Аккаунт ученика" disabled={saving} value={draft.relation_id??""} onChange={e=>setDraft({...draft,relation_id:e.target.value,name:draft.name||accounts.find(a=>a.id===e.target.value)?.name||""})}><option value="">Пока без аккаунта</option>{draft.relation_id&&!accounts.some(a=>a.id===draft.relation_id)?<option value={draft.relation_id}>Связь недоступна</option>:null}{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</Select></label><Link className="inline-link" href="/dashboard#invite-student">Пригласить нового ученика</Link><label>Имя и фамилия<input autoFocus required maxLength={120} value={draft.name} disabled={saving} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label><label>Класс / предмет<input maxLength={180} value={draft.subject} disabled={saving} placeholder="Например, 7 класс · математика" onChange={e => setDraft({ ...draft, subject: e.target.value })} /></label><div className="planner-form-pair"><label>Цена за урок, ₽<input required type="number" min={0} max={10000000} step="0.01" value={draft.price_kopecks / 100} disabled={saving} onChange={e => setDraft({ ...draft, price_kopecks: Math.round(Number(e.target.value) * 100) })} /></label><label>Длительность, мин<input required type="number" min={1} max={780} step={1} value={draft.duration} disabled={saving} onChange={e => setDraft({ ...draft, duration: Number(e.target.value) })} /></label></div><label>Контакт<input maxLength={1000} value={draft.contact} disabled={saving} placeholder="@username или https://…" onChange={e => setDraft({ ...draft, contact: e.target.value })} /></label>{localError || error ? <p className="field-error" role="alert">{localError || error}</p> : null}<button type="submit" disabled={saving || !draft.name.trim()}>{saving ? "Сохраняем…" : "Сохранить ученика"}</button></form>;
 }
 function LessonForm({ item, students, saving, error, onSubmit }: { item: PlanLesson; students: PlanStudent[]; saving: boolean; error: string; onSubmit: (l: PlanLesson) => Promise<void> }) {
   const [draft, setDraft] = useState(item);

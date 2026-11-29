@@ -19,6 +19,14 @@ import (
 const SessionCookieName = "repet_session"
 
 func (s *Store) RegisterUser(ctx context.Context, email, displayName, password string, role domain.Role, userAgent, ipAddress string) (domain.User, string, error) {
+	return s.registerUser(ctx, email, displayName, password, role, userAgent, ipAddress, false)
+}
+
+func (s *Store) RegisterStudentWithConsent(ctx context.Context, email, displayName, password, userAgent, ipAddress string) (domain.User, string, error) {
+	return s.registerUser(ctx, email, displayName, password, domain.RoleStudent, userAgent, ipAddress, true)
+}
+
+func (s *Store) registerUser(ctx context.Context, email, displayName, password string, role domain.Role, userAgent, ipAddress string, consent bool) (domain.User, string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	displayName = strings.TrimSpace(displayName)
 	if !validEmail(email) || displayName == "" || len(displayName) > 120 || len(password) < 8 || len(password) > 72 || !role.Valid() || role == domain.RoleAdmin {
@@ -45,9 +53,12 @@ func (s *Store) RegisterUser(ctx context.Context, email, displayName, password s
 		return domain.User{}, "", err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockRegistrationEmail(ctx, tx, email); err != nil {
+		return domain.User{}, "", err
+	}
 	_, err = tx.Exec(ctx, `
-		insert into users (id, organization_id, email, display_name, role, password_hash)
-		values ($1, $2, $3, $4, $5, $6)
+		insert into users (id, organization_id, email, display_name, role, password_hash, created_at, updated_at)
+		values ($1, $2, $3, $4, $5, $6, statement_timestamp(), statement_timestamp())
 	`, id, DefaultOrganizationID, email, displayName, string(role), string(hash))
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -67,6 +78,11 @@ func (s *Store) RegisterUser(ctx context.Context, email, displayName, password s
 	}
 	if _, err := tx.Exec(ctx, `insert into sessions (id, organization_id, user_id, token_hash, user_agent, ip_address, expires_at) values ($1,$2,$3,$4,$5,$6,$7)`, sessionID, DefaultOrganizationID, id, platform.TokenHash(token), limit(userAgent, 240), limit(ipAddress, 80), time.Now().UTC().Add(14*24*time.Hour)); err != nil {
 		return domain.User{}, "", err
+	}
+	if consent {
+		if _, err := tx.Exec(ctx, `insert into account_policy_consents(user_id,terms_version,privacy_version) values($1,$2,$3)`, id, termsVersion, privacyVersion); err != nil {
+			return domain.User{}, "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.User{}, "", err
@@ -98,8 +114,24 @@ func (s *Store) LoginUser(ctx context.Context, email, password, userAgent, ipAdd
 		s.recordAudit(ctx, user, "identity.login_failed", "user", user.ID, nil)
 		return domain.User{}, "", apperr.ErrUnauthorized
 	}
-	token, err := s.CreateSession(ctx, user, userAgent, ipAddress)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
+		return domain.User{}, "", err
+	}
+	defer tx.Rollback(ctx)
+	var currentHash string
+	if err = tx.QueryRow(ctx, `select coalesce(password_hash,'') from users where id=$1 and organization_id=$2 for update`, user.ID, user.OrganizationID).Scan(&currentHash); err != nil {
+		return domain.User{}, "", err
+	}
+	// Password verification is expensive; only recheck its identity under the reset lock.
+	if currentHash != passwordHash {
+		return domain.User{}, "", apperr.ErrUnauthorized
+	}
+	token, err := createSession(ctx, tx, user, userAgent, ipAddress)
+	if err != nil {
+		return domain.User{}, "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return domain.User{}, "", err
 	}
 	s.recordAudit(ctx, user, "identity.login_succeeded", "session", "", nil)
@@ -111,12 +143,27 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 	if !validEmail(email) {
 		return "", "", apperr.ErrBadRequest
 	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback(ctx)
 	var userID string
-	err := s.db.QueryRow(ctx, `select id::text from users where organization_id=$1 and email=$2 and password_hash is not null`, DefaultOrganizationID, email).Scan(&userID)
+	err = tx.QueryRow(ctx, `select id::text from users where organization_id=$1 and email=$2 and password_hash is not null for update`, DefaultOrganizationID, email).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", nil
 	}
 	if err != nil {
+		return "", "", err
+	}
+	var recent bool
+	if err = tx.QueryRow(ctx, `select exists(select 1 from password_reset_tokens where user_id=$1 and created_at>clock_timestamp()-interval '1 minute')`, userID).Scan(&recent); err != nil {
+		return "", "", err
+	}
+	if recent {
+		return "", "", nil
+	}
+	if _, err = tx.Exec(ctx, `delete from password_reset_tokens where user_id=$1 and expires_at<clock_timestamp()-interval '1 day'`, userID); err != nil {
 		return "", "", err
 	}
 	token, err := platform.RandomToken(32)
@@ -127,7 +174,10 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := s.db.Exec(ctx, `insert into password_reset_tokens (id, user_id, token_hash, expires_at) values ($1,$2,$3,$4) on conflict (user_id) do update set token_hash=excluded.token_hash, expires_at=excluded.expires_at, used_at=null, created_at=now()`, id, userID, platform.TokenHash(token), time.Now().UTC().Add(30*time.Minute)); err != nil {
+	if _, err := tx.Exec(ctx, `insert into password_reset_tokens (id, user_id, token_hash, expires_at, created_at) values ($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp())`, id, userID, platform.TokenHash(token)); err != nil {
+		return "", "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return "", "", err
 	}
 	return token, email, nil
@@ -136,6 +186,15 @@ func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, s
 func (s *Store) ResetPassword(ctx context.Context, token, password string) error {
 	if len(token) < 32 || len(token) > 128 || len(password) < 8 || len(password) > 72 {
 		return apperr.ErrBadRequest
+	}
+	var userID string
+	tokenHash := platform.TokenHash(token)
+	err := s.db.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and used_at is null and expires_at>clock_timestamp()`, tokenHash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperr.ErrInvalidState
+	}
+	if err != nil {
+		return err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -146,8 +205,11 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) error
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var userID string
-	err = tx.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and used_at is null and expires_at > now() for update`, platform.TokenHash(token)).Scan(&userID)
+	var lockedUserID string
+	if err = tx.QueryRow(ctx, `select id::text from users where id=$1 for update`, userID).Scan(&lockedUserID); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and user_id=$2 and used_at is null and expires_at>clock_timestamp() for update`, tokenHash, lockedUserID).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return apperr.ErrInvalidState
 	}
@@ -167,6 +229,14 @@ func (s *Store) ResetPassword(ctx context.Context, token, password string) error
 }
 
 func (s *Store) CreateSession(ctx context.Context, user domain.User, userAgent, ipAddress string) (string, error) {
+	return createSession(ctx, s.db, user, userAgent, ipAddress)
+}
+
+type sessionWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func createSession(ctx context.Context, db sessionWriter, user domain.User, userAgent, ipAddress string) (string, error) {
 	id, err := platform.NewUUID()
 	if err != nil {
 		return "", err
@@ -175,7 +245,7 @@ func (s *Store) CreateSession(ctx context.Context, user domain.User, userAgent, 
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.Exec(ctx, `
+	_, err = db.Exec(ctx, `
 		insert into sessions (id, organization_id, user_id, token_hash, user_agent, ip_address, expires_at)
 		values ($1, $2, $3, $4, $5, $6, $7)
 	`, id, user.OrganizationID, user.ID, platform.TokenHash(token), limit(userAgent, 240), limit(ipAddress, 80), time.Now().UTC().Add(14*24*time.Hour))
@@ -405,16 +475,42 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 }
 
 func (s *Store) ListAssignments(ctx context.Context, actor domain.User) ([]domain.Assignment, error) {
-	return s.ListAssignmentsPage(ctx, actor, 0)
+	page, err := s.searchAssignments(ctx, actor, 0, "", "", true)
+	return page.Assignments, err
 }
 
 func (s *Store) ListAssignmentsPage(ctx context.Context, actor domain.User, offset int) ([]domain.Assignment, error) {
-	if offset < 0 || offset > 100000 {
-		return nil, apperr.ErrBadRequest
+	page, err := s.SearchAssignments(ctx, actor, offset, "", "")
+	return page.Assignments, err
+}
+
+type AssignmentPage struct {
+	Assignments []domain.Assignment `json:"assignments"`
+	HasMore     bool                `json:"has_more"`
+	NextOffset  int                 `json:"next_offset"`
+}
+
+func (s *Store) SearchAssignments(ctx context.Context, actor domain.User, offset int, filter, query string) (AssignmentPage, error) {
+	return s.searchAssignments(ctx, actor, offset, filter, query, false)
+}
+
+func (s *Store) searchAssignments(ctx context.Context, actor domain.User, offset int, filter, query string, dashboard bool) (AssignmentPage, error) {
+	const size = 100
+	query = strings.TrimSpace(query)
+	switch filter {
+	case "", "open", "assigned", "submitted", "review", "done":
+	default:
+		return AssignmentPage{}, apperr.ErrBadRequest
+	}
+	if offset < 0 || offset > 100000 || len(query) > 400 || strings.ContainsRune(query, 0) {
+		return AssignmentPage{}, apperr.ErrBadRequest
+	}
+	if !actor.Role.Valid() || !platform.ValidUUID(actor.ID) || !platform.ValidUUID(actor.OrganizationID) {
+		return AssignmentPage{}, apperr.ErrForbidden
 	}
 	rows, err := s.db.Query(ctx, `
 		select a.id::text, a.tutor_id::text, a.student_id::text, student.display_name, a.title, a.subject, a.topic, a.body,
-		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
+		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), coalesce(sub.submission_revision, 0), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
 		from assignments a
 		join users student on student.id=a.student_id
 		left join assignment_submissions sub on sub.assignment_id=a.id and sub.student_id=a.student_id
@@ -422,22 +518,31 @@ func (s *Store) ListAssignmentsPage(ctx context.Context, actor domain.User, offs
 		where a.organization_id=$1 and ($2='admin' or a.tutor_id=$3 or a.student_id=$3)
 		and (a.kind='text' or ($2 in ('tutor','student') and exists(select 1 from relations rel where rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.organization_id=a.organization_id and rel.status='active')))
 		and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or ($2 in ('tutor','student') and exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active')))
-		order by a.due_at asc, a.id asc
-		limit 100
+		and ($5='' or a.status=$5 or ($5='open' and a.status in ('assigned','revision','overdue'))
+		     or ($5='review' and a.status='submitted' and a.kind='text'))
+		and ($6='' or strpos(lower(a.title), lower($6))>0)
+		order by case when $8 and (($2='student' and a.status in ('assigned','revision')) or ($2='tutor' and a.status='submitted')) then 0 else 1 end,
+		  a.due_at asc, a.id asc
+		limit $7
 		offset $4
-	`, actor.OrganizationID, string(actor.Role), actor.ID, offset)
+	`, actor.OrganizationID, string(actor.Role), actor.ID, offset, filter, query, size+1, dashboard)
 	if err != nil {
-		return nil, err
+		return AssignmentPage{}, err
 	}
 	defer rows.Close()
-	out := make([]domain.Assignment, 0)
+	out := AssignmentPage{Assignments: make([]domain.Assignment, 0, size)}
 	for rows.Next() {
-		var item domain.Assignment
-		if err := rows.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
-			return nil, err
+		if len(out.Assignments) == size {
+			out.HasMore = offset+size <= 100000
+			break
 		}
-		out = append(out, item)
+		var item domain.Assignment
+		if err := rows.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.SubmissionRevision, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
+			return AssignmentPage{}, err
+		}
+		out.Assignments = append(out.Assignments, item)
 	}
+	out.NextOffset = offset + len(out.Assignments)
 	return out, rows.Err()
 }
 
@@ -480,6 +585,18 @@ func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, student
 }
 
 func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignmentID, answer string) (domain.Assignment, error) {
+	return s.submitAssignment(ctx, actor, assignmentID, answer, nil)
+}
+
+// SubmitAssignmentAtRevision is required for callers submitting from an assignment snapshot.
+func (s *Store) SubmitAssignmentAtRevision(ctx context.Context, actor domain.User, assignmentID, answer string, expectedSubmissionRevision int64) (domain.Assignment, error) {
+	if expectedSubmissionRevision < 0 {
+		return domain.Assignment{}, apperr.ErrBadRequest
+	}
+	return s.submitAssignment(ctx, actor, assignmentID, answer, &expectedSubmissionRevision)
+}
+
+func (s *Store) submitAssignment(ctx context.Context, actor domain.User, assignmentID, answer string, expectedSubmissionRevision *int64) (domain.Assignment, error) {
 	if actor.Role != domain.RoleStudent {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
@@ -501,6 +618,18 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 	if err != nil {
 		return domain.Assignment{}, err
 	}
+	if expectedSubmissionRevision != nil {
+		// Read after acquiring the assignment lock so this sees any submission committed while waiting.
+		var currentRevision int64
+		err = tx.QueryRow(ctx, `select submission_revision from assignment_submissions
+			where assignment_id=$1 and organization_id=$2 and student_id=$3`, assignmentID, actor.OrganizationID, actor.ID).Scan(&currentRevision)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return domain.Assignment{}, err
+		}
+		if currentRevision != *expectedSubmissionRevision {
+			return domain.Assignment{}, apperr.ErrConflict
+		}
+	}
 	if status != "assigned" && status != "revision" {
 		return domain.Assignment{}, apperr.ErrInvalidState
 	}
@@ -512,7 +641,8 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 	err = tx.QueryRow(ctx, `
 		insert into assignment_submissions (id, organization_id, assignment_id, student_id, answer)
 		values ($1, $2, $3, $4, $5)
-		on conflict (assignment_id, student_id) do update set answer=excluded.answer, submitted_at=now(), score=null, feedback='', graded_at=null
+		on conflict (assignment_id, student_id) do update set answer=excluded.answer, submitted_at=now(), score=null, feedback='', graded_at=null,
+		  submission_revision=assignment_submissions.submission_revision+1
 		returning submitted_at
 	`, subID, actor.OrganizationID, assignmentID, actor.ID, answer).Scan(&submittedAt)
 	if err != nil {
@@ -533,6 +663,18 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 }
 
 func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool) (domain.Assignment, error) {
+	return s.gradeAssignment(ctx, actor, assignmentID, score, feedback, revision, 0)
+}
+
+// GradeAssignmentAtRevision is mandatory for callers grading a previously read answer.
+func (s *Store) GradeAssignmentAtRevision(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool, expectedSubmissionRevision int64) (domain.Assignment, error) {
+	if expectedSubmissionRevision <= 0 {
+		return domain.Assignment{}, apperr.ErrBadRequest
+	}
+	return s.gradeAssignment(ctx, actor, assignmentID, score, feedback, revision, expectedSubmissionRevision)
+}
+
+func (s *Store) gradeAssignment(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool, expectedSubmissionRevision int64) (domain.Assignment, error) {
 	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleAdmin {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
@@ -554,6 +696,18 @@ func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignme
 	if err != nil {
 		return domain.Assignment{}, err
 	}
+	var submissionRevision int64
+	err = tx.QueryRow(ctx, `select submission_revision from assignment_submissions
+		where assignment_id=$1 and organization_id=$2 and student_id=$3 for update`, assignmentID, actor.OrganizationID, studentID).Scan(&submissionRevision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Assignment{}, apperr.ErrInvalidState
+	}
+	if err != nil {
+		return domain.Assignment{}, err
+	}
+	if expectedSubmissionRevision > 0 && submissionRevision != expectedSubmissionRevision {
+		return domain.Assignment{}, apperr.ErrConflict
+	}
 	if currentStatus != "submitted" {
 		return domain.Assignment{}, apperr.ErrInvalidState
 	}
@@ -568,8 +722,8 @@ func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignme
 	}
 	tag, err := tx.Exec(ctx, `
 		update assignment_submissions set score=$1, feedback=$2, graded_at=now()
-		where assignment_id=$3 and organization_id=$4 and student_id=$5
-	`, score, strings.TrimSpace(feedback), assignmentID, actor.OrganizationID, studentID)
+		where assignment_id=$3 and organization_id=$4 and student_id=$5 and submission_revision=$6
+	`, score, strings.TrimSpace(feedback), assignmentID, actor.OrganizationID, studentID, submissionRevision)
 	if err != nil {
 		return domain.Assignment{}, err
 	}
@@ -699,7 +853,7 @@ func (s *Store) getAssignmentForActor(ctx context.Context, actor domain.User, as
 	}
 	row := s.db.QueryRow(ctx, `
 		select a.id::text, a.tutor_id::text, a.student_id::text, student.display_name, a.title, a.subject, a.topic, a.body,
-		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
+		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), coalesce(sub.submission_revision, 0), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
 		from assignments a
 		join users student on student.id=a.student_id
 		left join assignment_submissions sub on sub.assignment_id=a.id and sub.student_id=a.student_id
@@ -709,7 +863,7 @@ func (s *Store) getAssignmentForActor(ctx context.Context, actor domain.User, as
 		and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or ($3 in ('tutor','student') and exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active')))
 	`, assignmentID, actor.OrganizationID, string(actor.Role), actor.ID)
 	var item domain.Assignment
-	if err := row.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
+	if err := row.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.SubmissionRevision, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Assignment{}, apperr.ErrNotFound
 		}

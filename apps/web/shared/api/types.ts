@@ -80,6 +80,7 @@ export type Assignment = {
   score?: number;
   feedback: string;
   answer: string;
+  submission_revision: number;
   created_at: string;
 };
 

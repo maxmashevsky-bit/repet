@@ -103,15 +103,16 @@ func (e *LearningExampleStep) UnmarshalJSON(raw []byte) error {
 }
 
 type Exercise struct {
-	Media      []ExerciseMedia `json:"media,omitempty"`
-	ID         string          `json:"id"`
-	Kind       string          `json:"kind"`
-	Prompt     string          `json:"prompt"`
-	Options    []string        `json:"options"`
-	Difficulty int             `json:"difficulty"`
-	Position   int             `json:"position"`
-	Config     json.RawMessage `json:"config,omitempty"`
-	HintCount  int             `json:"hint_count,omitempty"`
+	DraftRevision int             `json:"draft_revision,omitempty"`
+	Media         []ExerciseMedia `json:"media,omitempty"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Prompt        string          `json:"prompt"`
+	Options       []string        `json:"options"`
+	Difficulty    int             `json:"difficulty"`
+	Position      int             `json:"position"`
+	Config        json.RawMessage `json:"config,omitempty"`
+	HintCount     int             `json:"hint_count,omitempty"`
 }
 
 type AnswerKeyInput struct {
@@ -130,6 +131,12 @@ type ExerciseInput struct {
 	Position   int             `json:"position"`
 	AnswerKey  AnswerKeyInput  `json:"answer_key"`
 	Config     json.RawMessage `json:"config,omitempty"`
+}
+
+// CatalogExerciseWriteGuard is required by HTTP, but optional for trusted callers.
+type CatalogExerciseWriteGuard struct {
+	ExpectedRevision int
+	RequestNonce     string
 }
 
 type ExerciseAnswerKey struct {
@@ -152,6 +159,7 @@ type LessonVersion struct {
 }
 
 type LearningLesson struct {
+	DraftRevision         int               `json:"draft_revision"`
 	Provenance            *LessonProvenance `json:"provenance,omitempty"`
 	ID                    string            `json:"id"`
 	CourseID              string            `json:"course_id"`

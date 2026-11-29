@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -9,7 +10,7 @@ const baseURL=process.env.REPET_E2E_URL||"http://127.0.0.1:3020",dir=fileURLToPa
 test("modern selects support pointer, keyboard, touch, forms and week grid stays aligned",{timeout:150000},async t=>{
  await mkdir(dir,{recursive:true});const browser=await chromium.launch({headless:true,...(process.env.REPET_CHROME_PATH?{executablePath:process.env.REPET_CHROME_PATH}:{})}),teacher=await request.newContext({baseURL}),student=await request.newContext({baseURL});t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();});
  async function call(api,method,path,data,status=200){const response=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(response.status(),status,`${path}: ${await response.text()}`);return response.json();}
- const nonce=crypto.randomUUID();await call(teacher,"POST","/api/v1/auth/register",{display_name:"Преподаватель",email:`release-t-${nonce}@example.test`,password:"ReleaseBrowser123!",role:"tutor",accept_terms:true},201);const kid=(await call(student,"POST","/api/v1/auth/register",{display_name:"Ученица Александра",email:`release-s-${nonce}@example.test`,password:"ReleaseBrowser123!",role:"student",accept_terms:true},201)).user;
+ const nonce=crypto.randomUUID();await registerFixture(teacher, baseURL, {display_name:"Преподаватель",email:`release-t-${nonce}@example.test`,password:"ReleaseBrowser123!",role:"tutor",accept_terms:true});const kid=(await registerFixture(student, baseURL, {display_name:"Ученица Александра",email:`release-s-${nonce}@example.test`,password:"ReleaseBrowser123!",role:"student",accept_terms:true})).user;
  const invitation=await call(teacher,"POST","/api/v1/invitations",{student_email:kid.email},201);await call(student,"POST",`/api/v1/invitations/${invitation.token}/accept`,{},201);const relation=(await call(teacher,"GET","/api/v1/dashboard")).relations.find(r=>r.student_id===kid.id);
  await call(teacher,"POST","/api/v1/lessons",{relation_id:relation.id,title:"Недельное занятие с длинным названием",starts_at:"2026-10-30T10:00:00+03:00",ends_at:"2026-10-30T11:00:00+03:00"},201);
  const context=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000}}),page=await context.newPage(),errors=[];page.on("pageerror",e=>errors.push(e.message));

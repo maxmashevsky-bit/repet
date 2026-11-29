@@ -142,18 +142,22 @@ paths:
       summary: Edit draft only; public snapshot remains unchanged until explicit publication.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/LessonInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/LessonUpdateInput' } } }
       responses:
         '200': { description: Updated draft, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/publish:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
     post:
       summary: Atomically snapshot draft and exercises/keys, seal them and switch publication pointer.
       description: Requires published ancestors and content or exercises. Repeating unchanged publication returns 422.
-      requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { allOf: [{ $ref: '#/components/schemas/DraftGuard' }], unevaluatedProperties: false } } }
       responses:
         '200': { description: New immutable published snapshot without keys, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/archive:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
@@ -191,11 +195,17 @@ paths:
         '200': { description: Public exercise fields at visible version, content: { application/json: { schema: { $ref: '#/components/schemas/ExercisePage' } } } }
         default: { $ref: '#/components/responses/Error' }
     post:
+      description: Supply a nonce in Idempotency-Key or request_nonce. If both are sent, they must match. An exact retry returns the original result even when its revision is no longer current.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { $ref: '#/components/schemas/ExerciseRequestNonce' }
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseCreateInput' } } }
       responses:
-        '201': { description: Draft exercise without echoed key, content: { application/json: { schema: { $ref: '#/components/schemas/Exercise' } } } }
+        '201': { description: Created exercise or original receipt on replay, content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseWriteResult' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/exercises/{exerciseID}:
     parameters:
@@ -208,9 +218,10 @@ paths:
     put:
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseUpdateInput' } } }
       responses:
-        '200': { description: Updated draft exercise without key, content: { application/json: { schema: { $ref: '#/components/schemas/Exercise' } } } }
+        '200': { description: Updated draft exercise without key, content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseWriteResult' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/answer-keys:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
@@ -284,6 +295,9 @@ components:
       required: false
       content: { application/json: { schema: { type: object, additionalProperties: false } } }
   responses:
+    DraftConflict:
+      $ref: '#/components/responses/Error'
+      description: The draft revision is stale or a create nonce was reused with a different payload or revision.
     Error:
       description: 400 invalid input, 401 no session, 403 role forbidden, 404 missing/inaccessible, 409 conflict, 422 invalid publication state, or 500 internal error.
       content:
@@ -381,6 +395,16 @@ components:
     LessonInput:
       allOf: [{ $ref: '#/components/schemas/LessonFields' }]
       unevaluatedProperties: false
+    DraftGuard:
+      type: object
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, minimum: 1, maximum: 2147483646, description: Draft revision the author edited or intends to publish. }
+    LessonUpdateInput:
+      allOf:
+        - { $ref: '#/components/schemas/LessonFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
+      unevaluatedProperties: false
     ExerciseFields:
       type: object
       required: [kind, prompt, difficulty]
@@ -392,7 +416,7 @@ components:
         position: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
         config: { type: object, description: Public objects only; strict per-kind schema and cross-field constraints are enforced by the exercise engine. }
         media: { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/properties/media' }
-    ExerciseInput:
+    ExerciseAuthorFields:
       allOf:
         - { $ref: '#/components/schemas/ExerciseFields' }
         - { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/definitions/variants' }
@@ -410,9 +434,37 @@ components:
           else:
             required: [answer_key]
             properties: { answer_key: { required: [answer], properties: { answer: { minLength: 1 } } } }
+    ExerciseRequestNonce:
+      type: string
+      minLength: 8
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_.:-]+$'
+    ExerciseCreateInput:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseAuthorFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
+        - type: object
+          properties:
+            request_nonce: { $ref: '#/components/schemas/ExerciseRequestNonce' }
+      unevaluatedProperties: false
+    ExerciseUpdateInput:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseAuthorFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
       unevaluatedProperties: false
     Exercise:
       $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json'
+    ExerciseWriteResult:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseFields' }
+        - { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/definitions/variants' }
+        - type: object
+          required: [id, options, position, draft_revision]
+          properties:
+            id: { type: string, format: uuid }
+            hint_count: { type: integer, minimum: 0, maximum: 5 }
+            draft_revision: { type: integer, minimum: 1, description: Revision committed by this write; a replay returns the same revision. }
+      unevaluatedProperties: false
     AnswerKey:
       type: object
       required: [exercise_id, answer, explanation]
@@ -434,13 +486,14 @@ components:
             published_at: { type: [string, 'null'], format: date-time }
     Lesson:
       type: object
-      required: [id, course_id, author_id, author_name, status, has_unpublished_changes, version]
+      required: [id, course_id, author_id, author_name, status, draft_revision, has_unpublished_changes, version]
       properties:
         id: { type: string, format: uuid }
         course_id: { type: string, format: uuid }
         author_id: { type: string, format: uuid }
         author_name: { type: string }
         status: { type: string, enum: [draft, published, archived] }
+        draft_revision: { type: integer, minimum: 1, description: Working draft revision for the author; published revision for other readers. }
         has_unpublished_changes: { type: boolean }
         version: { $ref: '#/components/schemas/Version' }
       additionalProperties: false

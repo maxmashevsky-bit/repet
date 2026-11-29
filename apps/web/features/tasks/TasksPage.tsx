@@ -2,10 +2,10 @@
 import { Select } from "../ui/Select";
 
 
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { productApi } from "../../shared/api/client";
+import { ApiError, productApi } from "../../shared/api/client";
 import type { Assignment } from "../../shared/api/types";
 import { formatDateTime } from "../../shared/lib/date";
 import { useWorkspace } from "../app-shell/AppShell";
@@ -14,8 +14,23 @@ import { Icon } from "../ui/Icon";
 import { TaskSectionNav } from "./TaskSectionNav";
 import { MaterialAssignmentComposer } from "./MaterialAssignmentComposer";
 import {AssignmentPage} from "../html-lessons/HTMLAssignmentPage";
+import { useAssignmentPage } from "./useAssignmentPage";
+import { useAssignmentAnswer } from "./use-assignment-answer";
 
 const assignmentLabels: Record<Assignment["status"],string> = {draft:"Черновик",assigned:"Назначено",submitted:"На проверке",revision:"На доработке",done:"Проверено",overdue:"Просрочено",archived:"В архиве"};
+const studentFilters: Record<string, string> = { "Нужно сделать": "open", "На проверке": "submitted", "Проверено": "done", "Все": "" };
+const teacherFilters: Record<string, string> = { "Все": "", "Назначенные": "assigned", "На проверку": "submitted", "Проверено": "done" };
+
+function AssignmentPaging({ page }: { page: ReturnType<typeof useAssignmentPage> }) {
+  return <>
+    {page.loading ? <p className="muted" role="status">Загружаем задания…</p> : null}
+    {page.error ? <div className="actions"><p className="field-error" role="alert">{page.error}</p><button type="button" className="secondary" onClick={page.reload}>Повторить</button></div> : null}
+    {page.hasPrevious || page.hasNext ? <div className="actions" aria-label="Страницы заданий">
+      <button type="button" className="secondary" disabled={!page.hasPrevious || page.loading} onClick={page.previous}>Предыдущая</button>
+      <button type="button" className="secondary" disabled={!page.hasNext || page.loading} onClick={page.next}>Следующая</button>
+    </div> : null}
+  </>;
+}
 
 export function TasksPage() {
   const { dashboard } = useWorkspace();
@@ -26,24 +41,19 @@ export function TasksPage() {
 
 function StudentTasks() {
   const { dashboard, refresh } = useWorkspace();
-	const search = useSearchParams();
-	const [selectedID, setSelectedID] = useState(search.get("task") ?? dashboard.assignments[0]?.id ?? "");
-	const selected = dashboard.assignments.find((item) => item.id === selectedID) ?? dashboard.assignments[0] ?? null;
-  const [answer, setAnswer] = useState(selected?.answer ?? "");
-  const [error, setError] = useState("");
+	const [selectedID, setSelectedID] = useState("");
 	const [filter, setFilter] = useState("Все");
 	const [query, setQuery] = useState("");
-	const visible = dashboard.assignments.filter((item) => (filter === "Все" || filter === "Нужно сделать" && ["assigned", "revision"].includes(item.status) || filter === "На проверке" && item.status === "submitted" || filter === "Проверено" && item.status === "done") && item.title.toLowerCase().includes(query.toLowerCase()));
+	const page = useAssignmentPage(dashboard.user.id, studentFilters[filter], query);
+	const visible = page.items;
+	const selected = visible.find((item) => item.id === selectedID) ?? null;
+  const response = useAssignmentAnswer(selected, dashboard.user.id);
+  const { answer, error } = response;
 
   async function submit() {
-    if (!selected) return;
-    setError("");
-    try {
-      await productApi.submitAssignment(selected.id, answer);
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось отправить работу");
-    }
+    if (!await response.submit()) return;
+    page.reload();
+    await refresh();
   }
 
   return (
@@ -51,26 +61,27 @@ function StudentTasks() {
       <div className="page-title full"><h1>Задания</h1><p>Домашние работы и обратная связь преподавателя.</p></div>
       <div className="tasks-toolbar full">
         <div className="tabs">{["Нужно сделать", "На проверке", "Проверено", "Все"].map((item) => <button key={item} type="button" className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div>
-        <label className="search-field"><Icon name="search" size={19} /><input aria-label="Найти задание" placeholder="Найти задание" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="search-field"><Icon name="search" size={19} /><input aria-label="Найти задание" placeholder="Найти задание" maxLength={100} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
       </div>
       <article className="hero-card task-hero full">
         <BrandMark decorative />
         <div className="hero-content">
           <p className="eyebrow">Продолжить задание</p>
-          <h2>{selected?.title ?? "Заданий пока нет"}</h2>
-          <p className="hero-meta">{selected ? <><Icon name="user" size={18} />{selected.topic}<span>·</span><Icon name="calendar" size={18} />Сдать до {formatDateTime(selected.due_at, dashboard.user.timezone)}</> : "Когда преподаватель назначит работу, она появится здесь."}</p>
+          <h2>{selected?.title ?? "Выберите задание"}</h2>
+          {selected ? <p className="hero-meta"><Icon name="user" size={18} />{selected.topic}<span>·</span><Icon name="calendar" size={18} />Сдать до {formatDateTime(selected.due_at, dashboard.user.timezone)}</p> : null}
           {selected ? <div className="actions hero-actions"><Link className="button hero-primary" href={selected.kind==="material"||selected.html?`/tasks/${selected.id}`:"#task-work"}>Открыть задание <Icon name="arrow" size={18} /></Link></div> : null}
         </div>
       </article>
       <section className="panel">
         <h2>Мои задания</h2>
-        {visible.length === 0 ? <p className="empty">Заданий нет.</p> : visible.map((item) => (
-          <button key={item.id} type="button" className={selected?.id === item.id ? "task-row active" : "task-row"} onClick={() => { setSelectedID(item.id); setAnswer(item.answer); }}>
+        {!page.loading && !page.error && visible.length === 0 ? <p className="empty">Заданий нет.</p> : visible.map((item) => (
+          <button key={item.id} type="button" className={selected?.id === item.id ? "task-row active" : "task-row"} onClick={() => setSelectedID(item.id)}>
             <span className={item.status === "assigned" && new Date(item.due_at) < new Date() ? "soft-icon terracotta-soft" : "soft-icon"}><Icon name="task" size={19} /></span>
             <span className="task-copy"><strong>{item.title}</strong><small>{assignmentLabels[item.status]} · до {formatDateTime(item.due_at, dashboard.user.timezone)}</small></span>
             <Icon name="chevron" size={18} />
           </button>
         ))}
+        <AssignmentPaging page={page} />
       </section>
       <section className="panel" id="task-work">
         <h2>Работа</h2>
@@ -78,11 +89,12 @@ function StudentTasks() {
           <>
             <p>{selected.body}</p>
             {selected.html?<Link className="button secondary" href={`/tasks/${selected.id}`}>Открыть HTML-урок<Icon name="arrow" size={17}/></Link>:null}
-            <label>Ответ<textarea value={answer} onChange={(event) => setAnswer(event.target.value)} rows={7} /></label>
+            <label>Ответ<textarea value={answer} onChange={(event) => response.change(event.target.value)} maxLength={8000} rows={7} disabled={!response.editable} /></label>
             {selected.feedback ? <p className="notice">Комментарий преподавателя: {selected.feedback}</p> : null}
-            {error ? <p className="field-error">{error}</p> : null}
+            {response.warning ? <p className="field-error" role="status">{response.warning}</p> : null}
+            {error ? <p className="field-error" role="alert">{error instanceof Error ? error.message : "Не удалось отправить работу"}</p> : null}
             {selected.score != null ? <p className="notice">Оценка: {selected.score} / {selected.max_score}</p> : null}
-            {selected.status === "assigned" || selected.status === "revision" ? <button type="button" onClick={submit} disabled={!answer.trim()}>Отправить на проверку</button> : null}
+            {response.sent ? <p className="notice">Работа отправлена преподавателю</p> : selected.status === "assigned" || selected.status === "revision" ? <button type="button" onClick={submit} disabled={!response.editable || !answer.trim()}>Отправить на проверку</button> : null}
           </>
         ) : <p className="empty">Выберите задание.</p>}
       </section>
@@ -92,6 +104,7 @@ function StudentTasks() {
 
 function TeacherTasks() {
   const { dashboard, refresh } = useWorkspace();
+  const search = useSearchParams();
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("");
   const [topic, setTopic] = useState("");
@@ -100,11 +113,16 @@ function TeacherTasks() {
   const [maxScore, setMaxScore] = useState(100);
   const [studentID, setStudentID] = useState(dashboard.relations[0]?.student_id ?? "");
   const [error, setError] = useState("");
-  const [reviewID, setReviewID] = useState("");
+  const [reviewAssignment, setReviewAssignment] = useState<Assignment | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewStale, setReviewStale] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [score, setScore] = useState(0);
   const [feedback, setFeedback] = useState("");
-  const [filter, setFilter] = useState("Все");
-  const review = useMemo(() => dashboard.assignments.filter((item) => item.status === "submitted"&&item.kind!=="material"), [dashboard.assignments]);
+  const [filter, setFilter] = useState(search.get("status") === "submitted" ? "На проверку" : "Все");
+  const reviewPage = useAssignmentPage(dashboard.user.id, "review");
+  const allPage = useAssignmentPage(dashboard.user.id, teacherFilters[filter]);
+  const review = reviewPage.items;
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -119,6 +137,7 @@ function TeacherTasks() {
         dueAt: new Date(dueAt).toISOString(),
         maxScore
       });
+      allPage.reload();
       await refresh();
       setTitle("");
       setBody("");
@@ -127,28 +146,53 @@ function TeacherTasks() {
     }
   }
 
-  async function grade(item: Assignment, revision: boolean) {
-    setError("");
+  async function grade(revision: boolean) {
+    if (!reviewAssignment || reviewBusy || reviewStale) return;
+    setReviewBusy(true);
+    setReviewError("");
     try {
-      await productApi.gradeAssignment(item.id, score, feedback, revision);
+      await productApi.gradeAssignment(reviewAssignment.id, score, feedback, revision, reviewAssignment.submission_revision);
+      reviewPage.reload();
+      allPage.reload();
       await refresh();
-      setReviewID("");
+      setReviewAssignment(null);
       setFeedback("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось проверить работу");
+      if (err instanceof ApiError && err.status === 409) {
+        setReviewStale(true);
+        setReviewError("Ответ ученика изменён. Перечитайте его перед проверкой.");
+      } else {
+        setReviewError(err instanceof Error ? err.message : "Не удалось проверить работу");
+      }
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function rereadReview() {
+    if (!reviewAssignment || reviewBusy) return;
+    setReviewBusy(true);
+    setReviewError("");
+    try {
+      const current = await productApi.assignment(reviewAssignment.id);
+      setReviewAssignment(current.status === "submitted" ? current : null);
+      setScore(current.score ?? 0);
+      setFeedback(current.feedback);
+      setReviewStale(false);
+      reviewPage.reload();
+      allPage.reload();
+      await refresh();
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : "Не удалось перечитать ответ");
+    } finally {
+      setReviewBusy(false);
     }
   }
 
   return (
     <section className="tasks-layout teacher">
       <div className="page-title full page-title-action"><div><h1>Задания</h1><p>Создавайте задания, проверяйте работы и следите за результатами учеников.</p></div><a className="button" href="#create-assignment"><Icon name="plus" />Создать задание</a></div>
-      <div className="metric-row full">
-        <div className="metric"><span className="soft-icon"><Icon name="task" /></span><span>На проверку<strong>{review.length}</strong></span></div>
-        <div className="metric"><span className="soft-icon terracotta-soft"><Icon name="task" /></span><span>На исправлении<strong>{dashboard.assignments.filter((item) => item.status === "revision").length}</strong></span></div>
-        <div className="metric"><span className="soft-icon danger-soft"><Icon name="clock" /></span><span>Просрочено<strong>{dashboard.assignments.filter((item) => item.status === "assigned" && new Date(item.due_at) < new Date()).length}</strong></span></div>
-        <div className="metric"><span className="soft-icon"><Icon name="chart" /></span><span>Проверено<strong>{dashboard.assignments.filter((item) => item.status === "done").length}</strong></span></div>
-      </div>
-      <MaterialAssignmentComposer/>
+      <MaterialAssignmentComposer onAssigned={allPage.reload}/>
       <section className="panel" id="create-assignment">
         <h2>Текстовое задание</h2>
         <form className="form-stack" onSubmit={create}>
@@ -165,19 +209,26 @@ function TeacherTasks() {
       </section>
       <section className="panel">
         <h2>Нужно проверить</h2>
-        {review.length === 0 ? <p className="empty">Работ на проверку нет.</p> : review.map((item) => (
+        {reviewError ? <p className="field-error" role="alert">{reviewError}</p> : null}
+        {!reviewPage.loading && !reviewPage.error && review.length === 0 ? <p className="empty">Работ на проверку нет.</p> : review.map((latest) => {
+          const item = reviewAssignment?.id === latest.id ? reviewAssignment : latest;
+          return (
           <div key={item.id} className="review-card">
             <strong>{item.student_name}</strong>
             <span>{item.title}</span>
             <p>{item.answer || "Ответ пока не сохранён."}</p>
-            {reviewID === item.id ? <><label>Баллы<input type="number" min={0} max={item.max_score} value={score} onChange={(event) => setScore(Number(event.target.value))} /></label><label>Комментарий<textarea value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label><div className="actions"><button type="button" onClick={() => grade(item, false)}>Принять</button><button type="button" className="secondary" onClick={() => grade(item, true)}>На исправление</button></div></> : <button type="button" onClick={() => { setReviewID(item.id); setScore(0); setFeedback(""); }}>Проверить</button>}
+            {reviewAssignment?.id === item.id ? <><label>Баллы<input type="number" min={0} max={item.max_score} disabled={reviewBusy} value={score} onChange={(event) => setScore(Number(event.target.value))} /></label><label>Комментарий<textarea disabled={reviewBusy} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label><div className="actions"><button type="button" disabled={reviewBusy || reviewStale} onClick={() => void grade(false)}>Принять</button><button type="button" className="secondary" disabled={reviewBusy || reviewStale} onClick={() => void grade(true)}>На исправление</button><button type="button" className="secondary" disabled={reviewBusy} onClick={() => void rereadReview()}>Перечитать ответ</button></div></> : <button type="button" disabled={reviewBusy} onClick={() => { setReviewAssignment(item); setReviewStale(false); setReviewError(""); setScore(0); setFeedback(""); }}>Проверить</button>}
           </div>
-        ))}
+          );
+        })}
+        <AssignmentPaging page={reviewPage} />
       </section>
       <section className="panel full">
         <h2>Все задания</h2>
         <div className="tabs">{["Все", "Назначенные", "На проверку", "Проверено"].map((item) => <button key={item} type="button" className={filter === item ? "active" : ""} onClick={() => setFilter(item)}>{item}</button>)}</div>
-        {dashboard.assignments.filter((item) => filter === "Все" || filter === "Назначенные" && item.status === "assigned" || filter === "На проверку" && item.status === "submitted" || filter === "Проверено" && item.status === "done").map((item) => <div className="task-row static" key={item.id}><strong>{item.title}</strong><span>{item.student_name} · {assignmentLabels[item.status]} · {formatDateTime(item.due_at, dashboard.user.timezone)}</span>{item.kind==="material"?<Link className="inline-link" href={`/tasks/${item.id}`}>Результаты<Icon name="arrow" size={16}/></Link>:null}</div>)}
+        {!allPage.loading && !allPage.error && allPage.items.length === 0 ? <p className="empty">Заданий нет.</p> : null}
+        {allPage.items.map((item) => <div className="task-row static" key={item.id}><strong>{item.title}</strong><span>{item.student_name} · {assignmentLabels[item.status]} · {formatDateTime(item.due_at, dashboard.user.timezone)}</span><Link className="inline-link" href={`/tasks/${item.id}`}>{item.kind==="material"?"Результаты":"Открыть"}<Icon name="arrow" size={16}/></Link></div>)}
+        <AssignmentPaging page={allPage} />
       </section>
     </section>
   );

@@ -36,7 +36,8 @@ func TestExerciseBankPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	srv := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer srv.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -80,7 +81,12 @@ func TestExerciseBankPostgres(t *testing.T) {
 		return raw
 	}
 	register := func(role string) (domain.User, *http.Cookie) {
-		body, _ := json.Marshal(map[string]any{"display_name": "Bank " + role, "email": id() + "@example.test", "password": "BankTesting123!", "role": role, "accept_terms": true})
+		t.Helper()
+		email, name := id()+"@example.test", "Bank "+role
+		if role == "tutor" {
+			return fixtureTutor(t, st, email, name, "BankTesting123!")
+		}
+		body, _ := json.Marshal(map[string]any{"display_name": name, "email": email, "password": "BankTesting123!", "accept_terms": true})
 		res, e := srv.Client().Post(srv.URL+"/api/v1/auth/register", "application/json", bytes.NewReader(body))
 		if e != nil {
 			t.Fatal(e)
@@ -135,10 +141,10 @@ func TestExerciseBankPostgres(t *testing.T) {
 		call("POST", cp+"/lessons", domain.LearningLessonInput{TopicID: topic.ID, Title: "Собственный пример", Track: "school", GradeMin: 5, GradeMax: 11, Difficulty: 2}, tc, 201, &lesson)
 		lp := "/api/v1/catalog/lessons/" + lesson.ID
 		var ex domain.Exercise
-		call("POST", lp+"/exercises", domain.ExerciseInput{Kind: "numeric", Prompt: "На числовой прямой найдите число: 3 + 4.", Difficulty: 2, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_BANK_SOLUTION", Hints: []string{"Прибавьте четыре."}}}, tc, 201, &ex)
+		call("POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "На числовой прямой найдите число: 3 + 4.", Difficulty: 2, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_BANK_SOLUTION", Hints: []string{"Прибавьте четыре."}}}, lesson.DraftRevision, id()), tc, 201, &ex)
 		in := domain.BankExerciseInput{LessonID: lesson.ID, ExerciseID: ex.ID, BankMetadata: domain.BankMetadata{Grade: 9, Direction: "oge", Topic: "Числовая прямая", Subtopic: "Сложение", ExamNumber: &number, Source: "Собственный демонстрационный пример, не официальный экзамен " + marker, Attribution: tutor.DisplayName, RightsStatus: "own", License: "Разрешено назначать моим ученикам"}}
 		call("POST", "/api/v1/exercise-bank", in, tc, 404, nil)
-		call("POST", lp+"/publish", map[string]any{}, tc, 200, &lesson)
+		call("POST", lp+"/publish", fixtureCatalogRevision(ex.DraftRevision), tc, 200, &lesson)
 		var entry domain.BankExercise
 		raw := call("POST", "/api/v1/exercise-bank", in, tc, 201, &entry)
 		if strings.Contains(string(raw), "PRIVATE_BANK_SOLUTION") || entry.VersionID != lesson.Version.ID {
@@ -214,8 +220,9 @@ func TestExerciseBankPostgres(t *testing.T) {
 	call("GET", "/api/v1/catalog/lessons/"+collection.LessonID, nil, sc, 404, nil)
 	call("GET", "/api/v1/catalog/lessons/"+collection.LessonID+"/versions/1", nil, sc, 404, nil)
 	lp := "/api/v1/catalog/lessons/" + lessons[0].ID
-	call("PUT", lp+"/exercises/"+entries[0].Exercise.ID, domain.ExerciseInput{Kind: "numeric", Prompt: "Changed question", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "99"}}, tc, 200, nil)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200, nil)
+	var editedExercise domain.Exercise
+	call("PUT", lp+"/exercises/"+entries[0].Exercise.ID, fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "Changed question", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "99"}}, lessons[0].DraftRevision, ""), tc, 200, &editedExercise)
+	call("POST", lp+"/publish", fixtureCatalogRevision(editedExercise.DraftRevision), tc, 200, nil)
 	call("GET", "/api/v1/bank-collections/"+collection.ID, nil, tc, 200, &replay)
 	if replay.Version.Exercises[1].Prompt != entries[0].Exercise.Prompt {
 		t.Fatal("retroactive edit")

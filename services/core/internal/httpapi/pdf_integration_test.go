@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,10 +32,22 @@ import (
 
 type testPDFExtractor struct{ data []byte }
 
+type unavailablePDFExtractor struct{}
+
+func (unavailablePDFExtractor) Extract(context.Context, []byte) (pdfextract.Result, error) {
+	return pdfextract.Result{}, errors.New("synthetic extractor outage")
+}
+
 type cancelPDFPut struct {
 	objectstorage.ObjectStorage
 	cancel context.CancelFunc
 	key    string
+}
+
+type fullPDFDisk struct{ objectstorage.ObjectStorage }
+
+func (fullPDFDisk) Put(context.Context, io.Reader, int64) (objectstorage.Object, error) {
+	return objectstorage.Object{}, syscall.ENOSPC
 }
 
 func (s *cancelPDFPut) Put(ctx context.Context, r io.Reader, limit int64) (objectstorage.Object, error) {
@@ -222,7 +236,7 @@ func TestPDFImportsPostgres(t *testing.T) {
 	lp := "/api/v1/catalog/lessons/" + lesson.ID
 	call("POST", "/api/v1/catalog/courses/"+course.ID+"/publish", map[string]any{}, tc, 200)
 	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 422)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 422)
 	var figures []string
 	for _, a := range source.Assets {
 		if a.Kind == "figure" {
@@ -231,13 +245,13 @@ func TestPDFImportsPostgres(t *testing.T) {
 	}
 	exIn := domain.ExerciseInput{Kind: "numeric", Prompt: "1. Calculate 5 + 2.", Options: []string{}, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE PDF SOLUTION", Hints: []string{"Add two"}}, Media: []domain.ExerciseMedia{{AssetID: figures[0], Alt: "Triangle"}}}
 	var ex domain.Exercise
-	decode(call("POST", lp+"/exercises", exIn, tc, 201), &ex)
+	decode(call("POST", lp+"/exercises", fixtureExerciseWrite(exIn, lesson.DraftRevision, uuid()), tc, 201), &ex)
 	exIn.Media = []domain.ExerciseMedia{{AssetID: pageID, Alt: "Full page"}}
-	call("POST", lp+"/exercises", exIn, tc, 404)
+	call("POST", lp+"/exercises", fixtureExerciseWrite(exIn, ex.DraftRevision, uuid()), tc, 404)
 	exIn.Media = []domain.ExerciseMedia{{AssetID: figures[1], Alt: "Second triangle"}}
 	exIn.Position = 1
 	var secondExercise domain.Exercise
-	decode(call("POST", lp+"/exercises", exIn, tc, 201), &secondExercise)
+	decode(call("POST", lp+"/exercises", fixtureExerciseWrite(exIn, ex.DraftRevision, uuid()), tc, 201), &secondExercise)
 	review := func(want int) {
 		t.Helper()
 		var state struct {
@@ -256,12 +270,13 @@ func TestPDFImportsPostgres(t *testing.T) {
 	decode(call("GET", lp+"/pdf-source", nil, tc, 200), &previousReview)
 	call("PUT", path+"/pages/1", map[string]string{"text": source.Pages[0].OriginalText}, tc, 200)
 	call("POST", lp+"/pdf-review", map[string]any{"revision": previousReview.Revision, "confirmed": true}, tc, 422)
-	call("POST", lp+"/publish", map[string]any{}, tc, 422)
+	decode(call("GET", lp, nil, tc, 200), &lesson)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 422)
 	review(200)
-	call("PUT", lp, lessonIn, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 422)
+	decode(call("PUT", lp, fixtureLessonEdit(lessonIn, lesson.DraftRevision), tc, 200), &lesson)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 422)
 	review(200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	publishedID := lesson.Version.ID
 	public := call("GET", lp, nil, sc, 200)
 	if strings.Contains(string(public), "PRIVATE") || strings.Contains(string(public), "answer_key") {
@@ -279,10 +294,11 @@ func TestPDFImportsPostgres(t *testing.T) {
 	call("POST", lp+"/learning-attempts", domain.LearningStartInput{RequestID: uuid(), Mode: "practice"}, sc, 201)
 	// Replacing the current publication must not break images in an already pinned run.
 	exIn.Media = nil
-	call("PUT", lp+"/exercises/"+ex.ID, exIn, tc, 200)
-	call("PUT", lp+"/exercises/"+secondExercise.ID, exIn, tc, 200)
+	var updatedExercise domain.Exercise
+	decode(call("PUT", lp+"/exercises/"+ex.ID, fixtureExerciseWrite(exIn, lesson.DraftRevision, ""), tc, 200), &updatedExercise)
+	decode(call("PUT", lp+"/exercises/"+secondExercise.ID, fixtureExerciseWrite(exIn, updatedExercise.DraftRevision, ""), tc, 200), &updatedExercise)
 	review(200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200)
+	call("POST", lp+"/publish", fixtureCatalogRevision(updatedExercise.DraftRevision), tc, 200)
 	call("GET", "/api/v1/pdf-assets/"+figures[0], nil, sc, 200)
 	call("GET", "/api/v1/pdf-assets/"+figures[1], nil, sc, 200)
 	if _, err = st.ArchiveLearningLesson(t.Context(), tutor, lesson.ID); err != nil {
@@ -348,6 +364,71 @@ func TestPDFImportsPostgres(t *testing.T) {
 			t.Fatal("cancelled upload left an unreferenced object")
 		} else if !os.IsNotExist(err) {
 			t.Fatal(err)
+		}
+	})
+	t.Run("retry delay and expired final lease during a busy queue", func(t *testing.T) {
+		create := func() string {
+			input := in
+			input.RequestID = uuid()
+			job, err := st.ImportPDF(t.Context(), tutor, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return job.ID
+		}
+		expiredID := create()
+		if _, err := pool.Exec(t.Context(), `update pdf_imports set status='extracting',extraction_attempts=3,
+			lease_token=$2,lease_until=now()-interval '1 second' where id=$1`, expiredID, uuid()); err != nil {
+			t.Fatal(err)
+		}
+		pendingID := create()
+		outage := store.NewWithPDF(pool, objects, unavailablePDFExtractor{})
+		if worked, err := outage.ProcessPDFImport(t.Context()); err != nil || !worked {
+			t.Fatal(worked, err)
+		}
+		var expiredStatus string
+		if err := pool.QueryRow(t.Context(), `select status from pdf_imports where id=$1 and lease_until is null and lease_token is null`, expiredID).Scan(&expiredStatus); err != nil || expiredStatus != "failed" {
+			t.Fatal(expiredStatus, err)
+		}
+		for attempt, bounds := range []struct{ min, max float64 }{{14, 21}, {29, 36}} {
+			var delay float64
+			err := pool.QueryRow(t.Context(), `select extract(epoch from (lease_until-now())) from pdf_imports
+				where id=$1 and status='queued' and lease_token is null and extraction_attempts=$2`, pendingID, attempt+1).Scan(&delay)
+			if err != nil || delay < bounds.min || delay > bounds.max {
+				t.Fatal(attempt+1, delay, err)
+			}
+			if worked, err := outage.ProcessPDFImport(t.Context()); err != nil || worked {
+				t.Fatal("job retried before its due time", worked, err)
+			}
+			if _, err := pool.Exec(t.Context(), `update pdf_imports set lease_until=now()-interval '1 second' where id=$1`, pendingID); err != nil {
+				t.Fatal(err)
+			}
+			if worked, err := outage.ProcessPDFImport(t.Context()); err != nil || !worked {
+				t.Fatal(worked, err)
+			}
+		}
+		var failed bool
+		if err := pool.QueryRow(t.Context(), `select status='failed' and extraction_attempts=3 and lease_until is null from pdf_imports where id=$1`, pendingID).Scan(&failed); err != nil || !failed {
+			t.Fatal(failed, err)
+		}
+	})
+	t.Run("full object disk leaves no queued import", func(t *testing.T) {
+		input := in
+		input.RequestID = uuid()
+		full := store.NewWithPDF(pool, fullPDFDisk{objects}, testPDFExtractor{picture.Bytes()})
+		if _, err := full.ImportPDF(t.Context(), tutor, input); !errors.Is(err, syscall.ENOSPC) {
+			t.Fatalf("want an out-of-space error, got %v", err)
+		}
+		var count int
+		err := pool.QueryRow(t.Context(), `select count(*) from pdf_imports where author_id=$1 and request_id=$2`, tutor.ID, input.RequestID).Scan(&count)
+		if err != nil || count != 0 {
+			t.Fatal(count, err)
+		}
+		if _, err := st.ImportPDF(t.Context(), tutor, input); err != nil {
+			t.Fatalf("retry after storage recovered failed: %v", err)
+		}
+		if worked, err := st.ProcessPDFImport(t.Context()); err != nil || !worked {
+			t.Fatal(worked, err)
 		}
 	})
 }

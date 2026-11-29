@@ -8,8 +8,10 @@ import { ExerciseRenderer, type SubmitExercise } from "./ExerciseRenderer";
 import { parseAttempt, parseAttemptsPage, answerError } from "./schema";
 import { parseLearningState, parseLearningAttempt, newerLearningState } from "./learning-schema";
 import { Icon } from "../ui/Icon";
+import { useWorkspace } from "../app-shell/AppShell";
 
 export function StudentLearning({ initial, lessonID,compactResults=false }: { initial: LearningState; lessonID: string;compactResults?:boolean }) {
+ const {dashboard}=useWorkspace();
  const [state,setState]=useState(initial);
  const [error,setError]=useState<unknown>(null);
  const [busy,setBusy]=useState(false);
@@ -35,7 +37,9 @@ export function StudentLearning({ initial, lessonID,compactResults=false }: { in
  const submit:SubmitExercise=async(exercise,answer,requestID)=>{
   const result=parseAttempt(await exerciseApi.submit(lessonID,state.version.id,exercise.id,answer,requestID,run.id));
   if(result.exercise_id!==exercise.id||result.version_id!==state.version.id||result.learning_attempt_id!==run.id||answerError(exercise,result.answer))throw new Error("Unexpected exercise response");
-  accept(await learningApi.state(lessonID,run.id));setRefresh(n=>n+1);return result;
+  try{accept(await learningApi.state(lessonID,run.id));}
+  catch{setError(new Error("Ответ сохранён. Не удалось обновить прогресс."));}
+  setRefresh(n=>n+1);return result;
  };
  async function action(key:string,send:(requestID:string)=>Promise<unknown>,restart=false){
   if(busy)return;setBusy(true);setError(null);
@@ -54,7 +58,7 @@ export function StudentLearning({ initial, lessonID,compactResults=false }: { in
   {!compactResults?<><h2>Упражнения <span>{state.version.exercises.length}</span></h2>
   {state.version.exercises.map((exercise,index)=>{
    const answer=state.answers.find(a=>a.exercise_id===exercise.id);const hints=state.hints.filter(h=>h.exercise_id===exercise.id);
-   return <div key={exercise.id} className="learning-exercise"><ExerciseRenderer exercise={exercise} index={index} initialAttempt={answer} submit={completed?undefined:submit}/>
+   return <div key={exercise.id} className="learning-exercise"><ExerciseRenderer exercise={exercise} index={index} initialAttempt={answer} draftContext={dashboard.user.role==="student"?{userID:dashboard.user.id,runID:run.id,versionID:state.version.id}:undefined} submit={completed?undefined:submit}/>
     {exercise.hint_count?<section className="learning-hints" aria-label={`Подсказки к упражнению ${index+1}`}>{hints.map(h=><p key={h.number}><strong>Подсказка {h.number}.</strong> {h.text}</p>)}<button type="button" className="secondary" disabled={busy||completed||hints.length>=exercise.hint_count} onClick={()=>void action(`hint:${exercise.id}`,id=>learningApi.hint(lessonID,run.id,exercise.id,id))}><Icon name="book" size={16}/>Подсказка {hints.length} / {exercise.hint_count}</button></section>:null}
    </div>;
   })}

@@ -5,63 +5,120 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
 type Config struct {
-	ObjectStoragePath        string
-	PDFExtractorURL          string
-	AppEnv                   string
-	HTTPAddr                 string
-	HTMLPreviewAddr          string
-	HTMLPreviewPublicURL     string
-	DatabaseURL              string
-	CORSAllowedOrigins       []string
-	DevAuthEnabled           bool
-	CookieSecure             bool
-	RequestBodyLimitByte     int64
-	SMTPAddr                 string
-	SMTPFrom                 string
-	SMTPUser                 string
-	SMTPPassword             string
-	AppPublicURL             string
-	RequireEmailVerification bool
+	ObjectStoragePath                   string
+	PDFExtractorURL                     string
+	AppEnv                              string
+	HTTPAddr                            string
+	HTMLPreviewAddr                     string
+	HTMLPreviewPublicURL                string
+	DatabaseURL                         string
+	CORSAllowedOrigins                  []string
+	DevAuthEnabled                      bool
+	CookieSecure                        bool
+	RequestBodyLimitByte                int64
+	SMTPAddr                            string
+	SMTPFrom                            string
+	SMTPUser                            string
+	SMTPPassword                        string
+	TutorApplicationEmail               string
+	TutorApplicationOwnerEmail          string
+	TutorApplicationTelegramToken       string
+	TutorApplicationTelegramChatID      int64
+	TutorApplicationTelegramPairingCode string
+	TelegramBridgeSecret                string
+	TelegramBridgeChatID                int64
+	AppPublicURL                        string
+	RequireEmailVerification            bool
+	AuthRateLimitsEnabled               bool
+	TrustedProxyCIDRs                   []string
+	rateLimits                          map[RatePolicy]int
 }
 
+var telegramBotToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
+var telegramPairingCode = regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}$`)
+
 func Load() (Config, error) {
+	rateLimits, err := loadRateLimits()
+	if err != nil {
+		return Config{}, err
+	}
 	verification := getEnv("REQUIRE_EMAIL_VERIFICATION", "true")
 	if verification != "true" && verification != "false" {
 		return Config{}, errors.New("REQUIRE_EMAIL_VERIFICATION must be true or false")
 	}
-	cfg := Config{
-		ObjectStoragePath:        getEnv("OBJECT_STORAGE_PATH", ".data/objects"),
-		PDFExtractorURL:          getEnv("PDF_EXTRACTOR_URL", ""),
-		AppEnv:                   getEnv("APP_ENV", "development"),
-		HTTPAddr:                 getEnv("HTTP_ADDR", ":8080"),
-		HTMLPreviewAddr:          getEnv("HTML_PREVIEW_ADDR", ":8081"),
-		HTMLPreviewPublicURL:     getEnv("HTML_PREVIEW_PUBLIC_URL", "http://html.localhost:8081"),
-		DatabaseURL:              getEnv("DATABASE_URL", "postgres://tutor:tutor@localhost:5432/tutor_platform?sslmode=disable"),
-		CORSAllowedOrigins:       splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
-		DevAuthEnabled:           getEnv("DEV_AUTH_ENABLED", "false") == "true",
-		CookieSecure:             getEnv("COOKIE_SECURE", "false") == "true",
-		RequestBodyLimitByte:     parseInt64(getEnv("REQUEST_BODY_LIMIT_BYTES", "1048576"), 1048576),
-		SMTPAddr:                 getEnv("SMTP_ADDR", "127.0.0.1:1025"),
-		SMTPFrom:                 getEnv("SMTP_FROM", "no-reply@repet.local"),
-		SMTPUser:                 getEnv("SMTP_USER", ""),
-		SMTPPassword:             getEnv("SMTP_PASSWORD", ""),
-		AppPublicURL:             getEnv("APP_PUBLIC_URL", "http://127.0.0.1:3000"),
-		RequireEmailVerification: verification == "true",
+	var telegramChatID int64
+	if value := strings.TrimSpace(getEnv("TUTOR_APPLICATION_TELEGRAM_CHAT_ID", "")); value != "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id <= 0 {
+			return Config{}, errors.New("TUTOR_APPLICATION_TELEGRAM_CHAT_ID must be a positive private chat ID")
+		}
+		telegramChatID = id
 	}
-	for key, target := range map[string]*string{"DATABASE_URL": &cfg.DatabaseURL, "SMTP_PASSWORD": &cfg.SMTPPassword} {
+	var bridgeChatID int64
+	if raw := strings.TrimSpace(getEnv("TELEGRAM_BRIDGE_CHAT_ID", "")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return Config{}, errors.New("TELEGRAM_BRIDGE_CHAT_ID must be a positive private chat ID")
+		}
+		bridgeChatID = id
+	}
+	cfg := Config{
+		ObjectStoragePath:                   getEnv("OBJECT_STORAGE_PATH", ".data/objects"),
+		PDFExtractorURL:                     getEnv("PDF_EXTRACTOR_URL", ""),
+		AppEnv:                              getEnv("APP_ENV", "development"),
+		HTTPAddr:                            getEnv("HTTP_ADDR", ":8080"),
+		HTMLPreviewAddr:                     getEnv("HTML_PREVIEW_ADDR", ":8081"),
+		HTMLPreviewPublicURL:                getEnv("HTML_PREVIEW_PUBLIC_URL", "http://html.localhost:8081"),
+		DatabaseURL:                         getEnv("DATABASE_URL", "postgres://tutor:tutor@localhost:5432/tutor_platform?sslmode=disable"),
+		CORSAllowedOrigins:                  splitCSV(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")),
+		DevAuthEnabled:                      getEnv("DEV_AUTH_ENABLED", "false") == "true",
+		CookieSecure:                        getEnv("COOKIE_SECURE", "false") == "true",
+		RequestBodyLimitByte:                parseInt64(getEnv("REQUEST_BODY_LIMIT_BYTES", "1048576"), 1048576),
+		SMTPAddr:                            getEnv("SMTP_ADDR", "127.0.0.1:1025"),
+		SMTPFrom:                            getEnv("SMTP_FROM", "no-reply@repet.local"),
+		SMTPUser:                            getEnv("SMTP_USER", ""),
+		SMTPPassword:                        getEnv("SMTP_PASSWORD", ""),
+		TutorApplicationEmail:               strings.TrimSpace(getEnv("TUTOR_APPLICATION_EMAIL", "")),
+		TutorApplicationOwnerEmail:          strings.ToLower(strings.TrimSpace(getEnv("TUTOR_APPLICATION_OWNER_EMAIL", ""))),
+		TutorApplicationTelegramToken:       strings.TrimSpace(getEnv("TUTOR_APPLICATION_TELEGRAM_TOKEN", "")),
+		TutorApplicationTelegramChatID:      telegramChatID,
+		TutorApplicationTelegramPairingCode: strings.TrimSpace(getEnv("TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE", "")),
+		TelegramBridgeChatID:                bridgeChatID,
+		TelegramBridgeSecret:                strings.TrimSpace(getEnv("TELEGRAM_BRIDGE_SECRET", "")),
+		AppPublicURL:                        getEnv("APP_PUBLIC_URL", "http://127.0.0.1:3000"),
+		RequireEmailVerification:            verification == "true",
+		AuthRateLimitsEnabled:               true,
+		TrustedProxyCIDRs:                   splitCSV(getEnv("TRUSTED_PROXY_CIDRS", "")),
+		rateLimits:                          rateLimits,
+	}
+	if _, configured := os.LookupEnv("TUTOR_APPLICATION_EMAIL"); !configured && cfg.AppEnv == "development" {
+		cfg.TutorApplicationEmail = "tutor@repet.local"
+	}
+	for key, target := range map[string]*string{
+		"DATABASE_URL":                            &cfg.DatabaseURL,
+		"TELEGRAM_BRIDGE_SECRET":                  &cfg.TelegramBridgeSecret,
+		"SMTP_PASSWORD":                           &cfg.SMTPPassword,
+		"TUTOR_APPLICATION_TELEGRAM_TOKEN":        &cfg.TutorApplicationTelegramToken,
+		"TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE": &cfg.TutorApplicationTelegramPairingCode,
+	} {
 		if path := getEnv(key+"_FILE", ""); path != "" {
 			if os.Getenv(key) != "" {
 				return Config{}, fmt.Errorf("set only %s or %s_FILE", key, key)
 			}
 			data, err := os.ReadFile(path)
 			if err != nil {
+				if strings.HasPrefix(key, "TUTOR_APPLICATION_TELEGRAM_") {
+					return Config{}, fmt.Errorf("could not read %s_FILE", key)
+				}
 				return Config{}, fmt.Errorf("read %s_FILE: %w", key, err)
 			}
 			*target = strings.TrimSpace(string(data))
@@ -77,6 +134,22 @@ func Load() (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if len(c.CORSAllowedOrigins) == 0 {
+		return errors.New("at least one CORS origin is required")
+	}
+	for _, origin := range c.CORSAllowedOrigins {
+		u, err := url.Parse(origin)
+		if err != nil || u.Hostname() == "" || origin != u.Scheme+"://"+u.Host ||
+			(u.Scheme != "https" && (u.Scheme != "http" || c.AppEnv == "production")) {
+			return errors.New("CORS_ALLOWED_ORIGINS must contain exact application origins")
+		}
+	}
+	for _, value := range c.TrustedProxyCIDRs {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return errors.New("TRUSTED_PROXY_CIDRS requires explicit IPv4/IPv6 CIDRs, not a catch-all range")
+		}
+	}
 	if c.HTMLPreviewPublicURL != "" {
 		u, err := url.Parse(c.HTMLPreviewPublicURL)
 		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || c.AppEnv == "production" && u.Scheme != "https" {
@@ -101,6 +174,49 @@ func (c Config) Validate() error {
 	if c.AppEnv == "production" && !c.RequireEmailVerification {
 		return errors.New("email verification is required in production")
 	}
+	if c.AppEnv == "production" && !c.AuthRateLimitsEnabled {
+		return errors.New("authentication rate limits are required in production")
+	}
+	if c.AppEnv == "production" && (strings.TrimSpace(c.SMTPUser) == "" || strings.TrimSpace(c.SMTPPassword) == "") {
+		return errors.New("SMTP_USER and SMTP_PASSWORD are required in production")
+	}
+	if c.TutorApplicationEmail != "" {
+		address, err := mail.ParseAddress(c.TutorApplicationEmail)
+		if err != nil || address.Address != c.TutorApplicationEmail || strings.ContainsAny(c.TutorApplicationEmail, "\r\n") {
+			return errors.New("invalid TUTOR_APPLICATION_EMAIL")
+		}
+	}
+	if c.TutorApplicationOwnerEmail != "" {
+		address, err := mail.ParseAddress(c.TutorApplicationOwnerEmail)
+		if err != nil || address.Address != c.TutorApplicationOwnerEmail || strings.ContainsAny(c.TutorApplicationOwnerEmail, "\r\n") {
+			return errors.New("invalid TUTOR_APPLICATION_OWNER_EMAIL")
+		}
+	}
+	if c.TelegramBridgeSecret != "" || c.TelegramBridgeChatID != 0 {
+		if c.TutorApplicationOwnerEmail == "" || c.TelegramBridgeChatID <= 0 || !telegramPairingCode.MatchString(c.TelegramBridgeSecret) {
+			return errors.New("telegram bridge requires an owner email, a private chat ID and a dedicated 32–64 character URL-safe secret")
+		}
+		if c.TelegramBridgeSecret == c.TutorApplicationTelegramPairingCode {
+			return errors.New("telegram bridge and Telegram pairing must use separate secrets")
+		}
+	}
+	if c.TutorApplicationTelegramChatID < 0 {
+		return errors.New("TUTOR_APPLICATION_TELEGRAM_CHAT_ID must be a positive private chat ID")
+	}
+	if c.TutorApplicationTelegramToken != "" || c.TutorApplicationTelegramChatID != 0 || c.TutorApplicationTelegramPairingCode != "" {
+		if c.TutorApplicationOwnerEmail == "" || c.TutorApplicationTelegramToken == "" || (c.TutorApplicationTelegramChatID == 0 && c.TutorApplicationTelegramPairingCode == "") {
+			return errors.New("telegram notifications require an owner email, a bot token and a private chat ID or pairing code")
+		}
+		if c.TutorApplicationTelegramChatID != 0 && c.TutorApplicationTelegramPairingCode != "" {
+			return errors.New("set one of TUTOR_APPLICATION_TELEGRAM_CHAT_ID and TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE")
+		}
+		if c.TutorApplicationTelegramPairingCode != "" && !telegramPairingCode.MatchString(c.TutorApplicationTelegramPairingCode) {
+			return errors.New("invalid TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE")
+		}
+		if !telegramBotToken.MatchString(c.TutorApplicationTelegramToken) {
+			return errors.New("invalid TUTOR_APPLICATION_TELEGRAM_TOKEN")
+		}
+	}
 	if c.RequireEmailVerification {
 		u, err := url.Parse(c.AppPublicURL)
 		if err != nil || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && (u.Scheme != "http" || c.AppEnv == "production")) {
@@ -124,9 +240,6 @@ func (c Config) Validate() error {
 	}
 	if _, err := url.Parse(c.DatabaseURL); err != nil {
 		return fmt.Errorf("invalid DATABASE_URL: %w", err)
-	}
-	if len(c.CORSAllowedOrigins) == 0 {
-		return errors.New("at least one CORS origin is required")
 	}
 	return nil
 }

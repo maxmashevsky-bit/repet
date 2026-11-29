@@ -30,11 +30,13 @@ func (s *Server) deliverVerification(r *http.Request, user domain.User) error {
 	if token == "" {
 		return nil
 	}
-	if err = sendVerificationEmail(r.Context(), s.cfg, email, token); err != nil {
-		s.log.Error("verification email delivery failed", "user_id", user.ID)
+	err = sendVerificationEmail(r.Context(), s.cfg, email, token)
+	s.telemetry.observeEmail(err)
+	if err != nil {
+		s.log.Warn("verification email delivery failed")
 		return err
 	}
-	return nil
+	return err
 }
 
 func (s *Server) verificationEmail(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +54,11 @@ func (s *Server) verificationEmail(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]string{"status": "verified"})
 		return
 	}
+	release, allowed := s.beginAuth(w, r, "verification-email", user.ID)
+	if !allowed {
+		return
+	}
+	defer release()
 	if err = s.deliverVerification(r, user); err != nil {
 		WriteError(w, err)
 		return

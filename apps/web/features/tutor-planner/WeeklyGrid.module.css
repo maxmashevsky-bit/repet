@@ -1,0 +1,11 @@
+.dayPicker { display: none; }
+.grid td[data-target="true"] { outline: 3px solid var(--color-primary-deep); outline-offset: -3px; }
+.grid td > button[draggable="true"] { height: auto; cursor: grab; overflow-wrap: anywhere; }
+.grid td > button[draggable="true"]:active { cursor: grabbing; }
+.grid td > button + button { border-top: 1px solid var(--color-border); }
+.feedback:not(:empty) { margin-block: 12px; }
+@media (max-width: 700px) {
+  .dayPicker { display: grid; gap: 4px; margin: 12px 0; }
+  table.grid { min-width: 0; }
+  .grid [data-hidden-mobile="true"] { display: none; }
+}

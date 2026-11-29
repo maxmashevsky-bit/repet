@@ -10,7 +10,7 @@ import { useWorkspace } from "../app-shell/AppShell";
 import { LibraryError,classLabel,countLabel } from "../material-library/LibraryUI";
 import { Icon } from "../ui/Icon";
 
-export function MaterialAssignmentComposer(){
+export function MaterialAssignmentComposer({ onAssigned }: { onAssigned?: () => void } = {}){
  const {dashboard,refresh}=useWorkspace();
  const [student,setStudent]=useState(dashboard.relations.find(r=>r.status==="active")?.student_id??"");
  const [query,setQuery]=useState(""),[page,setPage]=useState(0),[source,setSource]=useState<"library"|"sets">("library");
@@ -26,7 +26,7 @@ export function MaterialAssignmentComposer(){
  useEffect(()=>{const c=new AbortController();allCatalogPages<ExerciseSet>(offset=>materialApi.sets(offset,c.signal)).then(data=>{if(!c.signal.aborted)setSets(data);}).catch(e=>{if(!c.signal.aborted)setError(e);});return()=>c.abort();},[]);
  async function choose(lesson:LearningLesson){const n=++selection.current;setSelected(lesson);setVersion(null);setIDs([]);setError(null);try{const versions=await catalogApi.versions(lesson.id);if(!versions.items.length)throw new Error("Опубликованная версия не найдена.");const published=await catalogApi.version(lesson.id,versions.items[0].number);if(selection.current===n)setVersion(published.version);}catch(e){if(selection.current===n)setError(e);}}
  async function act(send:()=>Promise<void>){if(gate.current)return;gate.current=true;setBusy(true);setError(null);try{await send();}catch(e){setError(e);}finally{gate.current=false;setBusy(false);}}
- function submit(event:FormEvent){event.preventDefault();void act(async()=>{if(!student||source==="library"&&(!selected||!version||subset&&!ids.length)||source==="sets"&&!setID)throw new Error("Выберите ученика и материал.");const body={student_id:student,...(source==="sets"?{set_id:setID}:{lesson_id:selected!.id,...(subset?{exercise_ids:ids}:{})}),due_at:new Date(due).toISOString(),calendar_lesson_id:calendar,mode};const signature=JSON.stringify(body);if(nonce.current?.body!==signature)nonce.current={body:signature,id:crypto.randomUUID()};const result=await materialApi.create({...body,request_id:nonce.current.id});nonce.current=null;setCreated(result.id);await refresh();});}
+ function submit(event:FormEvent){event.preventDefault();void act(async()=>{if(!student||source==="library"&&(!selected||!version||subset&&!ids.length)||source==="sets"&&!setID)throw new Error("Выберите ученика и материал.");const body={student_id:student,...(source==="sets"?{set_id:setID}:{lesson_id:selected!.id,...(subset?{exercise_ids:ids}:{})}),due_at:new Date(due).toISOString(),calendar_lesson_id:calendar,mode};const signature=JSON.stringify(body);if(nonce.current?.body!==signature)nonce.current={body:signature,id:crypto.randomUUID()};const result=await materialApi.create({...body,request_id:nonce.current.id});nonce.current=null;setCreated(result.id);onAssigned?.();await refresh();});}
  const activeSet=sets.find(s=>s.id===setID);
  return <section className="material-assignment-composer full" id="assign-material"><div className="section-head"><h2>Назначить из библиотеки</h2><Link className="inline-link" href="/tasks/library">Библиотека<Icon name="arrow" size={16}/></Link></div>
  <form className="form-stack" onSubmit={submit}><fieldset disabled={busy} className="assignment-fields">

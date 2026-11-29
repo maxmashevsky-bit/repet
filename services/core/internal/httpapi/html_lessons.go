@@ -10,6 +10,8 @@ import (
 	"tutor-platform/services/core/internal/store"
 )
 
+const HTMLPreviewPath = "/view/"
+
 func (s *Server) htmlLessonRoutes(r chi.Router) {
 	r.Get("/api/v1/html-lessons", s.htmlLessons)
 	r.Post("/api/v1/html-lessons", s.importHTML)
@@ -116,7 +118,7 @@ func (s *Server) previewHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, err := s.store.CreateHTMLPreview(r.Context(), u, chi.URLParam(r, "htmlID"), in.VersionID, in.AssignmentID)
-	catalogRespond(w, 200, map[string]any{"url": strings.TrimRight(s.cfg.HTMLPreviewPublicURL, "/") + "/view/" + token, "expires_in": 300}, err)
+	catalogRespond(w, 200, map[string]any{"url": strings.TrimRight(s.cfg.HTMLPreviewPublicURL, "/") + HTMLPreviewPath + token, "expires_in": 300}, err)
 }
 func (s *Server) htmlSource(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)
@@ -165,11 +167,11 @@ func NewHTMLPreviewServer(cfg config.Config, st *store.Store) http.Handler {
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; sandbox allow-scripts; frame-ancestors "+strings.Join(cfg.CORSAllowedOrigins, " "))
 		u, err := url.Parse(cfg.HTMLPreviewPublicURL)
-		if err != nil || u.Host == "" || !strings.EqualFold(r.Host, u.Host) || r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/view/") {
+		if err != nil || u.Host == "" || !strings.EqualFold(r.Host, u.Host) || r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, HTMLPreviewPath) {
 			http.NotFound(w, r)
 			return
 		}
-		source, err := st.ReadHTMLPreview(r.Context(), strings.TrimPrefix(r.URL.Path, "/view/"))
+		source, err := st.ReadHTMLPreview(r.Context(), strings.TrimPrefix(r.URL.Path, HTMLPreviewPath), cfg.RequireEmailVerification)
 		if err != nil {
 			http.NotFound(w, r)
 			return

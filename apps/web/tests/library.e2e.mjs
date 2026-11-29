@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -34,8 +35,8 @@ test("library: author creates/publishes; student finds a stable version; mobile 
     assert.equal(res.status(), status, `${method} ${url}: ${await res.text()}`);
     return res.json();
   }
-  const teacher = (await json(teacherAPI, "POST", "/api/v1/auth/register", { display_name: "Преподаватель библиотеки", email: `library-teacher-${suffix}@example.test`, password: "RepetTest123!", role: "tutor", accept_terms: true }, 201)).user;
-  const student = (await json(studentAPI, "POST", "/api/v1/auth/register", { display_name: "Ученик библиотеки", email: `library-student-${suffix}@example.test`, password: "RepetTest123!", role: "student", accept_terms: true }, 201)).user;
+  const teacher = (await registerFixture(teacherAPI, baseURL, { display_name: "Преподаватель библиотеки", email: `library-teacher-${suffix}@example.test`, password: "RepetTest123!", role: "tutor", accept_terms: true })).user;
+  const student = (await registerFixture(studentAPI, baseURL, { display_name: "Ученик библиотеки", email: `library-student-${suffix}@example.test`, password: "RepetTest123!", role: "student", accept_terms: true })).user;
   const invite = await json(teacherAPI, "POST", "/api/v1/invitations", { student_email: student.email }, 201);
   await json(studentAPI, "POST", `/api/v1/invitations/${invite.token}/accept`, {}, 201);
   const teacherContext = await browser.newContext({ storageState: await teacherAPI.storageState(), viewport: { width: 1440, height: 1000 } });
@@ -51,7 +52,7 @@ test("library: author creates/publishes; student finds a stable version; mobile 
   page.on("request", (req) => { if (req.method() === "POST" && /\/catalog\/courses\/[^/]+\/lessons$/.test(new URL(req.url()).pathname)) lessonCreations++; });
   learner.on("request", (req) => { if (req.url().includes("answer-keys")) keyRequests.push(req.url()); });
   await page.goto(baseURL + "/tasks");
-  await page.getByRole("link", { name: "Библиотека", exact: true }).click();
+  await page.getByRole("navigation", { name: "Разделы заданий" }).getByRole("link", { name: "Библиотека", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Библиотека", exact: true })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Главное меню" }).getByRole("link")).toHaveCount(4);
   await expect(page.locator(".top-nav a.active")).toHaveText("Задания");
@@ -85,17 +86,38 @@ test("library: author creates/publishes; student finds a stable version; mobile 
   await expect(page.locator(".material-preview")).not.toContainText("834729");
   await expect(page.getByLabel("Правильный ответ", { exact: true })).toHaveCount(0);
   await page.getByRole("tab", { name: "Редактирование", exact: true }).click();
-  await page.route("**/api/v1/catalog/lessons/*/exercises", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { message: "unavailable" } }) }));
+  const exerciseRoute = "**/api/v1/catalog/lessons/*/exercises";
+  const creates = [];
+  let committed;
+  await page.route(exerciseRoute, async (route) => {
+    const req = route.request();
+    creates.push({ nonce: req.headers()["idempotency-key"], body: req.postDataJSON() });
+    const response = await route.fetch({ maxRetries: 0 });
+    assert.equal(response.status(), 201, await response.text());
+    if (creates.length === 1) {
+      committed = await response.json();
+      await route.abort();
+    } else {
+      assert.deepEqual(await response.json(), committed);
+      await route.fulfill({ response });
+    }
+  });
   await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
   await expect(page.locator(".material-error")).toBeVisible();
-  await page.unroute("**/api/v1/catalog/lessons/*/exercises");
+  await expect(page.getByRole("button", { name: "Удалить несохранённое упражнение 1" })).toBeDisabled();
   await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
   await page.waitForURL(/\/tasks\/library\/[0-9a-f-]+\/edit$/);
+  await page.unroute(exerciseRoute);
+  assert.equal(creates.length, 2);
+  assert.ok(creates[0].nonce);
+  assert.deepEqual(creates[1], creates[0], "retry must keep the original revision, nonce and payload");
   const lessonID = new URL(page.url()).pathname.split("/").at(-2);
   let draft = await json(teacherAPI, "GET", `/api/v1/catalog/lessons/${lessonID}`);
   assert.equal(draft.author_id, teacher.id);
   assert.equal(draft.status, "draft");
   assert.equal(draft.version.exercises.length, 1);
+  assert.equal(draft.version.exercises[0].id, committed.id);
+  assert.equal(draft.draft_revision, committed.draft_revision);
   assert.equal(lessonCreations, 1, "retry must not create a second lesson");
   assert.equal((await studentAPI.get(`/api/v1/catalog/lessons/${lessonID}`)).status(), 404);
   await page.reload();
@@ -111,8 +133,8 @@ test("library: author creates/publishes; student finds a stable version; mobile 
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await learner.goto(baseURL + "/tasks/library");
   await learner.getByRole("link").filter({ has: learner.getByRole("heading", { name: title, exact: true }) }).click();
+  await learner.getByRole("button", { name: "Начать урок", exact: true }).click();
   await expect(learner.locator(".material-prose")).toHaveText(original);
-  await expect(learner.getByText("1 упражнение", { exact: true })).toBeVisible();
   await expect(learner.locator("body")).not.toContainText("834729");
   await expect(learner.locator("body")).not.toContainText(`private-explanation-${suffix}`);
   await expect(learner.getByRole("link", { name: "Редактировать", exact: true })).toHaveCount(0);
@@ -120,11 +142,26 @@ test("library: author creates/publishes; student finds a stable version; mobile 
   await expect(learner.getByRole("heading", { name: "Редактор недоступен" })).toBeVisible();
   assert.equal(keyRequests.length, 0);
   await page.getByRole("link", { name: "Редактировать", exact: true }).click();
+  const staleEditor = await teacherContext.newPage();
+  await staleEditor.goto(`${baseURL}/tasks/library/${lessonID}/edit`);
+  await expect(staleEditor.getByLabel("Текст урока", { exact: true })).toHaveValue(original);
   await page.getByLabel("Текст урока", { exact: true }).fill("Черновая правка, ещё не опубликованная.");
   await page.getByLabel("Условие упражнения", { exact: true }).fill("Вычислите 834728 + 2.");
   await page.getByLabel("Правильный ответ", { exact: true }).fill("834730");
   await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
   await expect(page.getByText("Черновик сохранён.", { exact: true })).toBeVisible();
+  await staleEditor.getByLabel("Название урока", { exact: true }).fill("Название из старой вкладки");
+  await staleEditor.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
+  await expect(staleEditor.locator(".material-error")).toContainText("Ваши правки оставлены в редакторе");
+  await expect(staleEditor.getByLabel("Название урока", { exact: true })).toHaveValue("Название из старой вкладки");
+  await expect(staleEditor.getByRole("button", { name: "Опубликовать", exact: true })).toBeDisabled();
+  const afterConflict = await json(teacherAPI, "GET", `/api/v1/catalog/lessons/${lessonID}`);
+  assert.equal(afterConflict.version.title, title);
+  assert.equal(afterConflict.version.content, "Черновая правка, ещё не опубликованная.");
+  staleEditor.once("dialog", (dialog) => dialog.accept());
+  await staleEditor.getByRole("button", { name: "Загрузить актуальный черновик" }).click();
+  await expect(staleEditor.getByLabel("Текст урока", { exact: true })).toHaveValue(afterConflict.version.content);
+  await staleEditor.close();
   await learner.goto(`${baseURL}/tasks/library/${lessonID}`);
   await expect(learner.locator(".material-prose")).toHaveText(original);
   await page.getByRole("link", { name: "В библиотеку", exact: true }).click();
@@ -147,7 +184,7 @@ test("library: author creates/publishes; student finds a stable version; mobile 
     const track = ["school", "olympiad", "oge", "ege"][i % 4];
     const grade = track === "oge" ? 9 : track === "ege" ? 11 : 5;
     const lesson = await json(teacherAPI, "POST", `/api/v1/catalog/courses/${draft.course_id}/lessons`, { topic_id: draft.version.topic_id, title: titles[i], summary: "Математика: условие, рассуждение, решение.", content: "Прочитайте условие и обоснуйте решение.", track, grade_min: grade, grade_max: grade, difficulty: i % 5 + 1 }, 201);
-    await json(teacherAPI, "POST", `/api/v1/catalog/lessons/${lesson.id}/publish`, {});
+    await json(teacherAPI, "POST", `/api/v1/catalog/lessons/${lesson.id}/publish`, { expected_revision: lesson.draft_revision });
   }
   await page.getByRole("link", { name: "Сбросить", exact: true }).click();
   await expect(page.locator(".material-card")).toHaveCount(12);
@@ -184,7 +221,7 @@ test("library: author creates/publishes; student finds a stable version; mobile 
   await learner.unroute("**/api/v1/catalog/lessons?*");
   await page.goto(`${baseURL}/tasks/library/${lessonID}`);
   await expect(page.locator(".material-prose")).toHaveText(original);
-  await expect(page.getByRole("status")).toContainText("опубликованная версия");
+  await expect(page.getByRole("status").filter({ hasText: "опубликованная версия" })).toBeVisible();
   await page.getByRole("link", { name: "Редактировать", exact: true }).click();
   await page.getByRole("button", { name: "Опубликовать", exact: true }).click();
   await page.getByRole("button", { name: "Подтвердить публикацию", exact: true }).click();

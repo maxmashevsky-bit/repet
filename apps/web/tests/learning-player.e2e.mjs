@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -15,13 +16,13 @@ test("LearningPlayer: authored example, practice, resume, manual result and seal
  const teacher=await request.newContext({baseURL}),student=await request.newContext({baseURL});const pages=[];
  t.after(async()=>{try{for(const [i,p]of pages.entries())if(!p.isClosed()){await p.evaluate(()=>scrollTo(0,0));await p.screenshot({path:`${artifacts}final-${i}.png`,fullPage:true});}}finally{await browser.close();await teacher.dispose();await student.dispose();}});
  async function call(api,method,url,data,status=200){const r=await api.fetch(url,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${url}: ${await r.text()}`);return r.json();}
- const suffix=crypto.randomUUID();for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await call(api,"POST","/api/v1/auth/register",{email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Автор плеера":"Ученик плеера",password:"PlayerTest123!",role,accept_terms:true},201);
+ const suffix=crypto.randomUUID();for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await registerFixture(api, baseURL, {email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Автор плеера":"Ученик плеера",password:"PlayerTest123!",role,accept_terms:true});
  const {email}=await call(student,"GET","/api/v1/me");const inv=await call(teacher,"POST","/api/v1/invitations",{student_email:email},201);await call(student,"POST",`/api/v1/invitations/${inv.token}/accept`,{},201);
  const base="/api/v1/catalog";const course=await call(teacher,"POST",base+"/courses",{title:"Шаги на числовой прямой",track:"school",grade_min:2,grade_max:4,difficulty:1,visibility:"linked_students"},201);
  const topic=await call(teacher,"POST",`${base}/courses/${course.id}/topics`,{title:"Сложение",position:0},201);
  const lesson=await call(teacher,"POST",`${base}/courses/${course.id}/lessons`,{topic_id:topic.id,title:"Двигаемся вправо",summary:"Прибавить число — сделать шаги вправо.",content:"На числовой прямой каждое деление обозначает одно число. При сложении начинаем с первого числа и двигаемся вправо на второе число шагов.",track:"school",grade_min:2,grade_max:4,difficulty:1},201);const lp=`${base}/lessons/${lesson.id}`;
  const data=[{kind:"numeric",prompt:"Сколько будет 5 + 2?",answer_key:{answer:"7",explanation:"PLAYER_SOLUTION: от 5 делаем два шага вправо и получаем 7.",hints:["PLAYER_HINT: начни с числа 5."]}},{kind:"grid_select",prompt:"Выдели верхнюю левую клетку.",config:{rows:2,columns:2},answer_key:{answer:'["0:0"]',explanation:"Верхняя левая клетка находится в первой строке и первом столбце."}},{kind:"long_text",prompt:"Объясни, почему при сложении положительного числа мы движемся вправо.",answer_key:{answer:"",explanation:"Положительное число увеличивает координату."}}];
- const exercises=[];for(const [i,e]of data.entries())exercises.push(await call(teacher,"POST",lp+"/exercises",{...e,options:[],difficulty:1,position:i},201));
+ const exercises=[];for(const [i,e]of data.entries())exercises.push(await call(teacher,"POST",lp+"/exercises",{...e,expected_revision:exercises.at(-1)?.draft_revision??lesson.draft_revision,request_nonce:crypto.randomUUID(),options:[],difficulty:1,position:i},201));
  await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});
  const authorContext=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000}});const author=await authorContext.newPage();pages.push(author);
  const errors=[],keys=[];const watch=p=>{p.on("pageerror",e=>errors.push(e.message));p.on("request",r=>{if(r.url().includes("answer-keys"))keys.push(r.url());});};author.on("pageerror",e=>errors.push(e.message));

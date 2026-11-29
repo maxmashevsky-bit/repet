@@ -37,14 +37,15 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	}
 	exercises := make([]domain.Exercise, len(inputs))
 	for i, in := range inputs {
-		decode(call("POST", lp+"/exercises", in, tc, 201), &exercises[i])
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(in, lesson.DraftRevision, id()), tc, 201), &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
 	if exercises[0].HintCount != 2 {
 		t.Fatal("create response hint count", exercises[0].HintCount)
 	}
 	call("POST", cp+"/publish", map[string]any{}, tc, 200)
 	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	call("GET", rp+"/current", nil, sc, 404)
 	call("POST", rp, map[string]any{"request_id": id(), "student_id": id()}, sc, 400)
 	start := domain.LearningStartInput{RequestID: id()}
@@ -133,10 +134,11 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	// Editing and republishing must not change the active run or its key/hints.
 	inputs[0].AnswerKey.Answer = "100"
 	inputs[0].AnswerKey.Hints = []string{"Replacement hint"}
-	call("PUT", lp+"/exercises/"+exercises[0].ID, inputs[0], tc, 200)
+	var editedExercise domain.Exercise
+	decode(call("PUT", lp+"/exercises/"+exercises[0].ID, fixtureExerciseWrite(inputs[0], lesson.DraftRevision, ""), tc, 200), &editedExercise)
 	lessonInput.Content = "New content"
-	call("PUT", lp, lessonInput, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200)
+	decode(call("PUT", lp, fixtureLessonEdit(lessonInput, editedExercise.DraftRevision), tc, 200), &lesson)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200)
 	decode(call("POST", rp, domain.LearningStartInput{RequestID: id()}, sc, 201), &resumed)
 	if resumed.Version.ID != version || resumed.Version.Content != "Pinned content" {
 		t.Fatal("published edit replaced active run")

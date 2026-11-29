@@ -1,16 +1,15 @@
-import type { Assignment, Conversation, Dashboard, Lesson, Message, MessageAttachmentInput, NotificationItem, Role, User } from "./types";
+import { internalReturnTo } from "../lib/auth-navigation";
+import type { CatalogPage } from "./catalog";
+import type { Assignment, Conversation, Dashboard, Lesson, Message, MessageAttachmentInput, NotificationItem, User } from "./types";
 
 const API_BASE = "";
 
 type JsonBody = Record<string, unknown>;
 
-function internalReturnTo(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
-  return value;
-}
+export type AccountSession = {id: string; created_at: string; expires_at: string; current: boolean};
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number, public readonly code?: string) {
+  constructor(message: string, public readonly status: number, public readonly code?: string, public readonly retryAt?: number) {
     super(message);
     this.name = "ApiError";
   }
@@ -37,7 +36,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
         message = err.message;
       }
     }
-    throw new ApiError(message, response.status, code);
+    const retryAfter = response.headers.get("Retry-After");
+    const retryAt = retryAfter === null ? NaN : /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+    throw new ApiError(message, response.status, code, Number.isFinite(retryAt) ? retryAt : undefined);
   }
   return payload as T;
 }
@@ -51,14 +52,16 @@ function post<T>(path: string, body: JsonBody, init: RequestInit = {}) {
 }
 
 export const authApi = {
-  register(input: { displayName: string; email: string; password: string; role: Role; acceptTerms: boolean }) {
+  register(input: { displayName: string; email: string; password: string; acceptTerms: boolean }) {
     return post<{ user: User; verification_email_sent: boolean }>("/api/v1/auth/register", {
       display_name: input.displayName,
       email: input.email,
       password: input.password,
-      role: input.role,
       accept_terms: input.acceptTerms
     });
+  },
+  acceptTutorInvitation(token: string) {
+    return post<{ user: User }>("/api/v1/auth/tutor-invitations/accept", { token });
   },
   login(input: { email: string; password: string }) {
     return post<{ user: User }>("/api/v1/auth/login", input);
@@ -74,6 +77,13 @@ export const authApi = {
   },
   resendVerification: () => post<{status:string}>("/api/v1/auth/verification-email", {}),
   verifyEmail: (token:string) => post<{user:User}>("/api/v1/auth/verify-email", {token}),
+  sessions: (offset: number, signal?: AbortSignal) =>
+    request<CatalogPage<AccountSession>>(`/api/v1/auth/sessions?offset=${offset}`, {signal}),
+  revokeSession: (id: string) => request<{status: string}>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, {method: "DELETE"}),
+  revokeOtherSessions: () => request<{status: string}>("/api/v1/auth/sessions/others", {method: "DELETE"}),
+  profileExportPath: "/api/v1/account/export-profile",
+  deletionRequest: (signal?: AbortSignal) => request<{requested_at: string | null}>("/api/v1/account/deletion-request", {signal}),
+  requestDeletion: () => post<{requested_at: string}>("/api/v1/account/deletion-request", {confirm: true}),
   safeReturnTo: internalReturnTo
 };
 
@@ -120,6 +130,7 @@ export const productApi = {
       { headers: { "Idempotency-Key": requestID } }
     ),
   assignments: async () => (await request<{ assignments: Assignment[] }>("/api/v1/assignments")).assignments ?? [],
+  assignment: (assignmentID: string) => request<Assignment>(`/api/v1/assignments/${encodeURIComponent(assignmentID)}`),
   createAssignment: (input: {
     studentID: string;
     title: string;
@@ -138,10 +149,10 @@ export const productApi = {
       due_at: input.dueAt,
       max_score: input.maxScore
     }),
-  submitAssignment: (assignmentID: string, answer: string) =>
-    post<Assignment>(`/api/v1/assignments/${assignmentID}/submit`, { answer }),
-  gradeAssignment: (assignmentID: string, score: number, feedback: string, revision: boolean) =>
-    post<Assignment>(`/api/v1/assignments/${assignmentID}/grade`, { score, feedback, revision }),
+  submitAssignment: (assignmentID: string, answer: string, expectedSubmissionRevision: number) =>
+    post<Assignment>(`/api/v1/assignments/${assignmentID}/submit`, { answer, expected_submission_revision: expectedSubmissionRevision }),
+  gradeAssignment: (assignmentID: string, score: number, feedback: string, revision: boolean, expectedSubmissionRevision: number) =>
+    post<Assignment>(`/api/v1/assignments/${assignmentID}/grade`, { score, feedback, revision, expected_submission_revision: expectedSubmissionRevision }),
   notifications: async (signal?:AbortSignal) => (await request<{ notifications: NotificationItem[] }>("/api/v1/notifications",{signal})).notifications ?? [],
   markNotificationRead: (notificationID: string) => post<{ status: string }>(`/api/v1/notifications/${notificationID}/read`, {}),
   markAllNotificationsRead: () => post<{ status: string }>("/api/v1/notifications/mark-all-read", {})

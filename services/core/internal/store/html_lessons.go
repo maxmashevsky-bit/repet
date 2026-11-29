@@ -92,6 +92,10 @@ func (s *Store) ImportHTMLLesson(ctx context.Context, actor domain.User, id stri
 		if hash != requestHash {
 			return out, apperr.ErrConflict
 		}
+		// Release the transaction's connection before the ACL-checked pool read.
+		if err = tx.Commit(ctx); err != nil {
+			return out, err
+		}
 		return s.GetHTMLLesson(ctx, actor, previous, previousVersion, "")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -218,7 +222,7 @@ func (s *Store) CreateHTMLPreview(ctx context.Context, actor domain.User, id, ve
 	_, err = s.db.Exec(ctx, `insert into html_preview_grants(token_hash,user_id,lesson_id,version_id,assignment_id,expires_at) values($1,$2,$3,$4,nullif($5,'')::uuid,now()+interval '5 minutes')`, platform.TokenHash(token), actor.ID, id, l.Version.ID, assignment)
 	return token, err
 }
-func (s *Store) ReadHTMLPreview(ctx context.Context, token string) (string, error) {
+func (s *Store) ReadHTMLPreview(ctx context.Context, token string, requireVerifiedEmail bool) (string, error) {
 	if len(token) < 32 || len(token) > 128 {
 		return "", apperr.ErrNotFound
 	}
@@ -231,6 +235,9 @@ func (s *Store) ReadHTMLPreview(ctx context.Context, token string) (string, erro
 	actor, err := s.GetUser(ctx, user)
 	if err != nil {
 		return "", err
+	}
+	if requireVerifiedEmail && !actor.EmailVerified {
+		return "", apperr.ErrNotFound
 	}
 	a := ""
 	if assignment != nil {
@@ -267,6 +274,10 @@ func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id stri
 	if err == nil {
 		if !same {
 			return out, apperr.ErrConflict
+		}
+		// Release the transaction's connection before the ACL-checked pool read.
+		if err = tx.Commit(ctx); err != nil {
+			return out, err
 		}
 		return s.GetAssignment(ctx, actor, old)
 	}

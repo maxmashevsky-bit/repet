@@ -126,9 +126,10 @@ func TestEmailVerificationPostgres(t *testing.T) {
 	}
 	unique, _ := platform.NewUUID()
 	var firstToken string
-	for _, role := range []string{"student", "tutor"} {
-		payload, cookie := call("POST", "/api/v1/auth/register", map[string]any{"display_name": "Проверка почты", "email": role + unique + "@example.test", "password": "Password123!", "role": role, "accept_terms": true}, nil, 201)
-		if !bytes.Contains(payload, []byte(`"verification_email_sent":true`)) || !bytes.Contains(payload, []byte(`"email_verified":false`)) {
+	for _, account := range []string{"first", "second"} {
+		email := account + unique + "@example.test"
+		payload, cookie := call("POST", "/api/v1/auth/register", map[string]any{"display_name": "Проверка почты", "email": email, "password": "Password123!", "accept_terms": true}, nil, 201)
+		if !bytes.Contains(payload, []byte(`"verification_email_sent":true`)) || !bytes.Contains(payload, []byte(`"email_verified":false`)) || !bytes.Contains(payload, []byte(`"role":"student"`)) {
 			t.Fatalf("wrong registration response %s", payload)
 		}
 		var message string
@@ -175,7 +176,7 @@ func TestEmailVerificationPostgres(t *testing.T) {
 		if !bytes.Contains(verifiedPayload, []byte(`"status":"verified"`)) {
 			t.Fatal("already verified account reported email sent")
 		}
-		payload, _ = call("POST", "/api/v1/auth/login", map[string]any{"email": role + unique + "@example.test", "password": "Password123!"}, nil, 200)
+		payload, _ = call("POST", "/api/v1/auth/login", map[string]any{"email": email, "password": "Password123!"}, nil, 200)
 		if !bytes.Contains(payload, []byte(`"email_verified":true`)) {
 			t.Fatal("verification did not persist")
 		}
@@ -183,7 +184,7 @@ func TestEmailVerificationPostgres(t *testing.T) {
 	cfg.SMTPAddr = "127.0.0.1:1"
 	failed := httptest.NewServer(NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
 	defer failed.Close()
-	req, _ := http.NewRequest("POST", failed.URL+"/api/v1/auth/register", strings.NewReader(`{"display_name":"Mail failure","email":"fail`+unique+`@example.test","password":"Password123!","role":"student","accept_terms":true}`))
+	req, _ := http.NewRequest("POST", failed.URL+"/api/v1/auth/register", strings.NewReader(`{"display_name":"Mail failure","email":"fail`+unique+`@example.test","password":"Password123!","accept_terms":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := failed.Client().Do(req)
 	if err != nil {

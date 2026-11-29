@@ -14,6 +14,7 @@ import { Icon } from "../ui/Icon";
 import { clockLabel, parseStudySession, remainingSeconds } from "./model";
 import { StudyError } from "./StudyUI";
 import { StudyResults } from "./StudyResults";
+import { useWorkspace } from "../app-shell/AppShell";
 
 export function StudySessionPage({ sessionID }: { sessionID: string }) {
   const [retry, setRetry] = useState(0);
@@ -34,6 +35,7 @@ export function StudySessionPage({ sessionID }: { sessionID: string }) {
 }
 
 function ExamPlayer({ initial, completed }: { initial: StudySession; completed: (session: StudySession) => void }) {
+  const { dashboard } = useWorkspace();
   const [session, setSession] = useState(initial), [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [error, setError] = useState<unknown>();
   const [anchor, setAnchor] = useState(() => ({ server: initial.server_time, local: performance.now() })), [tick, setTick] = useState(0);
   const gate = useRef(false), nonces = useRef(new Map<string, string>()), revision = useRef(0);
@@ -72,7 +74,7 @@ function ExamPlayer({ initial, completed }: { initial: StudySession; completed: 
     catch (e) { setError(e); } finally { gate.current = false; setBusy(false); }
   }
   function navigate(target: number) {
-    if (target < 0 || target >= exercises.length || dirty && !window.confirm("Перейти без сохранения текущего ответа?")) return;
+    if (target < 0 || target >= exercises.length || dirty && !window.confirm("Текущий ответ ещё не отправлен. Перейти к другому заданию?")) return;
     void action(`navigate:${target}`, nonce => learningApi.navigate(run.lesson_id, run.id, `exercise:${exercises[target].id}`, nonce));
   }
   const submit: SubmitExercise = async (e, value, nonce) => {
@@ -90,7 +92,7 @@ function ExamPlayer({ initial, completed }: { initial: StudySession; completed: 
     {session.specification.instructions ? <details className="study-instructions"><summary>Инструкция</summary><p className="material-prose">{session.specification.instructions}</p></details> : null}
     {error ? <StudyError error={error} retry={() => void refresh().catch(setError)} /> : null}
     <nav className="study-numbers" aria-label="Номера заданий">{exercises.map((e, i) => <button type="button" key={e.id} aria-label={`Задание ${i + 1}`} aria-current={i === index ? "step" : undefined} className={i === index ? "active" : session.state.answers.some(a => a.exercise_id === e.id) ? "answered" : ""} disabled={busy || !seconds} onClick={() => navigate(i)}>{i + 1}{session.state.answers.some(a => a.exercise_id === e.id) ? <Icon name="check" size={12} /> : null}</button>)}</nav>
-    <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} initialAttempt={answer} submit={submit} submitLabel="Сохранить ответ" disabled={busy || !seconds} onDirtyChange={setDirty} />
+    <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} initialAttempt={answer} draftContext={dashboard.user.role === "student" ? { userID: dashboard.user.id, runID: run.id, versionID: run.version_id } : undefined} submit={submit} submitLabel="Сохранить ответ" disabled={busy || !seconds} onDirtyChange={setDirty} />
     <footer className="study-exam-footer"><div className="actions"><button type="button" className="secondary" disabled={busy || !index || !seconds} onClick={() => navigate(index - 1)}><Icon name="arrow" className="back" size={17} />Назад</button><button type="button" className="secondary" disabled={busy || index === exercises.length - 1 || !seconds} onClick={() => navigate(index + 1)}>Далее<Icon name="arrow" size={17} /></button></div><button type="button" disabled={busy || dirty || !seconds} onClick={() => { if (window.confirm(`Завершить работу? Без ответа: ${run.total_exercises - run.answered_exercises}.`)) void action("complete", nonce => learningApi.complete(run.lesson_id, run.id, nonce)); }}><Icon name="send" size={17} />Завершить и сдать</button></footer>
   </div>;
 }

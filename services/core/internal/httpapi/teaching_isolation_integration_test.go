@@ -180,7 +180,7 @@ func TestTeachingIsolationPostgres(t *testing.T) {
 	}
 	lp := "/api/v1/catalog/lessons/" + lesson.ID
 	call(bs, "GET", lp, nil, 200, nil)
-	call(bs, "PUT", lp, lesson.Version.LearningLessonInput, 404, nil)
+	call(bs, "PUT", lp, fixtureLessonEdit(lesson.Version.LearningLessonInput, lesson.DraftRevision), 404, nil)
 	call(foreignSession, "GET", lp, nil, 404, nil)
 	input := func(value string) domain.ExerciseAttemptInput {
 		return domain.ExerciseAttemptInput{VersionID: lesson.Version.ID, RequestID: id(), Answer: domain.ExerciseAnswer{Value: &value}}

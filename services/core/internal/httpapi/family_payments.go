@@ -1,0 +1,107 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"tutor-platform/services/core/internal/domain"
+)
+
+func (s *Server) familyBilling(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	accounts, err := s.store.FamilyBillingAccounts(r.Context(), actor, chi.URLParam(r, "studentID"))
+	catalogRespond(w, http.StatusOK, accounts, err)
+}
+
+func (s *Server) familyPaymentHistory(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	offset, err := pageOffset(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := s.store.FamilyPayments(r.Context(), actor, chi.URLParam(r, "relationID"), offset)
+	catalogRespond(w, http.StatusOK, page, err)
+}
+
+func (s *Server) requestFamilyPayment(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var input domain.FamilyPaymentInput
+	r.Body = http.MaxBytesReader(w, r.Body, 704<<10)
+	if err := decodeJSON(r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	id, err := s.store.RequestFamilyPayment(r.Context(), actor, chi.URLParam(r, "relationID"), input)
+	catalogRespond(w, http.StatusCreated, map[string]string{"id": id}, err)
+}
+
+func (s *Server) pendingFamilyPayments(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	offset, err := pageOffset(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	page, err := s.store.PendingFamilyPayments(r.Context(), actor, offset)
+	catalogRespond(w, http.StatusOK, page, err)
+}
+
+func (s *Server) familyPaymentReceipt(tutorOnly bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, err := s.currentUser(r)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		data, contentType, err := s.store.FamilyPaymentReceipt(r.Context(), actor, chi.URLParam(r, "paymentID"), tutorOnly)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		filename := "receipt.png"
+		if contentType == "image/jpeg" {
+			filename = "receipt.jpg"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
+	}
+}
+
+func (s *Server) decideFamilyPayment(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var input struct {
+		Status string `json:"status"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := decodeJSON(r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	err = s.store.DecideFamilyPayment(r.Context(), actor, chi.URLParam(r, "paymentID"), input.Status)
+	catalogRespond(w, http.StatusOK, map[string]string{"status": input.Status}, err)
+}

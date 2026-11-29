@@ -1,6 +1,8 @@
 package htmlcontent
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -22,7 +24,7 @@ func TestInspect(t *testing.T) {
 			t.Fatal("accepted invalid source")
 		}
 	}
-	if SHA256(source) != SHA256(source) || len(SHA256(source)) != 64 {
+	if SHA256(source) != fmt.Sprintf("%x", sha256.Sum256([]byte(source))) {
 		t.Fatal("digest")
 	}
 }

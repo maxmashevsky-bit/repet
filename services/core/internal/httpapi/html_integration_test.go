@@ -205,15 +205,19 @@ func TestHTMLLessonsPostgres(t *testing.T) {
 	if converted.Status != "draft" || len(converted.Version.Exercises) != 0 || strings.Contains(converted.Version.Content, "PRIVATE_LEGACY_KEY") {
 		t.Fatal("conversion trusted legacy code")
 	}
-	call("POST", "/api/v1/catalog/lessons/"+converted.ID+"/publish", map[string]any{}, tc, 422)
-	call("POST", "/api/v1/catalog/lessons/"+converted.ID+"/exercises", domain.ExerciseInput{Kind: "numeric", Prompt: "Сколько будет 5 + 2?", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "Складываем числа."}}, tc, 201)
-	call("POST", "/api/v1/catalog/lessons/"+converted.ID+"/publish", map[string]any{}, tc, 200)
+	convertedPath := "/api/v1/catalog/lessons/" + converted.ID
+	call("POST", convertedPath+"/publish", fixtureCatalogRevision(converted.DraftRevision), tc, 422)
+	var createdExercise domain.Exercise
+	decode(call("POST", convertedPath+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "Сколько будет 5 + 2?", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "Складываем числа."}}, converted.DraftRevision, "converted-exercise"), tc, 201), &createdExercise)
+	call("POST", convertedPath+"/publish", fixtureCatalogRevision(createdExercise.DraftRevision), tc, 200)
 	var native domain.LearningLesson
 	decode(call("GET", "/api/v1/catalog/lessons/"+converted.ID, nil, sc, 200), &native)
 	if len(native.Version.Exercises) != 1 {
 		t.Fatal("converted native exercises unavailable")
 	}
-	call("POST", "/api/v1/assignments/"+assignment.ID+"/submit", map[string]string{"answer": "Решил самостоятельно, прошу проверить"}, sc, 200)
+	submitPath := "/api/v1/assignments/" + assignment.ID + "/submit"
+	call("POST", submitPath, map[string]any{"answer": "Решил самостоятельно, прошу проверить", "expected_submission_revision": assignment.SubmissionRevision}, sc, 200)
+	call("POST", submitPath, map[string]any{"answer": "duplicate answer", "expected_submission_revision": assignment.SubmissionRevision}, sc, 409)
 	var runs int
 	if err = pool.QueryRow(t.Context(), `select count(*) from exercise_attempts where student_id=$1`, student.ID).Scan(&runs); err != nil || runs != 0 {
 		t.Fatal("legacy generated trusted statistics", err)
@@ -222,7 +226,7 @@ func TestHTMLLessonsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("GET", lp+"?assignment_id="+assignment.ID, nil, sc, 404)
-	call("POST", "/api/v1/assignments/"+assignment.ID+"/submit", map[string]string{"answer": "replay"}, sc, 404)
+	call("POST", submitPath, map[string]any{"answer": "replay", "expected_submission_revision": assignment.SubmissionRevision}, sc, 404)
 	req, _ = http.NewRequestWithContext(t.Context(), "GET", preview.URL+parsed.Path, nil)
 	req.Host = "html.localhost:8081"
 	res, err = preview.Client().Do(req)

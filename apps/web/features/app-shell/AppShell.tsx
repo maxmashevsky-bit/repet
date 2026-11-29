@@ -5,6 +5,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { authApi, productApi, ApiError } from "../../shared/api/client";
 import type { Dashboard } from "../../shared/api/types";
+import { clearUserDrafts } from "../../shared/lib/answer-drafts";
+import { clearVerificationReturn, dashboardPath, verificationHref } from "../../shared/lib/auth-navigation";
 import { usePolling } from "../messages/usePolling";
 import { NotificationsPopover } from "../notifications/NotificationsPopover";
 import { Brand } from "../ui/Brand";
@@ -12,6 +14,7 @@ import { Icon } from "../ui/Icon";
 
 type WorkspaceContext = {
   dashboard: Dashboard;
+  logout: () => Promise<void>;
   refresh: () => Promise<void>;
   refreshConversations: (signal?:AbortSignal)=>Promise<void>;
 };
@@ -19,7 +22,7 @@ type WorkspaceContext = {
 const Context = createContext<WorkspaceContext | null>(null);
 
 const nav = [
-  { href: "/", label: "Главное" },
+  { href: dashboardPath, label: "Главное" },
   { href: "/messages", label: "Сообщения" },
   { href: "/calendar", label: "Календарь" },
   { href: "/tasks", label: "Задания" }
@@ -51,7 +54,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    productApi.dashboard().then(setDashboard).catch((err: unknown) => { if(err instanceof ApiError&&err.code==="email_unverified"){router.replace("/verify-email");return;}setError(err instanceof Error ? err.message : "Не удалось загрузить данные"); });
+    let active = true;
+    async function load() {
+      try {
+        const next = await productApi.dashboard();
+        if (active) setDashboard(next);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError && err.code === "email_unverified") {
+          try {
+            const account = await productApi.me();
+            if (active) router.replace(verificationHref(account.id, window.location.pathname + window.location.search + window.location.hash));
+          } catch {
+            if (active) setError("Не удалось проверить аккаунт. Обновите страницу.");
+          }
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Не удалось загрузить данные");
+      }
+    }
+    void load();
+    return () => { active = false; };
   }, [router]);
 
   usePolling(async(signal)=>{
@@ -66,8 +89,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
+    const userID = dashboard?.user.id;
     await authApi.logout();
-    router.push("/login");
+    if (userID) {
+      clearVerificationReturn(userID);
+      try { clearUserDrafts(userID); } catch { /* Blocked storage must not prevent signing out. */ }
+    }
+    ++dashboardEpoch.current;
+    setDashboard(null);
+    router.replace("/login");
   }
 
   const unread = useMemo(() => dashboard?.notifications.filter((item) => !item.read_at).length ?? 0, [dashboard]);
@@ -87,14 +117,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Context.Provider value={{ dashboard, refresh, refreshConversations }}>
+    <Context.Provider value={{ dashboard, logout, refresh, refreshConversations }}>
       <div className="app-frame">
         <a className="skip-link" href="#content">Перейти к содержимому</a>
         <header className="app-header">
-          <Brand />
+          <Brand href={dashboardPath} />
           <nav className="top-nav" aria-label="Главное меню">
             {nav.map((item) => (
-              <Link key={item.href} href={item.href} className={pathname === item.href || item.href !== "/" && pathname.startsWith(item.href + "/") ? "active" : ""}>
+              <Link key={item.href} href={item.href} className={pathname === item.href || pathname.startsWith(item.href + "/") ? "active" : ""}>
                 {item.label}
               </Link>
             ))}

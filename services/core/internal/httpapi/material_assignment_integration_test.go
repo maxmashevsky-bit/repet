@@ -38,11 +38,12 @@ func testMaterialAssignmentsHTTP(t *testing.T, call func(string, string, any, *h
 			kind = "long_text"
 			key = ""
 		}
-		decode(call("POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: "Solve", Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_MATERIAL_KEY", Hints: []string{"Hint"}}}, tc, 201), &es[i])
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: "Solve", Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_MATERIAL_KEY", Hints: []string{"Hint"}}}, lesson.DraftRevision, id()), tc, 201), &es[i])
+		lesson.DraftRevision = es[i].DraftRevision
 	}
 	call("POST", cp+"/publish", map[string]any{}, tc, 200)
 	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	call("GET", lp, nil, peer, 404)
 	var rel domain.Relation
 	if err := pool.QueryRow(t.Context(), `select id::text from relations where tutor_id=$1 and student_id=$2`, tutor.ID, student.ID).Scan(&rel.ID); err != nil {
@@ -112,8 +113,8 @@ func testMaterialAssignmentsHTTP(t *testing.T, call func(string, string, any, *h
 		t.Fatal("assignment missing from dashboard")
 	}
 	input.Title = "Edited after assignment"
-	call("PUT", lp, input, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200)
+	decode(call("PUT", lp, fixtureLessonEdit(input, lesson.DraftRevision), tc, 200), &lesson)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200)
 	call("POST", cp+"/archive", map[string]any{}, tc, 200)
 	call("GET", lp, nil, sc, 404)
 	var results domain.MaterialResults
@@ -160,8 +161,8 @@ func testMaterialAssignmentsHTTP(t *testing.T, call func(string, string, any, *h
 	if results.Assignment.Status != "done" || results.State.Attempt.CorrectExercises != 2 {
 		t.Fatal("manual result not synchronized")
 	}
-	call("POST", base+"/submit", map[string]string{"answer": "forged"}, sc, 404)
-	call("POST", base+"/grade", map[string]any{"score": 100, "feedback": "fake"}, tc, 404)
+	call("POST", base+"/submit", map[string]any{"answer": "forged", "expected_submission_revision": 0}, sc, 404)
+	call("POST", base+"/grade", map[string]any{"score": 100, "feedback": "fake", "expected_submission_revision": 1}, tc, 404)
 	var repeated domain.Assignment
 	rep := domain.MaterialRepeatInput{RequestID: id(), DueAt: due.Add(time.Hour)}
 	decode(call("POST", base+"/repeat", rep, tc, 201), &repeated)
@@ -206,10 +207,10 @@ func testMaterialAssignmentsHTTP(t *testing.T, call func(string, string, any, *h
 	decode(call("POST", sharedCP+"/lessons", sharedInput, otherTutor, 201), &sharedLesson)
 	sharedLP := "/api/v1/catalog/lessons/" + sharedLesson.ID
 	var sharedExercise domain.Exercise
-	decode(call("POST", sharedLP+"/exercises", domain.ExerciseInput{Kind: "long_text", Prompt: "Explain", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: ""}}, otherTutor, 201), &sharedExercise)
+	decode(call("POST", sharedLP+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: "long_text", Prompt: "Explain", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: ""}}, sharedLesson.DraftRevision, id()), otherTutor, 201), &sharedExercise)
 	call("POST", sharedCP+"/publish", map[string]any{}, otherTutor, 200)
 	call("POST", "/api/v1/catalog/topics/"+sharedTopic.ID+"/publish", map[string]any{}, otherTutor, 200)
-	call("POST", sharedLP+"/publish", map[string]any{}, otherTutor, 200)
+	call("POST", sharedLP+"/publish", fixtureCatalogRevision(sharedExercise.DraftRevision), otherTutor, 200)
 	var sharedAssignment domain.Assignment
 	decode(call("POST", "/api/v1/assignments/material", domain.MaterialAssignmentInput{RequestID: id(), StudentID: student.ID, LessonID: sharedLesson.ID, DueAt: due}, tc, 201), &sharedAssignment)
 	sharedBase := "/api/v1/assignments/" + sharedAssignment.ID

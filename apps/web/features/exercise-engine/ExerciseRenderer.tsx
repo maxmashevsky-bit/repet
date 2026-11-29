@@ -1,48 +1,54 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Exercise } from "../../shared/api/catalog";
 import type { ExerciseAnswer, ExerciseAttempt } from "../../shared/api/exercises";
 import { Icon } from "../ui/Icon";
 import { ApiError } from "../../shared/api/client";
+import { type AnswerDraftContext } from "../../shared/lib/answer-drafts";
+import { useAnswerDraft } from "../../shared/lib/use-answer-draft";
 import { parseAnswer, parseExercise, answerError } from "./schema";
 import { exerciseRegistry } from "./registry";
 
 export type SubmitExercise = (exercise: Exercise, answer: ExerciseAnswer, requestID: string) => Promise<ExerciseAttempt>;
-type Props = { exercise: unknown; submit?: SubmitExercise; initialAttempt?: ExerciseAttempt; index?: number;onDirtyChange?:(dirty:boolean)=>void;submitLabel?:string;disabled?:boolean };
+type Props = { exercise: unknown; submit?: SubmitExercise; initialAttempt?: ExerciseAttempt; draftContext?: AnswerDraftContext; index?: number;onDirtyChange?:(dirty:boolean)=>void;submitLabel?:string;disabled?:boolean };
 export function ExerciseRenderer(props: Props) {
   let exercise: Exercise;
   try { exercise = parseExercise(props.exercise); } catch { return <p className="engine-error" role="alert">Упражнение имеет неподдерживаемый формат.</p>; }
   if (props.initialAttempt && answerError(exercise, props.initialAttempt.answer)) return <p className="engine-error" role="alert">Сохранённый ответ не соответствует заданию.</p>;
-  return <ExerciseSession key={`${exercise.id}:${props.initialAttempt?.id ?? "empty"}:${props.initialAttempt?.status ?? ""}`} {...props} exercise={exercise} />;
+  const context = props.draftContext;
+  return <ExerciseSession key={JSON.stringify([context?.userID,context?.runID,context?.versionID,exercise.id,props.initialAttempt?.id,props.initialAttempt?.status])} {...props} exercise={exercise} />;
 }
 
-function ExerciseSession({ exercise, submit, initialAttempt, index,onDirtyChange,submitLabel,disabled=false }: Omit<Props, "exercise"> & { exercise: Exercise }) {
+function ExerciseSession({ exercise, submit, initialAttempt, draftContext, index,onDirtyChange,submitLabel,disabled=false }: Omit<Props, "exercise"> & { exercise: Exercise }) {
   const entry = exerciseRegistry[exercise.kind];
   const Input = entry.Component;
-  const [answer, setAnswer] = useState<ExerciseAnswer>(initialAttempt?.answer ?? entry.initial(exercise));
-  const [state, setState] = useState<"idle" | "checking" | "correct" | "incorrect" | "needs_review" | "submitted">(initialAttempt?.status ?? "idle");
+  const [accepted, setAccepted] = useState<ExerciseAnswer>(initialAttempt?.answer ?? entry.initial(exercise));
+  const draft = useAnswerDraft(submit && draftContext ? { ...draftContext, exerciseID: exercise.id, baseAttemptID: initialAttempt?.id ?? null } : null, accepted);
+  const { answer, dirty } = draft;
+  const [status, setState] = useState<"idle" | "checking" | "correct" | "incorrect" | "needs_review" | "submitted">(initialAttempt?.status ?? "idle");
+  const state = dirty && status !== "checking" ? "idle" : status;
   const [feedback, setFeedback] = useState(initialAttempt?.feedback ?? "");
   const [error, setError] = useState("");
-  const requestID = useRef<string | undefined>(undefined);
   const checking = useRef(false);
   const errorID = useId();
   const titleID = useId();
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty,onDirtyChange]);
   function change(value: ExerciseAnswer) {
-    if(disabled)return;
-    setAnswer(value); setState("idle"); setFeedback(""); setError(""); requestID.current = undefined;
-    onDirtyChange?.(true);
+    if(disabled || !draft.ready || checking.current)return;
+    draft.change(value); setState("idle"); setFeedback(""); setError("");
   }
+  const canCheck = Boolean(submit && draft.ready && !disabled && state === "idle");
   async function check() {
-    if (!submit || checking.current || disabled) return;
+    if (!submit || checking.current || !canCheck) return;
     const invalid = answerError(exercise, answer);
     if (invalid) { setError(invalid); return; }
     checking.current = true; setState("checking"); setError("");
     try {
-      requestID.current ??= crypto.randomUUID();
-      const result = await submit(exercise, parseAnswer(exercise, answer), requestID.current);
-      setState(result.status); setFeedback(result.feedback);
-      onDirtyChange?.(false);
+      const requestID = draft.prepare();
+      const result = await submit(exercise, parseAnswer(exercise, answer), requestID);
+      draft.confirm(requestID);
+      setAccepted(result.answer); setState(result.status); setFeedback(result.feedback);
     } catch (error) {
       setState("idle");
       setError(error instanceof ApiError && error.status === 409 ? "Версия урока изменилась. Обновите страницу перед отправкой." : error instanceof ApiError && error.status === 401 ? "Сессия истекла. Войдите заново." : "Не удалось отправить ответ. Повторите попытку.");
@@ -53,9 +59,10 @@ function ExerciseSession({ exercise, submit, initialAttempt, index,onDirtyChange
     <div className="material-exercise-caption"><h3 id={titleID}>{index !== undefined ? `Упражнение ${index + 1}` : "Упражнение"}</h3><span>{entry.label}</span></div>
     <p className="engine-prompt">{exercise.prompt}</p>
     {exercise.media?.map(media=><figure className="exercise-media" key={media.asset_id}>{/* Private, authenticated images cannot use the public Next image optimizer. */}<img src={`/api/v1/pdf-assets/${encodeURIComponent(media.asset_id)}`} alt={media.alt} loading="lazy" /><figcaption>{media.alt}</figcaption></figure>)}
-    <Input exercise={exercise} value={answer} onChange={change} disabled={disabled || !submit || state === "checking"} errorID={errorID} invalid={Boolean(error)} />
+    <Input exercise={exercise} value={answer} onChange={change} disabled={disabled || !submit || !draft.ready || state === "checking"} errorID={errorID} invalid={Boolean(error)} />
     {error ? <p className="engine-error" id={errorID} role="alert">{error}</p> : null}
-    {submit || state !== "idle" ? <div className="engine-actions">{submit ? <button type="button" disabled={disabled || state === "checking"} onClick={() => void check()}>{state === "checking" ? "Проверяется…" : submitLabel??(exercise.kind === "long_text" ? "Отправить преподавателю" : "Проверить ответ")}<Icon name={exercise.kind === "long_text" ? "send" : "check"} size={17} /></button> : null}<p className="engine-status" role="status" aria-live="polite">{messages[state]}</p></div> : null}
-    {feedback ? <div className="engine-feedback"><strong>Комментарий преподавателя</strong><p>{feedback}</p></div> : null}
+    {draft.warning ? <p className="engine-error">{draft.warning}</p> : null}
+    {submit || state !== "idle" ? <div className="engine-actions">{submit ? <button type="button" disabled={!canCheck} onClick={() => void check()}>{state === "checking" ? "Проверяется…" : submitLabel??(exercise.kind === "long_text" ? "Отправить преподавателю" : "Проверить ответ")}<Icon name={exercise.kind === "long_text" ? "send" : "check"} size={17} /></button> : null}<p className="engine-status" role="status" aria-live="polite">{messages[state]}</p></div> : null}
+    {!dirty && feedback ? <div className="engine-feedback"><strong>Комментарий преподавателя</strong><p>{feedback}</p></div> : null}
   </section>;
 }

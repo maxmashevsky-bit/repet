@@ -24,24 +24,25 @@ type Message struct {
 }
 
 type Assignment struct {
-	HTML        *HTMLAssignment     `json:"html,omitempty"`
-	Kind        string              `json:"kind"`
-	Material    *AssignmentMaterial `json:"material,omitempty"`
-	ID          string              `json:"id"`
-	TutorID     string              `json:"tutor_id"`
-	StudentID   string              `json:"student_id"`
-	StudentName string              `json:"student_name"`
-	Title       string              `json:"title"`
-	Subject     string              `json:"subject"`
-	Topic       string              `json:"topic"`
-	Body        string              `json:"body"`
-	Status      string              `json:"status"`
-	DueAt       time.Time           `json:"due_at"`
-	MaxScore    int                 `json:"max_score"`
-	Score       *int                `json:"score,omitempty"`
-	Feedback    string              `json:"feedback"`
-	Answer      string              `json:"answer"`
-	CreatedAt   time.Time           `json:"created_at"`
+	HTML               *HTMLAssignment     `json:"html,omitempty"`
+	Kind               string              `json:"kind"`
+	Material           *AssignmentMaterial `json:"material,omitempty"`
+	ID                 string              `json:"id"`
+	TutorID            string              `json:"tutor_id"`
+	StudentID          string              `json:"student_id"`
+	StudentName        string              `json:"student_name"`
+	Title              string              `json:"title"`
+	Subject            string              `json:"subject"`
+	Topic              string              `json:"topic"`
+	Body               string              `json:"body"`
+	Status             string              `json:"status"`
+	DueAt              time.Time           `json:"due_at"`
+	MaxScore           int                 `json:"max_score"`
+	Score              *int                `json:"score,omitempty"`
+	Feedback           string              `json:"feedback"`
+	Answer             string              `json:"answer"`
+	SubmissionRevision int64               `json:"submission_revision"`
+	CreatedAt          time.Time           `json:"created_at"`
 }
 
 type Notification struct {

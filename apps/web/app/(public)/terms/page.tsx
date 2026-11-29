@@ -8,6 +8,7 @@ export default function Page() {
       <section className="panel legal-card">
         <p className="eyebrow">Репет</p>
         <h1>Условия использования</h1>
+        <p className="muted">Редакция от 29 ноября 2026 года</p>
         <p>
           Это рабочая версия условий для локального MVP. Перед production-запуском текст должен пройти юридическую проверку,
           особенно для сценариев с несовершеннолетними учениками.

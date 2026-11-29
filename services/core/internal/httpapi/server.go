@@ -1,8 +1,8 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,30 +12,54 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"go.opentelemetry.io/otel/trace"
 
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
+	"tutor-platform/services/core/internal/identity"
 	"tutor-platform/services/core/internal/platform"
 	"tutor-platform/services/core/internal/store"
 )
 
 type Server struct {
-	cfg      config.Config
-	log      *slog.Logger
-	store    *store.Store
-	provider auth.IdentityProvider
+	cfg        config.Config
+	log        *slog.Logger
+	store      *store.Store
+	provider   auth.IdentityProvider
+	authWork   chan struct{}
+	authLimits authRequestLimiter
+	loginUser  identity.Login
+	telemetry  apiTelemetry
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
-	s := &Server{cfg: cfg, log: log, store: st, provider: provider}
+	return NewTracedServer(cfg, log, st, provider, nil)
+}
+
+func NewTracedServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, tracer trace.Tracer) http.Handler {
+	return newServerWithTracer(cfg, log, st, provider, st, tracer)
+}
+
+func newServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter) http.Handler {
+	return newServerWithTracer(cfg, log, st, provider, limits, nil)
+}
+
+func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter, tracer trace.Tracer) http.Handler {
+	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authWork: make(chan struct{}, 2), authLimits: limits}
+	failureLimit := 0
+	if cfg.AuthRateLimitsEnabled {
+		failureLimit = cfg.RateLimit(config.RateLoginFailures)
+	}
+	s.loginUser = identity.NewLogin(st, log, failureLimit)
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
-	r.Use(RequestLog(log))
-	r.Use(middleware.Recoverer)
+	r.Use(requestID)
+	r.Use(trustedProxyIP(cfg.TrustedProxyCIDRs))
+	r.Use(requestLog(log, s.telemetry.observeHTTP, tracer))
 	r.Use(SecurityHeaders)
+	r.Use(recoverRequest(log))
 	r.Use(CORS(cfg.CORSAllowedOrigins))
+	r.Use(protectBrowserWrites(cfg.CORSAllowedOrigins))
 	r.Use(middleware.Timeout(30 * time.Second))
 	r.Use(middleware.AllowContentType("application/json"))
 	r.Use(middleware.SetHeader("Cache-Control", "no-store"))
@@ -60,9 +84,12 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 	r.Post("/api/v1/auth/login", s.login)
 	r.Post("/api/v1/auth/forgot-password", s.forgotPassword)
 	r.Post("/api/v1/auth/reset-password", s.resetPassword)
+	r.Post("/api/v1/tutor-applications", s.sendTutorApplication)
+	s.telegramBridgeRoutes(r)
 
 	r.Group(func(api chi.Router) {
 		api.Use(s.authenticate)
+		api.Use(s.limitAuthenticated)
 		s.catalogRoutes(api)
 		s.bankRoutes(api)
 		s.studyRoutes(api)
@@ -72,14 +99,24 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 		s.familyRoutes(api)
 		s.htmlLessonRoutes(api)
 		s.pdfRoutes(api)
+		s.calendarRoutes(api)
 		api.Get("/api/v1/tutor-planner", s.tutorPlan)
 		api.Put("/api/v1/tutor-planner", s.tutorPlan)
 		api.Post("/api/v1/tutor-planner/calendar", s.publishPlanCalendar)
 		api.Get("/api/v1/me", s.me)
 		api.Post("/api/v1/auth/logout", s.logout)
+		api.Get("/api/v1/auth/sessions", s.accountSessions)
+		api.Delete("/api/v1/auth/sessions/others", s.revokeAccountSessions)
+		api.Delete("/api/v1/auth/sessions/{sessionID}", s.revokeAccountSessions)
 		api.Post("/api/v1/auth/verification-email", s.verificationEmail)
 		api.Post("/api/v1/auth/verify-email", s.verifyEmail)
+		api.Get("/api/v1/account/export-profile", s.exportAccountProfile)
+		api.Get("/api/v1/account/deletion-request", s.accountDeletionRequest)
+		api.Post("/api/v1/account/deletion-request", s.accountDeletionRequest)
+		api.Post("/api/v1/auth/tutor-invitations/accept", s.acceptTutorInvitation)
 		api.Get("/api/v1/dashboard", s.dashboard)
+		api.Get("/api/v1/tutor-applications", s.listTutorApplications)
+		api.Patch("/api/v1/tutor-applications/{applicationID}", s.updateTutorApplicationStatus)
 		api.Get("/api/v1/profile", s.me)
 		api.Post("/api/v1/profile", s.updateProfile)
 		api.Get("/api/v1/teaching-preferences", s.teachingPreferences)
@@ -123,24 +160,23 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	_, _ = w.Write([]byte("# HELP repet_core_up Process liveness.\n# TYPE repet_core_up gauge\nrepet_core_up 1\n"))
-}
-
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		DisplayName string      `json:"display_name"`
-		Email       string      `json:"email"`
-		Password    string      `json:"password"`
-		Role        domain.Role `json:"role"`
-		AcceptTerms bool        `json:"accept_terms"`
+		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		AcceptTerms bool   `json:"accept_terms"`
 	}
 	if err := decodeJSON(r, &req); err != nil || !req.AcceptTerms {
 		WriteError(w, ErrBadRequest)
 		return
 	}
-	user, token, err := s.store.RegisterUser(r.Context(), req.Email, req.DisplayName, req.Password, req.Role, r.UserAgent(), r.RemoteAddr)
+	release, allowed := s.beginAuth(w, r, "register", req.Email)
+	if !allowed {
+		return
+	}
+	defer release()
+	user, token, err := s.store.RegisterStudentWithConsent(r.Context(), req.Email, req.DisplayName, req.Password, r.UserAgent(), r.RemoteAddr)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -163,18 +199,23 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, ErrBadRequest)
 		return
 	}
-	user, token, err := s.store.LoginUser(r.Context(), req.Email, req.Password, r.UserAgent(), r.RemoteAddr)
-	if err != nil {
-		if errors.Is(err, ErrUnauthorized) {
-			WriteError(w, ErrUnauthorized)
-		} else {
-			WriteError(w, err)
-		}
+	release, allowed := s.beginAuth(w, r, "login", req.Email)
+	if !allowed {
 		return
 	}
-	s.setSessionCookie(w, token)
-	user.EmailVerificationRequired = s.cfg.RequireEmailVerification
-	WriteJSON(w, http.StatusOK, map[string]domain.User{"user": user})
+	defer release()
+	result, err := s.loginUser.Run(r.Context(), req.Email, req.Password, r.UserAgent(), r.RemoteAddr)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	if result.RetryAfter > 0 {
+		s.writeRateLimited(w, "login", result.RetryAfter)
+		return
+	}
+	s.setSessionCookie(w, result.Session)
+	result.User.EmailVerificationRequired = s.cfg.RequireEmailVerification
+	WriteJSON(w, http.StatusOK, map[string]domain.User{"user": result.User})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -204,16 +245,21 @@ func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, ErrBadRequest)
 		return
 	}
+	release, allowed := s.beginAuth(w, r, "forgot-password", req.Email)
+	if !allowed {
+		return
+	}
+	defer release()
 	token, email, err := s.store.IssuePasswordReset(r.Context(), req.Email)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
 	if token != "" {
-		if err := sendResetEmail(r.Context(), s.cfg, email, token); err != nil {
-			s.log.Error("password reset email failed", "error", err)
-			WriteError(w, ErrInternal)
-			return
+		err := sendResetEmail(r.Context(), s.cfg, email, token)
+		s.telemetry.observeEmail(err)
+		if err != nil {
+			s.log.Warn("password reset email delivery failed")
 		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "if_account_exists_email_will_be_sent"})
@@ -228,6 +274,11 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, ErrBadRequest)
 		return
 	}
+	release, allowed := s.beginAuth(w, r, "reset-password", req.Token)
+	if !allowed {
+		return
+	}
+	defer release()
 	if err := s.store.ResetPassword(r.Context(), req.Token, req.Password); err != nil {
 		WriteError(w, err)
 		return
@@ -490,12 +541,19 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	items, err := s.store.ListAssignmentsPage(r.Context(), user, offset)
+	query := r.URL.Query()
+	for key, values := range query {
+		if (key != "filter" && key != "q" && key != "offset") || len(values) != 1 {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+	}
+	page, err := s.store.SearchAssignments(r.Context(), user, offset, query.Get("filter"), query.Get("q"))
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string][]domain.Assignment{"assignments": items})
+	WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) createAssignment(w http.ResponseWriter, r *http.Request) {
@@ -532,13 +590,18 @@ func (s *Server) submitAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Answer string `json:"answer"`
+		Answer                     string `json:"answer"`
+		ExpectedSubmissionRevision *int64 `json:"expected_submission_revision"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		WriteError(w, err)
 		return
 	}
-	item, err := s.store.SubmitAssignment(r.Context(), user, chi.URLParam(r, "assignmentID"), req.Answer)
+	if req.ExpectedSubmissionRevision == nil {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	item, err := s.store.SubmitAssignmentAtRevision(r.Context(), user, chi.URLParam(r, "assignmentID"), req.Answer, *req.ExpectedSubmissionRevision)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -553,19 +616,20 @@ func (s *Server) gradeAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Score    *int   `json:"score"`
-		Feedback string `json:"feedback"`
-		Revision bool   `json:"revision"`
+		Score                      *int   `json:"score"`
+		Feedback                   string `json:"feedback"`
+		Revision                   bool   `json:"revision"`
+		ExpectedSubmissionRevision *int64 `json:"expected_submission_revision"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		WriteError(w, err)
 		return
 	}
-	if req.Score == nil {
+	if req.Score == nil || req.ExpectedSubmissionRevision == nil || *req.ExpectedSubmissionRevision <= 0 {
 		WriteError(w, ErrBadRequest)
 		return
 	}
-	item, err := s.store.GradeAssignment(r.Context(), user, chi.URLParam(r, "assignmentID"), *req.Score, req.Feedback, req.Revision)
+	item, err := s.store.GradeAssignmentAtRevision(r.Context(), user, chi.URLParam(r, "assignmentID"), *req.Score, req.Feedback, req.Revision, *req.ExpectedSubmissionRevision)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -618,6 +682,8 @@ func (s *Server) markAllNotificationsRead(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+type sessionUserKey struct{}
+
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie(store.SessionCookieName); err == nil {
@@ -626,8 +692,8 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				if !s.verificationAllowed(w, r, user) {
 					return
 				}
-				p := auth.Principal{UserID: user.ID, Email: user.Email, DisplayName: user.DisplayName, Role: user.Role}
-				next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+				user.EmailVerificationRequired = s.cfg.RequireEmailVerification
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionUserKey{}, user)))
 				return
 			}
 		}
@@ -652,6 +718,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 }
 
 func (s *Server) currentUser(r *http.Request) (domain.User, error) {
+	if user, ok := r.Context().Value(sessionUserKey{}).(domain.User); ok {
+		return user, nil
+	}
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		return domain.User{}, ErrUnauthorized

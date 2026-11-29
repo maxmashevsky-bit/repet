@@ -258,18 +258,34 @@ func (s *Server) catalogCreateLesson(w http.ResponseWriter, r *http.Request) {
 	result, err := s.store.CreateLearningLesson(r.Context(), u, chi.URLParam(r, "courseID"), in)
 	catalogRespond(w, http.StatusCreated, result, err)
 }
+
+type catalogRevisionInput struct {
+	ExpectedRevision *int `json:"expected_revision"`
+}
+
+func (in catalogRevisionInput) valid() bool {
+	return in.ExpectedRevision != nil && *in.ExpectedRevision > 0 && *in.ExpectedRevision < 1<<31-1
+}
+
 func (s *Server) catalogUpdateLesson(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	var in domain.LearningLessonInput
+	var in struct {
+		domain.LearningLessonInput
+		catalogRevisionInput
+	}
 	if err := decodeJSON(r, &in); err != nil {
 		WriteError(w, err)
 		return
 	}
-	result, err := s.store.UpdateLearningLesson(r.Context(), u, chi.URLParam(r, "learningLessonID"), in)
+	if !in.catalogRevisionInput.valid() {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	result, err := s.store.UpdateLearningLesson(r.Context(), u, chi.URLParam(r, "learningLessonID"), in.LearningLessonInput, *in.ExpectedRevision)
 	catalogRespond(w, http.StatusOK, result, err)
 }
 func (s *Server) catalogPublishLesson(w http.ResponseWriter, r *http.Request) {
@@ -278,10 +294,16 @@ func (s *Server) catalogPublishLesson(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	if !catalogEmptyAction(w, r) {
+	var in catalogRevisionInput
+	if err := decodeJSON(r, &in); err != nil {
+		WriteError(w, err)
 		return
 	}
-	result, err := s.store.PublishLearningLesson(r.Context(), u, chi.URLParam(r, "learningLessonID"))
+	if !in.valid() {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	result, err := s.store.PublishLearningLesson(r.Context(), u, chi.URLParam(r, "learningLessonID"), *in.ExpectedRevision)
 	catalogRespond(w, http.StatusOK, result, err)
 }
 func (s *Server) catalogArchiveLesson(w http.ResponseWriter, r *http.Request) {
@@ -361,8 +383,21 @@ func (s *Server) catalogSaveExercise(w http.ResponseWriter, r *http.Request, cre
 		WriteError(w, err)
 		return
 	}
-	var in domain.ExerciseInput
+	var in struct {
+		domain.ExerciseInput
+		catalogRevisionInput
+		RequestNonce string `json:"request_nonce"`
+	}
 	if err := decodeJSON(r, &in); err != nil {
+		WriteError(w, err)
+		return
+	}
+	if !in.catalogRevisionInput.valid() {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	nonce, err := catalogExerciseNonce(r, in.RequestNonce, create)
+	if err != nil {
 		WriteError(w, err)
 		return
 	}
@@ -372,8 +407,26 @@ func (s *Server) catalogSaveExercise(w http.ResponseWriter, r *http.Request, cre
 		status = http.StatusCreated
 		id = ""
 	}
-	result, err := s.store.SaveExercise(r.Context(), u, chi.URLParam(r, "learningLessonID"), id, in)
+	result, err := s.store.SaveExercise(r.Context(), u, chi.URLParam(r, "learningLessonID"), id, in.ExerciseInput, domain.CatalogExerciseWriteGuard{ExpectedRevision: *in.ExpectedRevision, RequestNonce: nonce})
 	catalogRespond(w, status, result, err)
+}
+
+func catalogExerciseNonce(r *http.Request, bodyNonce string, create bool) (string, error) {
+	headers := r.Header.Values("Idempotency-Key")
+	if len(headers) > 1 {
+		return "", ErrBadRequest
+	}
+	nonce := bodyNonce
+	if len(headers) == 1 {
+		if headers[0] == "" || nonce != "" && nonce != headers[0] {
+			return "", ErrBadRequest
+		}
+		nonce = headers[0]
+	}
+	if create && !store.ValidCatalogRequestNonce(nonce) || !create && nonce != "" {
+		return "", ErrBadRequest
+	}
+	return nonce, nil
 }
 func (s *Server) catalogAnswerKeys(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)

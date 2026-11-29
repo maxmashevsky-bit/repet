@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -16,7 +17,7 @@ test("HTML upload, opaque-origin execution, publication, assignment snapshot and
  t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();});
  const call=async(api,method,path,data,status=200)=>{const r=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${path}: ${await r.text()}`);return r.json();};
  const unique=crypto.randomUUID();
- for(const [api,role,name] of [[teacher,"tutor","Преподаватель HTML"],[student,"student","Ученик HTML"]])await call(api,"POST","/api/v1/auth/register",{email:`${role}-${unique}@example.test`,display_name:name,password:"HTMLLessonTest123!",role,accept_terms:true},201);
+ for(const [api,role,name] of [[teacher,"tutor","Преподаватель HTML"],[student,"student","Ученик HTML"]])await registerFixture(api, baseURL, {email:`${role}-${unique}@example.test`,display_name:name,password:"HTMLLessonTest123!",role,accept_terms:true});
  const user=await call(student,"GET","/api/v1/me"),inv=await call(teacher,"POST","/api/v1/invitations",{student_email:user.email},201);await call(student,"POST",`/api/v1/invitations/${inv.token}/accept`,{},201);
  const course=await call(teacher,"POST","/api/v1/catalog/courses",{title:"Мои HTML-уроки",description:"Собственные материалы",track:"school",grade_min:5,grade_max:7,difficulty:1,visibility:"linked_students"},201);
  const topic=await call(teacher,"POST",`/api/v1/catalog/courses/${course.id}/topics`,{title:"Сложение",position:0},201);
@@ -41,6 +42,6 @@ test("HTML upload, opaque-origin execution, publication, assignment snapshot and
  await sp.getByLabel("Комментарий к выполнению").fill("Я получил 7. Прошу проверить решение.");await sp.getByRole("button",{name:"Отправить на ручную проверку"}).tap();await expect(sp.getByText("Работа отправлена преподавателю",{exact:true})).toBeVisible();
  await page.getByRole("link",{name:"Новая версия",exact:true}).click();await page.getByLabel("HTML-файл",{exact:true}).setInputFiles({name:"math-demo-v2.html",mimeType:"text/html",buffer:Buffer.from(source.replaceAll("5 + 2","8 + 1"))});await page.getByLabel("Название",{exact:true}).fill("Новая версия HTML");await page.getByRole("checkbox",{name:"Подтверждаю право загрузить этот материал"}).check();await page.getByRole("button",{name:"Сохранить и просмотреть",exact:true}).click();await expect(page.getByRole("heading",{name:"Новая версия HTML",exact:true})).toBeVisible();await page.getByRole("checkbox",{name:"Материал и права использования проверены мной"}).check();await page.getByRole("button",{name:"Опубликовать",exact:true}).click();
  const after=await call(student,"GET",`/api/v1/assignments/${assignmentID}`);assert.equal(after.html.version_id,versionID);await sp.reload();await expect(sp.frameLocator(".html-lesson-frame").getByRole("heading",{name:"Сложение 5 + 2",exact:true})).toBeVisible();
- await page.getByRole("button",{name:"Конвертировать в упражнения",exact:true}).click();await expect(page).toHaveURL(/\/tasks\/library\/[a-f0-9-]{36}\/edit$/);const convertedID=new URL(page.url()).pathname.split("/").at(-2);const converted=await call(teacher,"GET",`/api/v1/catalog/lessons/${convertedID}`);assert.equal(converted.status,"draft");assert.equal(converted.version.exercises.length,0);assert.ok(!converted.version.content.includes("postMessage"));await call(teacher,"POST",`/api/v1/catalog/lessons/${convertedID}/publish`,{},422);
+ await page.getByRole("button",{name:"Конвертировать в упражнения",exact:true}).click();await expect(page).toHaveURL(/\/tasks\/library\/[a-f0-9-]{36}\/edit$/);const convertedID=new URL(page.url()).pathname.split("/").at(-2);const converted=await call(teacher,"GET",`/api/v1/catalog/lessons/${convertedID}`);assert.equal(converted.status,"draft");assert.equal(converted.version.exercises.length,0);assert.ok(!converted.version.content.includes("postMessage"));await call(teacher,"POST",`/api/v1/catalog/lessons/${convertedID}/publish`,{expected_revision:converted.draft_revision},422);
  assert.deepEqual(errors,[]);
 });

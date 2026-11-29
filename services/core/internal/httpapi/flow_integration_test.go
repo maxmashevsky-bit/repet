@@ -33,7 +33,8 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	if err := store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{Enabled: false}))
+	st := store.New(pool)
+	server := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{Enabled: false}))
 	defer server.Close()
 	client := server.Client()
 	unique, err := platform.NewUUID()
@@ -89,8 +90,18 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	}
 	register := func(prefix string, role domain.Role) (domain.User, *http.Cookie) {
 		t.Helper()
-		status, payload, cookie := post("/api/v1/auth/register", map[string]any{"display_name": prefix, "email": prefix + unique + "@example.test", "password": "password123", "role": role, "accept_terms": true}, nil)
-		if status != http.StatusCreated || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		email := prefix + unique + "@example.test"
+		path, want := "/api/v1/auth/register", http.StatusCreated
+		body := map[string]any{"email": email, "password": "password123"}
+		if role == domain.RoleTutor {
+			fixtureTutor(t, st, email, prefix, "password123")
+			path, want = "/api/v1/auth/login", http.StatusOK
+		} else {
+			body["display_name"] = prefix
+			body["accept_terms"] = true
+		}
+		status, payload, cookie := post(path, body, nil)
+		if status != want || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 			t.Fatalf("register %s: %d %s", prefix, status, payload)
 		}
 		var envelope struct {

@@ -222,23 +222,23 @@ func (s *Store) cleanupPDFObjects(original pgx.Tx, author string, keys []string)
 	_ = original.Rollback(ctx)
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		slog.Error("PDF cleanup deferred", "error", err)
+		slog.Error("PDF cleanup deferred")
 		return
 	}
 	defer tx.Rollback(ctx)
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,9))`, author); err != nil {
-		slog.Error("PDF cleanup deferred", "error", err)
+		slog.Error("PDF cleanup deferred")
 		return
 	}
 	for _, key := range keys {
 		var referenced bool
 		if err = tx.QueryRow(ctx, `select exists(select 1 from pdf_imports where source_key=$1 union all select 1 from pdf_assets where object_key=$1)`, key).Scan(&referenced); err != nil {
-			slog.Error("PDF cleanup deferred", "error", err)
+			slog.Error("PDF cleanup deferred")
 			return
 		}
 		if !referenced {
 			if err = s.objects.Delete(ctx, key); err != nil {
-				slog.Error("PDF object cleanup failed", "error", err)
+				slog.Error("PDF object cleanup failed")
 			}
 		}
 	}
@@ -404,7 +404,7 @@ func (s *Store) PDFAsset(ctx context.Context, actor domain.User, id string) (io.
 }
 
 // Durable leases allow a restart to retry extraction without duplicating derived assets.
-func (s *Store) ProcessPDFImport(ctx context.Context) (bool, error) {
+func (s *Store) ProcessPDFImport(ctx context.Context) (worked bool, processErr error) {
 	if s.pdf == nil || s.objects == nil {
 		return false, apperr.ErrInvalidState
 	}
@@ -413,15 +413,25 @@ func (s *Store) ProcessPDFImport(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	var id, key string
-	err = s.db.QueryRow(ctx, `with job as(select id from pdf_imports where (status='queued' and (lease_until is null or lease_until<now()) or status='extracting' and lease_until<now()) and extraction_attempts<3 order by created_at,id for update skip locked limit 1)
+	err = s.db.QueryRow(ctx, `with expired as (
+	select id from pdf_imports where status='extracting' and lease_until<now() and extraction_attempts>=3
+	order by lease_until,id for update skip locked limit 25
+), finalized as (
+	update pdf_imports p set status='failed',failure='Обработка прервана. Загрузите документ повторно.',lease_token=null,lease_until=null
+	from expired where p.id=expired.id
+), job as (select id from pdf_imports where (status='queued' and (lease_until is null or lease_until<now()) or status='extracting' and lease_until<now()) and extraction_attempts<3 order by created_at,id for update skip locked limit 1)
  update pdf_imports p set status='extracting',lease_until=now()+interval '2 minutes',lease_token=$1,extraction_attempts=extraction_attempts+1 from job where p.id=job.id returning p.id::text,p.source_key`, token).Scan(&id, &key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, err = s.db.Exec(ctx, `update pdf_imports set status='failed',failure='Обработка прервана. Загрузите документ повторно.',lease_token=null,lease_until=null where status='extracting' and lease_until<now() and extraction_attempts>=3`)
-		return false, err
+		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	started := time.Now()
+	var extractionErr error
+	defer func() {
+		s.recordBackgroundJob(pdfExtraction, started, errors.Join(processErr, extractionErr))
+	}()
 	jobCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	body, err := s.objects.Open(jobCtx, key)
@@ -435,12 +445,17 @@ func (s *Store) ProcessPDFImport(ctx context.Context) (bool, error) {
 		result, err = s.pdf.Extract(jobCtx, source)
 	}
 	if err != nil {
+		extractionErr = err
 		if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		_, writeErr := s.db.Exec(ctx, `update pdf_imports set status=case when $3 or extraction_attempts>=3 then 'failed' else 'queued' end,
+		retryCtx, cancelRetry := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelRetry()
+		_, writeErr := s.db.Exec(retryCtx, `update pdf_imports set status=case when $3 or extraction_attempts>=3 then 'failed' else 'queued' end,
  failure=case when $3 or extraction_attempts>=3 then 'Не удалось извлечь PDF. Проверьте формат, отсутствие пароля и лимит 10 страниц.' else '' end,
- lease_token=null,lease_until=now()+interval '15 seconds' where id=$1 and lease_token=$2`, id, token, errors.Is(err, pdfextract.ErrInvalidPDF))
+ lease_token=null,lease_until=case when $3 or extraction_attempts>=3 then null
+ else now()+make_interval(secs => 15 * power(2, extraction_attempts-1) + 5 * random()) end
+ where id=$1 and lease_token=$2`, id, token, errors.Is(err, pdfextract.ErrInvalidPDF))
 		return true, writeErr
 	}
 	tx, err := s.db.Begin(jobCtx)
@@ -521,7 +536,7 @@ func (s *Store) RunPDFQueue(ctx context.Context, log *slog.Logger) {
 	for ctx.Err() == nil {
 		worked, err := s.ProcessPDFImport(ctx)
 		if err != nil && ctx.Err() == nil {
-			log.Error("PDF queue processing failed", "error", err)
+			log.Error("PDF queue processing failed")
 		}
 		if !worked || err != nil {
 			select {

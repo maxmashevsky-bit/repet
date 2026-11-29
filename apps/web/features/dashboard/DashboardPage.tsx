@@ -1,23 +1,23 @@
 "use client";
-import {TeacherTools} from "./TeacherTools";
-
 import Link from "next/link";
-import { FormEvent, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { productApi } from "../../shared/api/client";
 import { useWorkspace } from "../app-shell/AppShell";
 import { dateInTimeZone, formatDateTime, formatTime, todayISO } from "../../shared/lib/date";
 import { BrandMark } from "../ui/Brand";
 import { Icon } from "../ui/Icon";
-import { countLabel } from "../material-library/LibraryUI";
+import { TeacherTools } from "./TeacherTools";
+import { TeacherDashboardLayout } from "./TeacherDashboardLayout";
+import styles from "./TeacherDashboard.module.css";
 
 const weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 export function DashboardPage() {
   const { dashboard } = useWorkspace();
-  return dashboard.user.role === "tutor" ? <TeacherDashboard /> : <StudentDashboard />;
+  return dashboard.user.role === "tutor" ? <TeacherDashboard key={dashboard.user.id} /> : <StudentDashboard />;
 }
 
-function LessonHero({ tutor = false }: { tutor?: boolean }) {
+function LessonHero() {
   const { dashboard } = useWorkspace();
   const now = new Date();
   const lesson = dashboard.lessons.filter((item) => new Date(item.ends_at) >= now).sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
@@ -26,7 +26,7 @@ function LessonHero({ tutor = false }: { tutor?: boolean }) {
     <article className="hero-card dashboard-hero">
       <BrandMark decorative />
       <div className="hero-content">
-        <p className="eyebrow">{tutor ? "Следующее занятие" : "Ближайшее занятие"}</p>
+        <p className="eyebrow">Ближайшее занятие</p>
         <h2>{lesson?.title ?? "Расписание свободно"}</h2>
         {lesson ? (
           <>
@@ -34,8 +34,8 @@ function LessonHero({ tutor = false }: { tutor?: boolean }) {
           </>
         ) : <p className="hero-topic">Ближайших занятий пока нет.</p>}
         <div className="actions hero-actions">
-          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : tutor ? "Открыть расписание" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
-          <Link className="button hero-secondary" href={tutor ? "/tasks" : "/messages"}>{tutor ? "Проверить работы" : "Написать преподавателю"}</Link>
+          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
+          <Link className="button hero-secondary" href="/messages">Написать преподавателю</Link>
         </div>
       </div>
     </article>
@@ -135,71 +135,166 @@ function StudentDashboard() {
 
 function TeacherDashboard() {
   const { dashboard } = useWorkspace();
-  const [studentEmail, setStudentEmail] = useState("");
-  const [studentName, setStudentName] = useState("");
-  const [inviteLink, setInviteLink] = useState("");
-  const [inviteError, setInviteError] = useState("");
-  async function invite(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setInviteError("");
-    try {
-      const result = await productApi.createInvitation(studentEmail, studentName);
-      setInviteLink(`${window.location.origin}${result.accept_url}`);
-    } catch (err) {
-      setInviteError(err instanceof Error ? err.message : "Не удалось создать приглашение");
-    }
-  }
-  const review = dashboard.assignments.filter((item) => item.status === "submitted");
-  const todayLessons = dashboard.lessons.filter((lesson) => dateInTimeZone(lesson.starts_at, dashboard.user.timezone) === todayISO(dashboard.user.timezone));
-  const students = dashboard.relations.filter(relation => relation.status === "active").map((relation, index) => ({
-    ...relation,
-    name: dashboard.conversations.find((item) => item.student_id === relation.student_id)?.student_name || `Ученик ${index + 1}`
-  }));
+  const { user, assignments, conversations, relations, lessons } = dashboard;
+  const now = new Date();
+  const today = dateInTimeZone(now.toISOString(), user.timezone);
+  const todayLabel = new Intl.DateTimeFormat("ru-RU", {
+    weekday: "long", day: "numeric", month: "long", timeZone: user.timezone,
+  }).format(now);
+  const upcoming = lessons
+    .filter((lesson) => lesson.status === "scheduled" && new Date(lesson.ends_at) > now)
+    .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at));
+  const todayLessons = upcoming.filter((lesson) => dateInTimeZone(lesson.starts_at, user.timezone) === today);
+  const schedule = todayLessons.length ? todayLessons.slice(0, 3) : upcoming.slice(0, 1);
+  const review = assignments.filter((assignment) => assignment.status === "submitted");
+  const chats = new Map(conversations.map((conversation) => [conversation.student_id, conversation]));
+  const students = relations.filter((relation) => relation.status === "active");
+
+  const [showAllStudents, setShowAllStudents] = useState(false);
+  const visibleStudents = showAllStudents ? students : students.slice(0, 4);
+
+  const work = (
+    <div className={`panel ${styles.workspace}`}>
+      <section className={styles.workspaceSection} aria-labelledby="teacher-schedule">
+        <div className={styles.sectionHeader}>
+          <h2 id="teacher-schedule">Расписание</h2>
+          <Link className={styles.sectionLink} href={`/calendar?view=day&date=${today}`}>Календарь <Icon name="arrow" size={16} /></Link>
+        </div>
+        {schedule.length ? (
+          <ul className={styles.rows}>
+            {schedule.map((lesson) => (
+              <li key={lesson.id}>
+                <Link className={styles.scheduleRow} href={`/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, user.timezone)}`}>
+                  <time dateTime={lesson.starts_at}>{formatTime(lesson.starts_at, user.timezone)}</time>
+                  <span className={styles.rowCopy}>
+                    <strong>{lesson.title}</strong>
+                    {!todayLessons.length ? <small>{formatDateTime(lesson.starts_at, user.timezone)}</small> : null}
+                  </span>
+                  <Icon name="chevron" size={16} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p className={styles.empty}>Ближайших занятий нет.</p>}
+      </section>
+
+      <section className={styles.workspaceSection} aria-labelledby="teacher-review">
+        <div className={styles.sectionHeader}>
+          <h2 id="teacher-review">На проверке{review.length ? <span className={styles.count}>{review.length}</span> : null}</h2>
+          {review.length ? <Link className={styles.sectionLink} href="/tasks?status=submitted">Все работы <Icon name="arrow" size={16} /></Link> : null}
+        </div>
+        {review.length ? (
+          <ul className={styles.rows}>
+            {review.slice(0, 3).map((assignment) => (
+              <li key={assignment.id}>
+                <Link className={styles.reviewRow} href={`/tasks/${assignment.id}`}>
+                  <span className={styles.rowCopy}>
+                    <strong>{assignment.title}</strong>
+                    <small>{assignment.student_name}</small>
+                  </span>
+                  <Icon name="chevron" size={16} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p className={styles.empty}>Новых работ нет.</p>}
+      </section>
+    </div>
+  );
+
+  const roster = (
+    <section className={`panel ${styles.students}`} aria-labelledby="teacher-students">
+      <div className={styles.sectionHeader}>
+        <h2 id="teacher-students">Ученики</h2>
+        {students.length > 4 && (
+          <button className={styles.listToggle} type="button" aria-expanded={showAllStudents} aria-controls="teacher-roster" onClick={() => setShowAllStudents(!showAllStudents)}>
+            {showAllStudents ? "Свернуть список" : `Все ученики (${students.length})`}
+          </button>
+        )}
+      </div>
+      {students.length ? (
+        <ul className={styles.rows} id="teacher-roster">
+          {visibleStudents.map((student, index) => {
+            const chat = chats.get(student.student_id);
+            const name = chat?.student_name || `Ученик ${index + 1}`;
+            return (
+              <li key={student.id}>
+                <Link className={styles.studentRow} href={chat ? `/messages?conversation=${chat.id}` : "/messages"} aria-label={`Сообщения: ${name}`}>
+                  <span className={styles.avatar} aria-hidden="true">{name.slice(0, 1)}</span>
+                  <span className={styles.rowCopy}>
+                    <strong>{name}</strong>
+                    {chat?.last_message ? <small className={styles.message}>{chat.last_message}</small> : null}
+                  </span>
+                  <Icon name="chat" size={18} />
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className={styles.empty}>Учеников пока нет.</p>}
+      <InviteStudent />
+    </section>
+  );
 
   return (
-    <section className="dashboard-page teacher-dashboard">
-      <div className="page-title">
-        <h1>Добрый день, {dashboard.user.display_name}!</h1>
-        <p>Сегодня {countLabel(todayLessons.length,["занятие","занятия","занятий"])}. На проверке {countLabel(review.length,["работа","работы","работ"])}.</p>
-        <Link className="button lesson-library-entry" href="/teaching/lessons"><Icon name="book" size={20} />Мастерская уроков<Icon name="arrow" size={18} /></Link>
-      </div>
-      <TeacherTools/>
-      <div className="dashboard-primary">
-        <LessonHero tutor />
-        <TodayCard />
-      </div>
-      <div className="teacher-overview">
-        <article className="panel students-panel" id="invite-student">
-          <div className="section-head"><div className="heading-with-count"><h2>Мои ученики</h2><span>{students.length}</span></div><Link className="inline-link arrow-link" href="/calendar/planner">Рабочий план <Icon name="arrow" size={18} /></Link></div>
-          <form className="form-stack" onSubmit={invite}>
-            <label>Почта ученика<input type="email" value={studentEmail} onChange={(event) => setStudentEmail(event.target.value)} required /></label>
-            <label>Имя ученика<input value={studentName} onChange={(event) => setStudentName(event.target.value)} /></label>
-            <button type="submit">Пригласить ученика</button>
-          </form>
-          {inviteLink ? <p className="notice">Ссылка для ученика: <a href={inviteLink}>{inviteLink}</a></p> : null}
-          {inviteError ? <p className="field-error">{inviteError}</p> : null}
-          <div className="student-strip">
-            {students.length === 0 ? <p className="empty">Ученики пока не добавлены.</p> : students.slice(0, 4).map((student) => (
-              <div className="mini-card student-card" key={student.id}>
-                <div className="student-name"><span className="avatar small">{student.name.slice(0, 1)}</span><strong>{student.name}</strong></div>
-                <Link className="inline-link" href={`/messages?conversation=${dashboard.conversations.find((item) => item.student_id === student.student_id)?.id ?? ""}`}><Icon name="chat" size={17} /> Написать</Link>
-              </div>
-            ))}
-          </div>
-        </article>
-        <article className="panel review-panel">
-          <div className="heading-with-count"><h2>Нужно проверить</h2><span className="count-badge">{review.length}</span></div>
-          {review.length === 0 ? <p className="empty">Новых работ нет.</p> : review.slice(0, 3).map((item, index) => (
-            <div key={item.id} className="review-line"><span className={index === 1 ? "soft-icon terracotta-soft" : "soft-icon"}><Icon name="task" size={19} /></span><span><strong>{item.student_name}</strong><small>{item.title}</small></span><em>{item.status === "revision" ? "Исправления" : "Новая работа"}</em></div>
-          ))}
-          <Link className="button terracotta" href="/tasks?status=submitted">Перейти к проверке <Icon name="arrow" size={18} /></Link>
-        </article>
-      </div>
-      <div className="dashboard-cards teacher-stats">
-        <article className="panel summary-card"><h2>Последние сообщения</h2>{dashboard.conversations.length ? dashboard.conversations.slice(0, 2).map((item) => <p className="compact-row" key={item.id}><strong>{item.student_name}</strong><span>{item.last_message || "Сообщений пока нет."}</span></p>) : <p className="empty">Сообщений пока нет.</p>}<Link className="inline-link arrow-link" href="/messages">Все сообщения <Icon name="arrow" size={18} /></Link></article>
-        <article className="panel summary-card"><h2>Сводка</h2><div className="big-stats"><span><strong>{dashboard.lessons.length}</strong>Всего занятий</span><span><strong>{review.length}</strong>На проверке</span></div></article>
-        <article className="panel summary-card attention-card"><h2>Задания учеников</h2><p>Домашние работы, сроки сдачи и результаты.</p><Link className="button secondary" href="/tasks">Открыть задания <Icon name="arrow" size={18} /></Link></article>
-      </div>
-    </section>
+    <TeacherDashboardLayout
+      userID={user.id}
+      heading={<><h1>Добрый день, {user.display_name}!</h1><time dateTime={today}>{todayLabel}</time></>}
+      sections={{ work, students: roster, tools: <TeacherTools /> }}
+    />
+  );
+}
+
+function InviteStudent() {
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const [inviteLink, setInviteLink] = useState("");
+  const [inviteError, setInviteError] = useState("");
+  const [inviting, setInviting] = useState(false);
+
+  useEffect(() => {
+    function revealInvitation() {
+      if (window.location.hash === "#invite-student" && disclosure.current) {
+        disclosure.current.open = true;
+        disclosure.current.scrollIntoView({ block: "nearest" });
+      }
+    }
+
+    revealInvitation();
+    window.addEventListener("hashchange", revealInvitation);
+    return () => window.removeEventListener("hashchange", revealInvitation);
+  }, []);
+
+  async function invite(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inviting) return;
+    const data = new FormData(event.currentTarget);
+    setInviting(true);
+    setInviteError("");
+    setInviteLink("");
+    try {
+      const result = await productApi.createInvitation(String(data.get("email")), String(data.get("name")));
+      setInviteLink(new URL(result.accept_url, window.location.origin).href);
+    } catch (error) {
+      setInviteError(error instanceof Error ? error.message : "Не удалось создать приглашение");
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  return (
+    <details className={styles.invitation} id="invite-student" ref={disclosure}>
+      <summary><Icon name="plus" size={17} />Пригласить ученика</summary>
+      <form className={`form-stack ${styles.inviteForm}`} onSubmit={invite}>
+        <label>Почта ученика<input name="email" type="email" required /></label>
+        <label>Имя ученика<input name="name" /></label>
+        <button disabled={inviting}>{inviting ? "Создаём…" : "Создать приглашение"}</button>
+      </form>
+      {inviteLink ? (
+        <label className={styles.inviteResult}>Ссылка для ученика
+          <input readOnly value={inviteLink} onFocus={(event) => event.currentTarget.select()} />
+        </label>
+      ) : null}
+      {inviteError ? <p className="field-error" role="alert">{inviteError}</p> : null}
+    </details>
   );
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
 	"os/exec"
 	"time"
 	"tutor-platform/services/core/internal/pdfextract"
@@ -14,6 +15,10 @@ func main() {
 			log.Fatal("missing PDF tool: ", tool)
 		}
 	}
-	server := &http.Server{Addr: ":8092", Handler: pdfextract.Handler(pdfextract.Extractor{}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 30 * time.Second}
+	address := os.Getenv("PDF_WORKER_ADDR")
+	if address == "" {
+		address = ":8092"
+	}
+	server := &http.Server{Addr: address, Handler: pdfextract.Handler(pdfextract.Extractor{}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 30 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
