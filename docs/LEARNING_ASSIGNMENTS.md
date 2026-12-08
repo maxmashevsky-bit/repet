@@ -2,6 +2,8 @@
 
 В разделе «Задания» преподаватель выбирает ученика, ищет опубликованный материал и назначает урок целиком либо отмеченные упражнения. Подборку можно сохранить в «Мои наборы» и назначить позднее. Срок обязателен; занятие календаря и режим тренировки/контрольной выбираются отдельно. Текстовые задания и их прежний цикл submit/grade сохранены.
 
+В домашнем задании преподаватель может прикрепить к условию до пяти файлов JPG, PNG или PDF общим размером до 5 МиБ. Ученик может ответить текстом, файлами с теми же ограничениями или обоими способами. При повторной сдаче новый набор заменяет прежние файлы ответа. Сдача без новых файлов сохраняет прежние. Скачивание доступно назначившему преподавателю и назначенному ученику при активной связи.
+
 ## Данные и доступ
 
 Миграция 0010 добавляет assignments.kind (text/material), material_assignments, exercise_sets и learning_attempts.assignment_id. Назначение копирует ID sealed версии, ключи выбранных упражнений и режим; публикация новой версии, изменение или удаление набора не меняют выданную работу. Подборка состоит из 1–200 упражнений одной версии одного урока, в авторском порядке. Наборы из разных уроков не объединяются в искусственный новый курс.
@@ -25,11 +27,13 @@
 База `/api/v1`:
 
 - POST `/assignments/material`: request_id, student_id, lesson_id **либо** set_id, необязательные exercise_ids (пусто = весь урок), due_at, calendar_lesson_id, mode.
-- GET `/assignments/{id}`: прежний Assignment плюс kind/material.
+- GET `/assignments/{id}` возвращает Assignment с данными о материале или доступных вложениях.
+- POST `/assignments` и POST `/assignments/{id}/submit` принимают JSON для текстового запроса или `multipart/form-data` с полем `payload` для JSON и отдельным полем `files` для каждого файла.
+- GET `/assignments/{id}/files/{fileId}` скачивает вложение из этого задания.
 - POST `/assignments/{id}/learning-attempt`: request_id; начать/продолжить своё назначение.
 - GET `/assignments/{id}/learning-results?limit=20&offset=0`: assignment, version, state, history, exercise_stats; только назначивший tutor и назначенный student.
 - POST `/assignments/{id}/repeat`: request_id, due_at, необязательный calendar_lesson_id.
-- GET/POST `/exercise-sets`, PUT/DELETE `/exercise-sets/{id}`: только собственные наборы tutor. UI создаёт, выбирает и удаляет наборы; PUT доступен через API.
+- GET/POST `/exercise-sets` и DELETE `/exercise-sets/{id}` управляют собственными наборами преподавателя.
 - Прежние catalog learning-attempt navigate/answer/hint/complete/solution продолжают работать для выделенного assignment run с дополнительным ACL/ограничением подборки.
 - PUT `/catalog/lessons/{id}/attempts/{attemptId}/review`: также доступен назначившему tutor для его назначенного развёрнутого ответа, после завершения контрольной.
 

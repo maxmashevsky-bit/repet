@@ -1,0 +1,6 @@
+# Example for the existing operator account. Adjust the working directory and
+# local time, then install explicitly after the isolated restore rehearsal.
+15 3 * * * cd /srv/repet && umask 077 && REPET_BACKUP_SIGNING_KEY_FILE=/etc/repet/backup-signing-key sh scripts/server-backup.sh
+# Use the wrapper in place of the local line once the offsite repository,
+# operator access and a restore from the encrypted copy have been rehearsed.
+# 15 3 * * * cd /srv/repet && umask 077 && REPET_BACKUP_SIGNING_KEY_FILE=/etc/repet/backup-signing-key RESTIC_REPOSITORY_FILE=/etc/repet/restic-repository RESTIC_PASSWORD_FILE=/etc/repet/restic-password sh scripts/server-backup-offsite.sh

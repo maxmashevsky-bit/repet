@@ -1,0 +1,51 @@
+x-telemetry: &telemetry
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  networks: [telemetry]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  api:
+    environment:
+      REPET_OTLP_TRACES_URL: http://tempo:4318/v1/traces
+    networks: [telemetry]
+  grafana:
+    volumes:
+      - ./infrastructure/monitoring/telemetry-datasources.yml:/etc/grafana/provisioning/datasources/telemetry.yml:ro
+    networks: [telemetry]
+  tempo:
+    <<: *telemetry
+    image: grafana/tempo@sha256:0ef775495967cd5d7a6b2e146b6ea695d624803c8db8349fb8ce4164f719f9b7
+    command: [-config.file=/etc/tempo.yml]
+    volumes:
+      - ./infrastructure/monitoring/tempo.yml:/etc/tempo.yml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 512m
+  loki:
+    <<: *telemetry
+    image: grafana/loki@sha256:00981fd9455db8589c3aa6d06744af3138c4b2c32fdec62101e92c7a704b2642
+    command: [-config.file=/etc/loki/config.yml]
+    volumes:
+      - ./infrastructure/monitoring/loki.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+    mem_limit: 512m
+  alloy:
+    <<: *telemetry
+    image: grafana/alloy@sha256:c311595156fca7b1131683d383dae1acfd29e8879d347161d2a6f714ebac0c0b
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
+    volumes:
+      - ./infrastructure/monitoring/repet.alloy:/etc/alloy/config.alloy:ro
+      - ${REPET_OBSERVABILITY_LOG_DIR:-./logs}:/var/log/repet:ro
+      - alloy-data:/var/lib/alloy
+    mem_limit: 256m
+
+networks:
+  telemetry: {internal: true}
+
+volumes:
+  tempo-data:
+  loki-data:
+  alloy-data:

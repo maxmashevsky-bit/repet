@@ -24,7 +24,6 @@
 
 - `GET/POST /api/v1/exercise-bank`
 - `GET /api/v1/exercise-bank/facets`
-- `GET /api/v1/exercise-bank/{bankID}`
 - `GET /api/v1/exercise-bank/{bankID}/answer-key` — только tutor с доступом к источнику
 - `GET/POST /api/v1/bank-collections`
 - `GET /api/v1/bank-collections/{collectionID}` — только владелец

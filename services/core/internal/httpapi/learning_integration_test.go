@@ -6,11 +6,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"tutor-platform/services/core/internal/domain"
 	"tutor-platform/services/core/internal/platform"
 )
 
-func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie, int) []byte, decode func([]byte, any), tc, sc, peer, otherTutor *http.Cookie) {
+func testLearningHTTP(t *testing.T, pool *pgxpool.Pool, call func(string, string, any, *http.Cookie, int) []byte, decode func([]byte, any), tc, sc, peer, otherTutor *http.Cookie) {
 	t.Helper()
 	id := func() string {
 		v, err := platform.NewUUID()
@@ -37,14 +40,15 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	}
 	exercises := make([]domain.Exercise, len(inputs))
 	for i, in := range inputs {
-		decode(call("POST", lp+"/exercises", in, tc, 201), &exercises[i])
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(in, lesson.DraftRevision, id()), tc, 201), &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
 	if exercises[0].HintCount != 2 {
 		t.Fatal("create response hint count", exercises[0].HintCount)
 	}
 	call("POST", cp+"/publish", map[string]any{}, tc, 200)
 	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	call("GET", rp+"/current", nil, sc, 404)
 	call("POST", rp, map[string]any{"request_id": id(), "student_id": id()}, sc, 400)
 	start := domain.LearningStartInput{RequestID: id()}
@@ -86,6 +90,7 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	}
 	call("GET", runPath, nil, nil, 401)
 	call("GET", runPath, nil, peer, 404)
+	call("GET", runPath+"?view=progress", nil, peer, 404)
 	call("GET", runPath, nil, otherTutor, 403)
 	call("GET", runPath+"/answers", nil, peer, 404)
 	call("GET", rp+"/current/answers", nil, sc, 400)
@@ -115,9 +120,27 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 		t.Fatalf("attempt metadata/retry %+v %+v", first, again)
 	}
 	submit(0, "1", nonce, 409)
-	correct := submit(0, "1", id(), 201)
+	compactInput := domain.ExerciseAttemptInput{VersionID: version, LearningAttemptID: run, RequestID: id(), Answer: answerValue("1")}
+	compactAttemptPath := lp + "/exercises/" + exercises[0].ID + "/attempts?view=progress"
+	var submission domain.ExerciseSubmission
+	decode(call("POST", compactAttemptPath, compactInput, sc, 201), &submission)
+	correct := submission.Attempt
 	if correct.AttemptNumber != 2 || correct.Status != "correct" {
 		t.Fatal("attempt counter", correct)
+	}
+	if progress := submission.Progress; progress.Version != nil || progress.Attempt.ID != run ||
+		progress.Attempt.CorrectExercises != 1 || len(progress.Answers) != 1 || progress.Answers[0].ID != correct.ID || len(progress.Hints) != 2 {
+		t.Fatalf("submission did not include synchronized progress: %+v", progress)
+	}
+	decode(call("POST", compactAttemptPath, compactInput, sc, 201), &submission)
+	if submission.Attempt.ID != correct.ID || submission.Progress.Attempt.IncorrectAttempts != 1 {
+		t.Fatalf("compact submission replay changed the attempt: %+v", submission)
+	}
+	var compact domain.LearningState
+	step := "exercise:" + exercises[0].ID
+	decode(call("POST", runPath+"/navigate?view=progress", domain.LearningNavigateInput{RequestID: id(), Step: step}, sc, 200), &compact)
+	if compact.Version != nil || compact.Attempt.VersionID != version || compact.Attempt.PlayerStep != step {
+		t.Fatalf("unexpected compact navigation response: %+v", compact)
 	}
 	submit(1, "2", id(), 201)
 	submit(2, " THREE ", id(), 201)
@@ -133,13 +156,20 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	// Editing and republishing must not change the active run or its key/hints.
 	inputs[0].AnswerKey.Answer = "100"
 	inputs[0].AnswerKey.Hints = []string{"Replacement hint"}
-	call("PUT", lp+"/exercises/"+exercises[0].ID, inputs[0], tc, 200)
+	var editedExercise domain.Exercise
+	decode(call("PUT", lp+"/exercises/"+exercises[0].ID, fixtureExerciseWrite(inputs[0], lesson.DraftRevision, ""), tc, 200), &editedExercise)
 	lessonInput.Content = "New content"
-	call("PUT", lp, lessonInput, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200)
+	decode(call("PUT", lp, fixtureLessonEdit(lessonInput, editedExercise.DraftRevision), tc, 200), &lesson)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200)
 	decode(call("POST", rp, domain.LearningStartInput{RequestID: id()}, sc, 201), &resumed)
 	if resumed.Version.ID != version || resumed.Version.Content != "Pinned content" {
 		t.Fatal("published edit replaced active run")
+	}
+	var reader domain.LearningLessonReader
+	decode(call("GET", lp+"?view=reader", nil, sc, 200), &reader)
+	if reader.Lesson.Version.ID != version || reader.Lesson.Version.Content != "Pinned content" || reader.Progress == nil ||
+		reader.Progress.Version != nil || reader.Progress.Attempt.ID != run || reader.Progress.Attempt.AnsweredExercises != 3 {
+		t.Fatalf("reader should contain one pinned version and the student's progress: %+v", reader)
 	}
 	if a := submit(0, "1", id(), 201); a.Status != "correct" {
 		t.Fatal("old key changed")
@@ -182,7 +212,11 @@ func testLearningHTTP(t *testing.T, call func(string, string, any, *http.Cookie,
 	if own.Total != 0 {
 		t.Fatal("results leaked")
 	}
-	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/archive", map[string]any{}, tc, 200)
+	if _, err := pool.Exec(t.Context(), `update topics set status='archived' where id=$1`, topic.ID); err != nil {
+		t.Fatal(err)
+	}
 	call("GET", runPath, nil, sc, 404)
+	call("GET", lp+"?view=reader", nil, sc, 404)
+	call("GET", runPath+"/answers", nil, sc, 404)
 	call("POST", runPath+"/complete", finish, sc, 404)
 }

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -9,19 +10,20 @@ const {chromium,request,expect:baseExpect}=require(process.env.REPET_PLAYWRIGHT_
 const expect=baseExpect.configure({timeout:15000});
 const baseURL=process.env.REPET_E2E_URL||"http://127.0.0.1:3006";
 const artifacts=fileURLToPath(new URL("../../../tmp/task06-player/",import.meta.url));
+const isExerciseAttempt = (url) => /\/exercises\/[^/]+\/attempts$/.test(url.pathname);
 test("LearningPlayer: authored example, practice, resume, manual result and sealed exam on mobile",{timeout:240000},async(t)=>{
  await mkdir(artifacts,{recursive:true});
  const browser=await chromium.launch({headless:true,...(process.env.REPET_CHROME_PATH?{executablePath:process.env.REPET_CHROME_PATH}:{})});
  const teacher=await request.newContext({baseURL}),student=await request.newContext({baseURL});const pages=[];
  t.after(async()=>{try{for(const [i,p]of pages.entries())if(!p.isClosed()){await p.evaluate(()=>scrollTo(0,0));await p.screenshot({path:`${artifacts}final-${i}.png`,fullPage:true});}}finally{await browser.close();await teacher.dispose();await student.dispose();}});
  async function call(api,method,url,data,status=200){const r=await api.fetch(url,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${url}: ${await r.text()}`);return r.json();}
- const suffix=crypto.randomUUID();for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await call(api,"POST","/api/v1/auth/register",{email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Автор плеера":"Ученик плеера",password:"PlayerTest123!",role,accept_terms:true},201);
+ const suffix=crypto.randomUUID();for(const [api,role]of[[teacher,"tutor"],[student,"student"]])await registerFixture(api, baseURL, {email:`${role}-${suffix}@example.test`,display_name:role==="tutor"?"Автор плеера":"Ученик плеера",password:"PlayerTest123!",role,accept_terms:true});
  const {email}=await call(student,"GET","/api/v1/me");const inv=await call(teacher,"POST","/api/v1/invitations",{student_email:email},201);await call(student,"POST",`/api/v1/invitations/${inv.token}/accept`,{},201);
  const base="/api/v1/catalog";const course=await call(teacher,"POST",base+"/courses",{title:"Шаги на числовой прямой",track:"school",grade_min:2,grade_max:4,difficulty:1,visibility:"linked_students"},201);
  const topic=await call(teacher,"POST",`${base}/courses/${course.id}/topics`,{title:"Сложение",position:0},201);
  const lesson=await call(teacher,"POST",`${base}/courses/${course.id}/lessons`,{topic_id:topic.id,title:"Двигаемся вправо",summary:"Прибавить число — сделать шаги вправо.",content:"На числовой прямой каждое деление обозначает одно число. При сложении начинаем с первого числа и двигаемся вправо на второе число шагов.",track:"school",grade_min:2,grade_max:4,difficulty:1},201);const lp=`${base}/lessons/${lesson.id}`;
  const data=[{kind:"numeric",prompt:"Сколько будет 5 + 2?",answer_key:{answer:"7",explanation:"PLAYER_SOLUTION: от 5 делаем два шага вправо и получаем 7.",hints:["PLAYER_HINT: начни с числа 5."]}},{kind:"grid_select",prompt:"Выдели верхнюю левую клетку.",config:{rows:2,columns:2},answer_key:{answer:'["0:0"]',explanation:"Верхняя левая клетка находится в первой строке и первом столбце."}},{kind:"long_text",prompt:"Объясни, почему при сложении положительного числа мы движемся вправо.",answer_key:{answer:"",explanation:"Положительное число увеличивает координату."}}];
- const exercises=[];for(const [i,e]of data.entries())exercises.push(await call(teacher,"POST",lp+"/exercises",{...e,options:[],difficulty:1,position:i},201));
+ const exercises=[];for(const [i,e]of data.entries())exercises.push(await call(teacher,"POST",lp+"/exercises",{...e,expected_revision:exercises.at(-1)?.draft_revision??lesson.draft_revision,request_nonce:crypto.randomUUID(),options:[],difficulty:1,position:i},201));
  await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});
  const authorContext=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000}});const author=await authorContext.newPage();pages.push(author);
  const errors=[],keys=[];const watch=p=>{p.on("pageerror",e=>errors.push(e.message));p.on("request",r=>{if(r.url().includes("answer-keys"))keys.push(r.url());});};author.on("pageerror",e=>errors.push(e.message));
@@ -39,8 +41,21 @@ test("LearningPlayer: authored example, practice, resume, manual result and seal
  await page.evaluate(()=>scrollTo(0,0));await page.screenshot({path:artifacts+"example-desktop.png",fullPage:true});await page.getByRole("button",{name:"Продолжить",exact:true}).click();await expect(page.locator(".engine-exercise")).toHaveCount(1);
  await expect(page.getByRole("button",{name:"Продолжить",exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"Разбор решения",exact:true})).toBeDisabled();
  await page.getByRole("textbox",{name:"Число или дробь",exact:true}).fill("9");await expect(page.locator(".player-save")).toHaveText("Ответ ещё не отправлен");
- const nonces=[];page.on("request",r=>{if(r.url().endsWith("/attempts")&&r.method()==="POST")nonces.push(r.postDataJSON().request_id);});await page.route("**/exercises/*/attempts",r=>r.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{message:"offline"}})}));
- await page.getByRole("button",{name:"Проверить ответ",exact:true}).click();await expect(page.locator(".player-save")).toHaveText("Не сохранено");await page.unroute("**/exercises/*/attempts");await page.getByRole("button",{name:"Проверить ответ",exact:true}).click();await expect(page.locator(".engine-status")).toHaveText("Неверно");assert.equal(nonces[0],nonces[1]);
+ const nonces = [];
+ page.on("request", (request) => {
+  if (request.method() === "POST" && isExerciseAttempt(new URL(request.url()))) {
+   nonces.push(request.postDataJSON().request_id);
+  }
+ });
+ await page.route(isExerciseAttempt, (route) => route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{message:"offline"}})}));
+ await page.getByRole("button", {name:"Проверить ответ",exact:true}).click();
+ await expect(page.locator(".player-save")).toHaveText("Не сохранено");
+ await page.unroute(isExerciseAttempt);
+ await page.getByRole("button", {name:"Проверить ответ",exact:true}).click();
+ await expect(page.locator(".engine-status")).toHaveText("Неверно");
+ assert.equal(nonces.length, 2);
+ assert.notEqual(nonces[0], undefined);
+ assert.equal(nonces[0], nonces[1]);
  await page.getByRole("button",{name:"Подсказка 0 / 1",exact:true}).click();await expect(page.getByText("PLAYER_HINT:",{exact:false})).toBeVisible();await page.getByRole("button",{name:"Разбор решения",exact:true}).click();await expect(page.getByRole("region",{name:"Разбор решения"})).toContainText("PLAYER_SOLUTION");
  await page.getByRole("textbox",{name:"Число или дробь"}).fill("7");await page.getByRole("button",{name:"Проверить ответ",exact:true}).click();await expect(page.locator(".engine-status")).toHaveText("Верно");await page.getByRole("button",{name:"Продолжить",exact:true}).click();await expect(page.locator(".player-step-heading")).toHaveText("Задача 2");const practice=await page.locator(".learning-player").getAttribute("data-learning-id");await page.close();
  const mobile=await browser.newContext({storageState:await student.storageState(),viewport:{width:375,height:900},hasTouch:true,isMobile:true});page=await mobile.newPage();pages.push(page);watch(page);await page.goto(url);await expect(page.locator(".learning-player")).toHaveAttribute("data-learning-id",practice);await expect(page.locator(".player-step-heading")).toHaveText("Задача 2");

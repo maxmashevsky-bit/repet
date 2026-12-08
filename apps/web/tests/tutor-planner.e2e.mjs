@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
@@ -16,10 +17,10 @@ test("teacher roster, weekly plan, conflicts, pause, windows, income and persist
  t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();await other.dispose();});
  const call=async(api,method,path,data,status=200)=>{const r=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${path}: ${await r.text()}`);return r.json();};
  const unique=crypto.randomUUID();
- for(const [api,role,name]of[[teacher,"tutor","Учитель плана"],[student,"student","Ученик плана"],[other,"tutor","Другой учитель"]])await call(api,"POST","/api/v1/auth/register",{email:`${name.length}-${role}-${unique}@example.test`,display_name:name,password:"PlannerTest123!",role,accept_terms:true},201);
+ for(const [api,role,name]of[[teacher,"tutor","Учитель плана"],[student,"student","Ученик плана"],[other,"tutor","Другой учитель"]])await registerFixture(api, baseURL, {email:`${name.length}-${role}-${unique}@example.test`,display_name:name,password:"PlannerTest123!",role,accept_terms:true});
  const context=await browser.newContext({storageState:await teacher.storageState(),viewport:{width:1440,height:1000},hasTouch:true}),page=await context.newPage();
  const errors=[];page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
- await page.goto(baseURL+"/");await page.getByRole("link",{name:"Ученики и план",exact:true}).click();
+ await page.goto(baseURL+"/dashboard");await page.getByRole("link",{name:"Ученики и план",exact:true}).click();
  await expect(page).toHaveURL(baseURL+"/calendar/planner");await expect(page.getByRole("heading",{name:"Первый ученик"})).toBeVisible();
  const addStudent=async(name,price,contact)=>{await page.getByRole("button",{name:"Добавить ученика",exact:true}).first().click();const d=page.getByRole("dialog");await d.getByLabel("Имя и фамилия").fill(name);await d.getByLabel("Класс / предмет").fill("7 класс · математика");await d.getByLabel("Цена за урок, ₽").fill(String(price));await d.getByLabel("Контакт",{exact:true}).fill(contact);await d.getByRole("button",{name:"Сохранить ученика"}).click();await expect(d).toHaveCount(0);};
  await addStudent("Алексей Тестов",1200,"@alexey_test");await addStudent("Мария Тестова",1500,"https://example.test/student");
@@ -43,7 +44,7 @@ test("teacher roster, weekly plan, conflicts, pause, windows, income and persist
  await page.getByRole("row",{name:/Алексей Тестов/}).getByRole("button",{name:"Изменить",exact:true}).click();await expect(page.getByRole("dialog")).toBeVisible();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.getByRole("dialog").getByLabel("Цена за урок, ₽").fill("1300");await page.getByRole("dialog").getByRole("button",{name:"Сохранить ученика"}).click();await expect(page.getByRole("dialog")).toHaveCount(0);
  await page.getByRole("button",{name:"Удалить Мария Тестова",exact:true}).click();await expect(page.getByRole("row",{name:/Мария Тестова/})).toHaveCount(0);const deleted=await call(teacher,"GET","/api/v1/tutor-planner");assert.equal(deleted.students.length,1);assert.equal(deleted.lessons.length,2);
  await call(teacher,"PUT","/api/v1/tutor-planner",{...deleted,calculator:{...deleted.calculator,people:5}});
- await page.getByRole("tab",{name:"Доход",exact:true}).click();await page.getByLabel("Человек на занятии",{exact:true}).fill("3");await page.getByRole("button",{name:"Сохранить параметры"}).click();await expect(page.locator(".planner-error[role=alert]")).toContainText("План изменён в другой вкладке");await page.getByRole("button",{name:"Обновить данные",exact:true}).click();await page.getByRole("tab",{name:"Доход",exact:true}).click();await expect(page.getByLabel("Человек на занятии",{exact:true})).toHaveValue("5");
+ await page.getByRole("tab",{name:"Доход",exact:true}).click();await page.getByLabel("Человек на занятии",{exact:true}).fill("3");await page.getByRole("button",{name:"Сохранить параметры"}).click();await expect(page.locator(".planner-error[role=alert]")).toContainText("Рабочий план уже изменился");await page.getByRole("button",{name:"Обновить данные",exact:true}).click();await page.getByRole("tab",{name:"Доход",exact:true}).click();await expect(page.getByLabel("Человек на занятии",{exact:true})).toHaveValue("5");
  const foreign=await call(other,"GET","/api/v1/tutor-planner");assert.equal(foreign.students.length,0);await call(student,"GET","/api/v1/tutor-planner",null,403);
  const sc=await browser.newContext({storageState:await student.storageState(),viewport:{width:375,height:900}}),sp=await sc.newPage();await sp.goto(baseURL+"/calendar/planner");await expect(sp.getByText("Этот раздел доступен только преподавателю.",{exact:true})).toBeVisible();assert.deepEqual(errors,[]);
 });

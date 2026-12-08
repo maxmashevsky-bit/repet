@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ApiError } from "../../shared/api/client";
-import type { CatalogTrack, CatalogStatus, LessonInput, Exercise, Topic } from "../../shared/api/catalog";
+import type { CatalogTrack, CatalogStatus, LessonInput, Exercise, CatalogTopicOption } from "../../shared/api/catalog";
 import { BrandMark } from "../ui/Brand";
 import { Icon } from "../ui/Icon";
 import { ExerciseRenderer } from "../exercise-engine/ExerciseRenderer";
@@ -16,13 +16,13 @@ export function countLabel(count: number, forms = ["упражнение", "уп
   const mod = count % 100;
   return `${count} ${forms[mod >= 11 && mod <= 14 ? 2 : count % 10 === 1 ? 0 : count % 10 >= 2 && count % 10 <= 4 ? 1 : 2]}`;
 }
-export function topicLabel(topic: Topic, topics: Topic[]) {
+export function topicLabel(topic: CatalogTopicOption, topics: ReadonlyMap<string, CatalogTopicOption>) {
   const names = [topic.title];
   const seen = new Set([topic.id]);
   let parent = topic.parent_id;
   while (parent && !seen.has(parent)) {
     seen.add(parent);
-    const item = topics.find((candidate) => candidate.id === parent);
+    const item = topics.get(parent);
     if (!item) break;
     names.unshift(item.title); parent = item.parent_id;
   }

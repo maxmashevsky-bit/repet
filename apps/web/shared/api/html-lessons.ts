@@ -3,8 +3,8 @@ import type { Assignment } from "./types";
 import type { CatalogPage, CatalogQuery, CatalogStatus, CatalogTrack, LearningLesson } from "./catalog";
 
 export type HTMLVersion = { id:string;number:number;topic_id:string;title:string;summary:string;track:CatalogTrack;grade_min:number;grade_max:number;difficulty:number;filename:string;sha256:string;metadata:{title:string;description:string;language:string;scripts:number;external_resources:number;bytes:number};rights_status:"own"|"permission"|"open_license";license:string;source_label:string;published_at:string|null };
-export type HTMLLesson = {id:string;course_id:string;author_id:string;author_name:string;status:CatalogStatus;has_unpublished_changes:boolean;version:HTMLVersion};
-export type HTMLInput = Pick<HTMLVersion,"topic_id"|"title"|"summary"|"track"|"grade_min"|"grade_max"|"difficulty"|"filename"|"rights_status"|"license"|"source_label"> & {course_id:string;source:string};
+export type HTMLLesson = {id:string;course_id:string;author_id:string;author_name:string;status:CatalogStatus;has_unpublished_changes:boolean;protected_assessment:boolean;assessment?:{lesson_id:string;status:CatalogStatus};version:HTMLVersion};
+export type HTMLInput = Pick<HTMLVersion,"topic_id"|"title"|"summary"|"track"|"grade_min"|"grade_max"|"difficulty"|"filename"|"rights_status"|"license"|"source_label"> & {course_id:string;source:string;protected_assessment?:boolean};
 const base="/api/v1/html-lessons";
 const write=<T>(path:string,body:object)=>request<T>(base+path,{method:"POST",body:JSON.stringify(body)});
 const query=(values:object)=>{const params=new URLSearchParams();for(const [key,value]of Object.entries(values))if(value!==""&&value!==undefined)params.set(key,String(value));return params.size?"?"+params:"";};

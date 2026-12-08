@@ -25,8 +25,17 @@ type Content struct {
 // Positive allowlist and reconstruction, not a general-purpose antivirus scanner.
 // Original image bytes, metadata and trailing payloads never reach object storage.
 func Normalize(filename string, source []byte) (Content, error) {
+	return normalize(filename, source, MaxBytes, true)
+}
+
+// NormalizeImage uses the same reconstruction as chat with a caller-specific byte limit.
+func NormalizeImage(filename string, source []byte, maxBytes int) (Content, error) {
+	return normalize(filename, source, maxBytes, false)
+}
+
+func normalize(filename string, source []byte, maxBytes int, allowText bool) (Content, error) {
 	var out Content
-	if len(source) == 0 || len(source) > MaxBytes || !utf8.ValidString(filename) || strings.ContainsAny(filename, "/\\") {
+	if len(source) == 0 || len(source) > maxBytes || !utf8.ValidString(filename) || strings.ContainsAny(filename, "/\\") {
 		return out, ErrContent
 	}
 	filename = strings.TrimSpace(filename)
@@ -39,7 +48,7 @@ func Normalize(filename string, source []byte) (Content, error) {
 		return out, ErrContent
 	}
 	ext := strings.ToLower(path.Ext(filename))
-	if ext == ".txt" {
+	if allowText && ext == ".txt" {
 		if !utf8.Valid(source) {
 			return out, ErrContent
 		}
@@ -65,7 +74,7 @@ func Normalize(filename string, source []byte) (Content, error) {
 	if err != nil {
 		return out, ErrContent
 	}
-	var buf boundedBuffer
+	buf := boundedBuffer{limit: maxBytes}
 	if format == "png" {
 		err = png.Encode(&buf, im)
 		out.Type = "image/png"
@@ -81,10 +90,13 @@ func Normalize(filename string, source []byte) (Content, error) {
 	return out, nil
 }
 
-type boundedBuffer struct{ bytes.Buffer }
+type boundedBuffer struct {
+	bytes.Buffer
+	limit int
+}
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > MaxBytes {
+	if len(p) > b.limit-b.Len() {
 		return 0, ErrContent
 	}
 	return b.Buffer.Write(p)

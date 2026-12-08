@@ -13,7 +13,6 @@ func (s *Server) bankRoutes(r chi.Router) {
 	r.Get("/api/v1/exercise-bank", s.bankList)
 	r.Post("/api/v1/exercise-bank", s.bankCreate)
 	r.Get("/api/v1/exercise-bank/facets", s.bankFacets)
-	r.Get("/api/v1/exercise-bank/{bankID}", s.bankGet)
 	r.Get("/api/v1/exercise-bank/{bankID}/answer-key", s.bankKey)
 	r.Get("/api/v1/bank-collections", s.bankCollections)
 	r.Post("/api/v1/bank-collections", s.bankCreateCollection)
@@ -71,15 +70,6 @@ func (s *Server) bankFacets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.store.BankFacets(r.Context(), u, f)
-	catalogRespond(w, 200, out, err)
-}
-func (s *Server) bankGet(w http.ResponseWriter, r *http.Request) {
-	u, err := s.currentUser(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	out, err := s.store.GetBankExercise(r.Context(), u, chi.URLParam(r, "bankID"))
 	catalogRespond(w, 200, out, err)
 }
 func (s *Server) bankKey(w http.ResponseWriter, r *http.Request) {

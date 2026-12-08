@@ -62,8 +62,23 @@ type FamilyResult struct {
 	Attempts    int       `json:"attempts"`
 	CreatedAt   time.Time `json:"created_at"`
 }
+type FamilySection string
+
+const (
+	FamilyHeader      FamilySection = "header"
+	FamilyOverview    FamilySection = "overview"
+	FamilyExams       FamilySection = "exams"
+	FamilyLessons     FamilySection = "lessons"
+	FamilyAssignments FamilySection = "assignments"
+	FamilyNotes       FamilySection = "notes"
+	FamilyEvents      FamilySection = "events"
+	FamilyResults     FamilySection = "results"
+)
+
 type FamilyFilter struct {
 	AnalyticsFilter
+	Section                                                               FamilySection
+	FocusID                                                               string
 	LessonOffset, AssignmentOffset, NoteOffset, EventOffset, ResultOffset int
 }
 type FamilyReport struct {

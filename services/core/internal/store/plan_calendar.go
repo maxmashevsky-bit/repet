@@ -153,9 +153,11 @@ func (s *Store) PublishPlanCalendar(ctx context.Context, actor domain.User, in d
 	if _, err = tx.Exec(ctx, `insert into plan_calendar_exports(tutor_id,request_id,organization_id,payload_hash,result)values($1,$2,$3,$4,$5)`, actor.ID, in.RequestID, actor.OrganizationID, fingerprint, result); err != nil {
 		return out, err
 	}
+	if err = insertAudit(ctx, tx, actor, "planner.calendar_published", "tutor_plan", actor.ID, map[string]any{"created": out.Created}); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	s.recordAudit(ctx, actor, "planner.calendar_published", "tutor_plan", actor.ID, map[string]any{"created": out.Created, "from": out.From, "to": out.To})
 	return out, nil
 }

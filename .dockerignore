@@ -1,4 +1,4 @@
-.git
+**/.git
 .DS_Store
 **/.DS_Store
 .references
@@ -8,7 +8,9 @@ secrets
 backups
 server-bundle*.tar.gz
 .data
-tmp
+latest
+**/tmp
+**/.pnpm-store
 **/node_modules
 **/.next
 **/.data
@@ -22,3 +24,4 @@ tmp
 **/*.zip
 **/*.tar.gz
 services/core/bin
+services/core/coverage.out

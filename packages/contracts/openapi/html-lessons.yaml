@@ -20,7 +20,7 @@ paths:
       summary: Tutor imports an immutable UTF-8 HTML source version
       requestBody: {$ref: '#/components/requestBodies/Import'}
       responses:
-        '201': {description: Metadata with lesson/version IDs and SHA-256}
+        '201': {description: Metadata with lesson/version IDs, SHA-256 and protected_assessment. The private assessment field contains the generated native lesson_id and status when converted.}
         '400': {description: Invalid HTML or metadata or unknown fields}
         '403': {description: Not a tutor}
         '409': {description: Nonce conflict or author quota reached}
@@ -31,7 +31,7 @@ paths:
         - {name: version_id, in: query, schema: {type: string, format: uuid}}
         - {name: assignment_id, in: query, schema: {type: string, format: uuid}}
       responses:
-        '200': {description: Accessible metadata; assignments pin a version}
+        '200': {description: Accessible metadata. The protected source and assessment mapping are visible only to the author.}
         '404': {description: Unavailable resource}
   /api/v1/html-lessons/{id}/versions:
     parameters: [{$ref: '#/components/parameters/ID'}]
@@ -49,14 +49,14 @@ paths:
     parameters: [{$ref: '#/components/parameters/ID'}]
     post:
       requestBody: {$ref: '#/components/requestBodies/Version'}
-      responses: {'200': {description: Published current version}, '422': {description: Course or topic hierarchy not published}}
+      responses: {'200': {description: Published current version}, '422': {description: Protected source or unpublished course/topic hierarchy}}
   /api/v1/html-lessons/{id}/archive:
     parameters: [{$ref: '#/components/parameters/ID'}]
     post: {responses: {'200': {description: Archived; assigned snapshots retained}}}
   /api/v1/html-lessons/{id}/preview:
     parameters: [{$ref: '#/components/parameters/ID'}]
     post:
-      summary: Issue a five-minute capability for a different hostname/origin
+      summary: Issue a five-minute preview URL on a separate hostname, tied to the issuing web session
       requestBody:
         required: true
         content:
@@ -67,7 +67,7 @@ paths:
               properties:
                 version_id: {type: string, format: uuid}
                 assignment_id: {type: string, format: uuid}
-      responses: {'200': {description: 'url and expires_in=300; no session tokens'}, '404': {description: Unavailable version or assignment}}
+      responses: {'200': {description: 'url and expires_in=300. Each view rechecks the issuing session and lesson access.'}, '401': {description: Live web session required}, '404': {description: Unavailable version or assignment}, '422': {description: Protected source cannot be framed}}
   /api/v1/html-lessons/{id}/assign:
     parameters: [{$ref: '#/components/parameters/ID'}]
     post:
@@ -83,12 +83,12 @@ paths:
                 request_id: {type: string, format: uuid}
                 student_id: {type: string, format: uuid}
                 due_at: {type: string, format: date-time}
-      responses: {'201': {description: Existing text assignment with html lesson/version reference; manual grading only}, '409': {description: Changed nonce payload}}
+      responses: {'201': {description: Ordinary HTML assignment with pinned source version or protected native material assignment in exam mode}, '409': {description: Changed nonce payload}, '422': {description: Published native assessment or active assignment prerequisite missing}}
   /api/v1/html-lessons/{id}/convert:
     parameters: [{$ref: '#/components/parameters/ID'}]
     post:
       requestBody: {$ref: '#/components/requestBodies/Version'}
-      responses: {'201': {description: Native LearningLesson draft with provenance and no fabricated exercises or keys}}
+      responses: {'201': {description: Native LearningLesson draft with provenance. Protected conversion replays the same assignment-only draft for the same source version.}}
 components:
   securitySchemes:
     session: {type: apiKey, in: cookie, name: repet_session}
@@ -108,6 +108,7 @@ components:
       required: [request_id, course_id, topic_id, source, filename, track, grade_min, grade_max, difficulty, rights_status]
       properties:
         request_id: {type: string, format: uuid}
+        protected_assessment: {type: boolean, default: false, description: Keep the source private and assign its published native assessment}
         course_id: {type: string, format: uuid}
         topic_id: {type: string, format: uuid}
         source: {type: string, description: Valid UTF-8 HTML of at most 524288 encoded bytes; preserved including BOM}

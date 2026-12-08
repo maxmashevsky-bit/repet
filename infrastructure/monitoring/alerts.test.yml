@@ -1,0 +1,42 @@
+rule_files: [recording.yml, alerts.yml]
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'up{job="repet-api",instance="api:8080"}'
+        values: '0+0x10'
+      - series: 'repet_postgres_up{instance="api:8080"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RepetApiUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Все API недоступны для Prometheus"}
+      - eval_time: 3m
+        alertname: RepetPostgresUnavailable
+        exp_alerts:
+          - exp_labels: {instance: "api:8080", severity: critical}
+            exp_annotations: {summary: "API не может получить статистику PostgreSQL"}
+  - interval: 30s
+    input_series:
+      - series: 'up{job="repet-api",instance="a:8080"}'
+        values: '0+0x10'
+      - series: 'up{job="repet-api",instance="b:8080"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RepetApiUnavailable
+        exp_alerts: []
+  - interval: 30s
+    input_series:
+      - series: 'repet_http_requests_total{status_class="2xx"}'
+        values: '0+100x150'
+      - series: 'repet_http_requests_total{status_class="5xx"}'
+        values: '0+3x150'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: RepetAvailabilityBudgetFastBurn
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Ускоренное расходование бюджета ошибок API"}

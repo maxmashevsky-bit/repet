@@ -1,0 +1,15 @@
+alter table pdf_imports drop column download_verified;
+drop table chat_file_removals;
+drop trigger pdf_asset_attachment_usage on pdf_assets;
+drop trigger pdf_source_attachment_usage on pdf_imports;
+drop trigger receipt_attachment_usage on family_lesson_payments;
+drop trigger assignment_attachment_usage on assignment_files;
+drop trigger chat_attachment_usage on chat_files;
+drop function track_attachment_usage();
+drop trigger scope_assignment_file on assignment_files;
+drop function scope_assignment_file();
+drop function change_attachment_usage(uuid,uuid,bigint,bigint);
+drop trigger attachment_quota_limit on attachment_usage;
+drop function check_attachment_quota();
+drop table attachment_usage;
+alter table assignment_files drop column organization_id, drop column owner_id;

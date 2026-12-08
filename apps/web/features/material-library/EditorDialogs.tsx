@@ -3,7 +3,7 @@ import { Select } from "../ui/Select";
 
 
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
-import { catalogApi, type CatalogTrack, type Course, type CourseInput, type Topic } from "../../shared/api/catalog";
+import { catalogApi, type CatalogTrack, type CatalogCourseOption, type CatalogTopicOption, type Course, type CourseInput, type Topic } from "../../shared/api/catalog";
 import { Icon } from "../ui/Icon";
 import { difficultyLabels, LibraryError, topicLabel, trackLabels } from "./LibraryUI";
 
@@ -45,7 +45,7 @@ export function CreateCourseDialog({ close, created }: { close: () => void; crea
     </fieldset>{error ? <LibraryError error={error} /> : null}<div className="material-dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button><button type="submit" disabled={busy}>{busy ? "Создаём…" : "Создать курс"}</button></div></form></EditorDialog>;
 }
 
-export function CreateTopicDialog({ course, topics, close, created }: { course: Course; topics: Topic[]; close: () => void; created: (topic: Topic) => void }) {
+export function CreateTopicDialog({ course, topics, close, created }: { course: CatalogCourseOption; topics: CatalogTopicOption[]; close: () => void; created: (topic: Topic) => void }) {
   const [title, setTitle] = useState("");
   const [parent, setParent] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,5 +54,6 @@ export function CreateTopicDialog({ course, topics, close, created }: { course: 
     event.preventDefault(); setBusy(true); setError(null);
     try { created(await catalogApi.createTopic(course.id, { title, parent_id: parent || null, description: "", position: Math.min(1000000, Math.max(-1, ...topics.map((topic) => topic.position)) + 1) })); } catch (err) { setError(err); } finally { setBusy(false); }
   }
-  return <EditorDialog title="Новая тема" close={close} busy={busy}><form onSubmit={submit} className="form-stack"><p className="muted">{course.title}</p><fieldset disabled={busy} className="material-fieldset"><label>Название темы<input aria-label="Название темы" value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={200} /></label><label>Родительская тема<Select aria-label="Родительская тема" value={parent} onChange={(e) => setParent(e.target.value)}><option value="">Без родительской темы</option>{topics.map((topic) => <option key={topic.id} value={topic.id}>{topicLabel(topic, topics)}</option>)}</Select></label></fieldset>{error ? <LibraryError error={error} /> : null}<div className="material-dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button><button type="submit" disabled={busy}>{busy ? "Создаём…" : "Создать тему"}</button></div></form></EditorDialog>;
+  const topicsByID = new Map(topics.map(topic => [topic.id, topic]));
+  return <EditorDialog title="Новая тема" close={close} busy={busy}><form onSubmit={submit} className="form-stack"><p className="muted">{course.title}</p><fieldset disabled={busy} className="material-fieldset"><label>Название темы<input aria-label="Название темы" value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={200} /></label><label>Родительская тема<Select aria-label="Родительская тема" value={parent} onChange={(e) => setParent(e.target.value)}><option value="">Без родительской темы</option>{topics.map((topic) => <option key={topic.id} value={topic.id}>{topicLabel(topic, topicsByID)}</option>)}</Select></label></fieldset>{error ? <LibraryError error={error} /> : null}<div className="material-dialog-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button><button type="submit" disabled={busy}>{busy ? "Создаём…" : "Создать тему"}</button></div></form></EditorDialog>;
 }

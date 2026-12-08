@@ -11,6 +11,17 @@ type PlanStudent struct {
 	Contact      string `json:"contact"`
 }
 
+type TutorRosterStudent struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	RelationID string `json:"relation_id"`
+}
+
+type TutorRosterPage struct {
+	Students   []TutorRosterStudent `json:"students"`
+	NextOffset *int                 `json:"next_offset"`
+}
+
 type PlanCalendarInput struct {
 	Revision  int64  `json:"revision"`
 	From      string `json:"from"`

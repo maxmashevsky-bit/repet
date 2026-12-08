@@ -1,0 +1,3 @@
+drop table learning_telegram_link_requests;
+drop table learning_telegram_preferences;
+drop table learning_telegram_connections;

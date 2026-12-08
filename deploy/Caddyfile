@@ -12,8 +12,14 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		Strict-Transport-Security "max-age=31536000"
 	}
+	@bot path /api/v1/internal /api/v1/internal/*
+	respond @bot 404
 	@api path /api/v1/*
-	reverse_proxy @api api:8080
+	reverse_proxy @api api:8080 {
+		header_up -True-Client-IP
+		header_up -X-Real-IP
+		header_up X-Forwarded-For {http.request.remote.host}
+	}
 	reverse_proxy web:3000
 }
 

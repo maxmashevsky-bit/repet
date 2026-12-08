@@ -23,8 +23,9 @@ paths:
       - { name: learningID, in: path, required: true, schema: { type: string }, description: Own run UUID or current for the latest run. }
     get:
       summary: Own state, pinned published snapshot, latest submitted answers and only already revealed hints. Revoked lesson access also revokes this endpoint.
+      parameters: [{ $ref: '#/components/parameters/ProgressView' }]
       responses:
-        '200': { $ref: '#/components/responses/State' }
+        '200': { $ref: '#/components/responses/StateOrProgress' }
         default: { $ref: './learning-catalog.yaml#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/learning-attempts/{learningID}/answers:
     parameters: [{ $ref: './learning-catalog.yaml#/components/parameters/LessonID' }, { $ref: '#/components/parameters/RunID' }]
@@ -38,19 +39,21 @@ paths:
     parameters: [{ $ref: './learning-catalog.yaml#/components/parameters/LessonID' }, { $ref: '#/components/parameters/RunID' }]
     post:
       summary: Complete after every exercise has a submission; pending manual review is allowed. Completion time freezes on server, identical retries are safe. Incomplete returns 422.
+      parameters: [{ $ref: '#/components/parameters/ProgressView' }]
       requestBody: { $ref: '#/components/requestBodies/Action' }
       responses:
-        '200': { $ref: '#/components/responses/State' }
+        '200': { $ref: '#/components/responses/StateOrProgress' }
         default: { $ref: './learning-catalog.yaml#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/learning-attempts/{learningID}/navigate:
     parameters: [{ $ref: './learning-catalog.yaml#/components/parameters/LessonID' }, { $ref: '#/components/parameters/RunID' }]
     post:
       summary: Persist an unlocked step. Exercise prerequisites are enforced on server. Replaying a nonce does not move the cursor backwards; a changed payload returns 409.
+      parameters: [{ $ref: '#/components/parameters/ProgressView' }]
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/Navigate' } } }
       responses:
-        '200': { $ref: '#/components/responses/State' }
+        '200': { $ref: '#/components/responses/StateOrProgress' }
         default: { $ref: './learning-catalog.yaml#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/learning-attempts/{learningID}/exercises/{exerciseID}/solution:
     parameters:
@@ -69,18 +72,26 @@ paths:
       - { name: exerciseID, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       summary: Reveal and durably record the next hint from the pinned version. Same nonce cannot consume another hint. Exam mode, completed runs or exhausted hints return 422.
+      parameters: [{ $ref: '#/components/parameters/ProgressView' }]
       requestBody: { $ref: '#/components/requestBodies/Action' }
       responses:
-        '200': { $ref: '#/components/responses/State' }
+        '200': { $ref: '#/components/responses/StateOrProgress' }
         default: { $ref: './learning-catalog.yaml#/components/responses/Error' }
 components:
   securitySchemes: { session: { type: apiKey, in: cookie, name: repet_session } }
   parameters:
     RunID: { name: learningID, in: path, required: true, schema: { type: string, format: uuid } }
+    ProgressView: { name: view, in: query, schema: { type: string, enum: [progress] }, description: Return the current progress with the pinned version ID for clients that already have the version. }
   requestBodies:
     Action: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Action' } } } }
   responses:
     State: { description: Own server-derived progress, content: { application/json: { schema: { $ref: '#/components/schemas/State' } } } }
+    StateOrProgress:
+      description: Full state by default or progress with view=progress.
+      content:
+        application/json:
+          schema:
+            oneOf: [{ $ref: '#/components/schemas/State' }, { $ref: '#/components/schemas/Progress' }]
   schemas:
     Action:
       type: object
@@ -151,5 +162,13 @@ components:
         version: { $ref: './learning-catalog.yaml#/components/schemas/Version' }
         answers: { type: array, items: { $ref: './learning-catalog.yaml#/components/schemas/Attempt' } }
         hints: { type: array, items: { $ref: '#/components/schemas/Hint' } }
+    Progress:
+      type: object
+      additionalProperties: false
+      required: [attempt, answers, hints]
+      properties:
+        attempt: { $ref: '#/components/schemas/Run' }
+        answers: { $ref: '#/components/schemas/State/properties/answers' }
+        hints: { $ref: '#/components/schemas/State/properties/hints' }
     Results:
       allOf: [{ $ref: './learning-catalog.yaml#/components/schemas/Page' }, { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Run' } } } }]

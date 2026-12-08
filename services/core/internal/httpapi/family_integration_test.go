@@ -36,7 +36,8 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer srv.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -76,15 +77,22 @@ func TestFamilyAccessPostgres(t *testing.T) {
 		return raw
 	}
 	reg := func(role string) (*http.Client, domain.User) {
+		t.Helper()
 		j, e := cookiejar.New(nil)
 		if e != nil {
 			t.Fatal(e)
 		}
 		c := &http.Client{Transport: srv.Client().Transport, Jar: j}
+		email, name := id()+"@example.test", "Family "+role
+		if role == "tutor" {
+			user, cookie := fixtureTutor(t, st, email, name, "FamilyTesting123!")
+			j.SetCookies(&url.URL{Scheme: "http", Host: srv.Listener.Addr().String()}, []*http.Cookie{cookie})
+			return c, user
+		}
 		var out struct {
 			User domain.User `json:"user"`
 		}
-		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": id() + "@example.test", "display_name": "Family " + role, "role": role, "password": "FamilyTesting123!", "accept_terms": true}, 201, &out)
+		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": email, "display_name": name, "password": "FamilyTesting123!", "accept_terms": true}, 201, &out)
 		return c, out.User
 	}
 	tc, tutor := reg("tutor")
@@ -154,15 +162,17 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	if report.Student.ID != student.ID || report.Summary.Attempts != 0 || report.Events.Total != 0 {
 		t.Fatal(report)
 	}
-	for _, q := range []string{"lesson_offset=-1", "event_offset=100001", "from=bad", "role=tutor", "to=2020-01-01&to=2021-01-01"} {
+	for _, q := range []string{"lesson_offset=-1", "event_offset=100001", "from=bad", "role=tutor", "to=2020-01-01&to=2021-01-01", "section=", "section=private", "section=overview&section=notes"} {
 		call(pc, "GET", reportPath+"?"+q, nil, 400, nil)
 	}
+	call(pc, "GET", reportPath+"?section=assignments&focus_id=bad", nil, 400, nil)
+	call(pc, "GET", reportPath+"?section=overview&focus_id="+id(), nil, 400, nil)
 	var lesson domain.Lesson
 	call(tc, "POST", "/api/v1/lessons", map[string]any{"relation_id": relation.ID, "title": "Academic lesson", "starts_at": time.Now().Add(time.Hour), "ends_at": time.Now().Add(2 * time.Hour)}, 201, &lesson)
 	var assignment domain.Assignment
 	call(tc, "POST", "/api/v1/assignments", map[string]any{"student_id": student.ID, "title": "Academic homework", "subject": "Математика", "topic": "Дроби", "body": "Private assignment body", "due_at": time.Now().Add(24 * time.Hour), "max_score": 10}, 201, &assignment)
-	call(sc, "POST", "/api/v1/assignments/"+assignment.ID+"/submit", map[string]string{"answer": "PRIVATE_STUDENT_ANSWER"}, 200, nil)
-	call(tc, "POST", "/api/v1/assignments/"+assignment.ID+"/grade", map[string]any{"score": 8, "feedback": "PRIVATE_TEACHER_FEEDBACK"}, 200, nil)
+	call(sc, "POST", "/api/v1/assignments/"+assignment.ID+"/submit", map[string]any{"answer": "PRIVATE_STUDENT_ANSWER", "expected_submission_revision": assignment.SubmissionRevision}, 200, &assignment)
+	call(tc, "POST", "/api/v1/assignments/"+assignment.ID+"/grade", map[string]any{"score": 8, "feedback": "PRIVATE_TEACHER_FEEDBACK", "expected_submission_revision": assignment.SubmissionRevision}, 200, nil)
 	var conversations struct {
 		Items []domain.Conversation `json:"conversations"`
 	}
@@ -188,13 +198,30 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	if report.Lessons.Total != 1 || report.Assignments.Total != 1 || report.Assignments.Items[0].Score == nil || *report.Assignments.Items[0].Score != 8 || report.Notes.Total != 1 || report.Events.Total != 5 || report.Unread != 5 {
 		t.Fatal("academic projection/events", report)
 	}
+	previousDate := time.Now().UTC().AddDate(-1, 0, 0).Format("2006-01-02")
+	outsidePeriod := "&from=" + previousDate + "&to=" + previousDate
+	lessonPath := reportPath + "?section=lessons&focus_id=" + lesson.ID + outsidePeriod
+	assignmentPath := reportPath + "?section=assignments&focus_id=" + assignment.ID + outsidePeriod
+	var focused domain.FamilyReport
+	call(pc, "GET", lessonPath, nil, 200, &focused)
+	if len(focused.Lessons.Items) != 1 || focused.Lessons.Items[0].ID != lesson.ID {
+		t.Fatal("linked lesson outside the report period", focused.Lessons)
+	}
+	call(pc, "GET", assignmentPath, nil, 200, &focused)
+	if len(focused.Assignments.Items) != 1 || focused.Assignments.Items[0].ID != assignment.ID || focused.Assignments.Items[0].Score == nil || *focused.Assignments.Items[0].Score != 8 {
+		t.Fatal("linked assignment outside the report period", focused.Assignments)
+	}
+	call(foreign, "GET", "/api/v1/family/children/"+childBUser.ID+"?section=assignments&focus_id="+assignment.ID, nil, 200, &focused)
+	if focused.Assignments.Total != 0 {
+		t.Fatal("focus exposed another child's assignment", focused.Assignments)
+	}
 	call(pc, "POST", reportPath+"/read", map[string]any{}, 200, nil)
 	call(pc, "GET", reportPath, nil, 200, &report)
 	if report.Unread != 0 {
 		t.Fatal("read watermark", report.Unread)
 	}
 	call(foreign, "GET", reportPath, nil, 404, nil)
-	call(pc, "GET", "/api/v1/lessons/"+lesson.ID, nil, 404, nil)
+	call(pc, "GET", "/api/v1/lessons/"+lesson.ID+"/workflow", nil, 403, nil)
 	call(pc, "GET", "/api/v1/assignments/"+assignment.ID, nil, 404, nil)
 	call(pc, "GET", "/api/v1/messages/conversations/"+conversations.Items[0].ID, nil, 404, nil)
 	call(pc, "GET", "/api/v1/learning-analytics/"+student.ID, nil, 404, nil)
@@ -215,8 +242,8 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	call(tc, "POST", "/api/v1/catalog/courses/"+course.ID+"/lessons", domain.LearningLessonInput{Title: "Family native", TopicID: topic.ID, Track: "school", GradeMin: 5, GradeMax: 11, Difficulty: 1}, 201, &material)
 	lp := "/api/v1/catalog/lessons/" + material.ID
 	var ex domain.Exercise
-	call(tc, "POST", lp+"/exercises", domain.ExerciseInput{Kind: "numeric", Prompt: "3 + 4", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_NATIVE_SOLUTION"}}, 201, &ex)
-	call(tc, "POST", lp+"/publish", map[string]any{}, 200, nil)
+	call(tc, "POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "3 + 4", Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_NATIVE_SOLUTION"}}, material.DraftRevision, id()), 201, &ex)
+	call(tc, "POST", lp+"/publish", fixtureCatalogRevision(ex.DraftRevision), 200, nil)
 	var state domain.LearningState
 	call(sc, "POST", lp+"/learning-attempts", domain.LearningStartInput{RequestID: id()}, 201, &state)
 	value := "7"
@@ -226,6 +253,25 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	if report.Summary.Graded != 1 || report.Summary.Correct != 1 || report.Results.Total != 1 || report.Topics.Total != 1 || len(report.Timeline) != 1 || report.Events.Total != 6 || strings.Contains(string(raw), "PRIVATE_NATIVE_SOLUTION") || strings.Contains(string(raw), "\"answer\"") {
 		t.Fatal("native projection", string(raw))
 	}
+	for section, fields := range map[string][]string{
+		"header": {}, "overview": {"summary", "topics", "timeline"}, "exams": {"exams"},
+		"lessons": {"lessons"}, "assignments": {"assignments"}, "notes": {"notes"}, "events": {"events"}, "results": {"results"},
+	} {
+		var partial, full map[string]json.RawMessage
+		call(pc, "GET", reportPath+"?section="+section, nil, 200, &partial)
+		if len(partial) != 5+len(fields) {
+			t.Fatalf("%s response includes unrelated fields: %v", section, partial)
+		}
+		if err := json.Unmarshal(raw, &full); err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range fields {
+			if string(partial[field]) != string(full[field]) {
+				t.Fatalf("%s differs from full report: %s", field, partial[field])
+			}
+		}
+	}
+	call(foreign, "GET", reportPath+"?section=results", nil, 404, nil)
 	call(pc, "GET", reportPath+"?result_offset=1&lesson_offset=1&assignment_offset=1&event_offset=6", nil, 200, &report)
 	if len(report.Results.Items) != 0 || report.Results.Total != 1 || len(report.Lessons.Items) != 0 || len(report.Assignments.Items) != 0 || len(report.Events.Items) != 0 {
 		t.Fatal("pages", report)
@@ -277,6 +323,7 @@ func TestFamilyAccessPostgres(t *testing.T) {
 		call(sc, "POST", "/api/v1/family/links/"+invite.Link.ID+"/revoke", map[string]any{}, 200, nil)
 	}
 	call(pc, "GET", reportPath, nil, 404, nil)
+	call(pc, "GET", assignmentPath, nil, 404, nil)
 	call(pc, "POST", reportPath+"/read", map[string]any{}, 404, nil)
 	call(pc, "GET", "/api/v1/family/links", nil, 200, &links)
 	if links.Total != 0 {
@@ -289,4 +336,54 @@ func TestFamilyAccessPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	call(pc, "POST", "/api/v1/family/invitations/accept", map[string]string{"token": token}, 422, nil)
+
+	t.Run("tutor request requires child and invited parent", func(t *testing.T) {
+		parentClient, invitedParent := reg("student")
+		path := "/api/v1/family/students/" + student.ID + "/requests"
+		input := map[string]string{"guardian_email": invitedParent.Email}
+		call(sc, "POST", path, input, 403, nil)
+		call(foreignTutor, "POST", path, input, 404, nil)
+		call(tc, "POST", path, map[string]string{"guardian_email": student.Email}, 400, nil)
+		call(tc, "POST", path, map[string]string{"guardian_email": invitedParent.Email, "owner_id": tutor.ID}, 400, nil)
+		call(tc, "POST", path, input, 201, &invite)
+		var noticeCount int
+		if err := pool.QueryRow(t.Context(), `select count(*) from notifications where organization_id=$1 and user_id=$2 and href='/family' and idempotency_key=$3`, student.OrganizationID, student.ID, "guardian.requested:"+invite.Link.ID).Scan(&noticeCount); err != nil || noticeCount != 1 {
+			t.Fatal("family request notification", noticeCount, err)
+		}
+		if invite.Link.Status != "awaiting_student" {
+			t.Fatal("student consent bypassed", invite.Link)
+		}
+		u, err := url.Parse(invite.AcceptURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invitation := map[string]string{"token": strings.TrimPrefix(u.Fragment, "token=")}
+		accept := "/api/v1/family/invitations/accept"
+		call(parentClient, "POST", accept, invitation, 409, nil)
+		call(parentClient, "GET", reportPath, nil, 404, nil)
+		call(foreignTutor, "GET", "/api/v1/family/links", nil, 200, &links)
+		if links.Total != 0 {
+			t.Fatal("other tutor saw contact request")
+		}
+		call(tc, "GET", "/api/v1/family/links", nil, 200, &links)
+		if links.Total != 1 || links.Items[0].ID != invite.Link.ID {
+			t.Fatal("tutor contact list", links)
+		}
+		confirm := "/api/v1/family/links/" + invite.Link.ID + "/confirm"
+		consent := map[string]bool{"confirm_share": true}
+		call(tc, "POST", confirm, consent, 403, nil)
+		call(foreign, "POST", confirm, consent, 404, nil)
+		call(sc, "POST", confirm, map[string]bool{"confirm_share": false}, 400, nil)
+		for range 2 {
+			call(sc, "POST", confirm, consent, 200, nil)
+		}
+		call(foreign, "POST", accept, invitation, 404, nil)
+		call(parentClient, "GET", reportPath, nil, 404, nil)
+		call(parentClient, "POST", accept, invitation, 200, nil)
+		call(parentClient, "GET", reportPath, nil, 200, nil)
+		revoke := "/api/v1/family/links/" + invite.Link.ID + "/revoke"
+		call(tc, "POST", revoke, map[string]any{}, 404, nil)
+		call(sc, "POST", revoke, map[string]any{}, 200, nil)
+		call(parentClient, "GET", reportPath, nil, 404, nil)
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"tutor-platform/services/core/internal/auth"
@@ -33,7 +34,8 @@ func TestStudySessionsPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	server := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer server.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -77,7 +79,11 @@ func TestStudySessionsPostgres(t *testing.T) {
 	}
 	register := func(role string) (domain.User, *http.Cookie) {
 		t.Helper()
-		data, _ := json.Marshal(map[string]any{"email": id() + "@example.test", "display_name": "Study " + role, "password": "StudyTesting123!", "role": role, "accept_terms": true})
+		email, name := id()+"@example.test", "Study "+role
+		if role == "tutor" {
+			return fixtureTutor(t, st, email, name, "StudyTesting123!")
+		}
+		data, _ := json.Marshal(map[string]any{"email": email, "display_name": name, "password": "StudyTesting123!", "accept_terms": true})
 		r, e := server.Client().Post(server.URL+"/api/v1/auth/register", "application/json", bytes.NewReader(data))
 		if e != nil {
 			t.Fatal(e)
@@ -127,8 +133,8 @@ func TestStudySessionsPostgres(t *testing.T) {
 			kind, key, prompt, number = "long_text", "[manual]", "Объясните решение.", 20
 		}
 		var ex domain.Exercise
-		call("POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: prompt, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_STUDY_SOLUTION", Hints: []string{"PRIVATE_STUDY_HINT"}}}, tc, 201, &ex)
-		call("POST", lp+"/publish", map[string]any{}, tc, 200, &lesson)
+		call("POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: prompt, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_STUDY_SOLUTION", Hints: []string{"PRIVATE_STUDY_HINT"}}}, lesson.DraftRevision, id()), tc, 201, &ex)
+		call("POST", lp+"/publish", fixtureCatalogRevision(ex.DraftRevision), tc, 200, &lesson)
 		source = lesson
 		var bank domain.BankExercise
 		call("POST", "/api/v1/exercise-bank", domain.BankExerciseInput{LessonID: lesson.ID, ExerciseID: ex.ID, BankMetadata: domain.BankMetadata{Grade: 9, Direction: "oge", Topic: "Числа", ExamNumber: &number, Source: "Own demonstration", Attribution: tutor.DisplayName, RightsStatus: "own", License: "Permission to use"}}, tc, 201, &bank)
@@ -149,11 +155,18 @@ func TestStudySessionsPostgres(t *testing.T) {
 	bad.Title = "changed"
 	call("POST", "/api/v1/exam-specifications", bad, tc, 409, nil)
 	sp := "/api/v1/exam-specifications/" + spec.ID
-	call("GET", sp, nil, sc, 404, nil)
-	call("GET", sp, nil, other, 404, nil)
-	call("POST", sp+"/publish", map[string]any{}, tc, 200, nil)
-	call("GET", sp, nil, peer, 404, nil)
 	var specs domain.CatalogPage[domain.ExamSpecification]
+	call("GET", "/api/v1/exam-specifications", nil, sc, 200, &specs)
+	if specs.Total != 0 {
+		t.Fatal("student saw a draft specification", specs)
+	}
+	call("POST", sp+"/publish", map[string]any{}, tc, 200, nil)
+	for _, cookie := range []*http.Cookie{other, peer} {
+		call("GET", "/api/v1/exam-specifications", nil, cookie, 200, &specs)
+		if specs.Total != 0 {
+			t.Fatal("unrelated actor saw a specification", specs)
+		}
+	}
 	call("GET", "/api/v1/exam-specifications?limit=1", nil, sc, 200, &specs)
 	if specs.Total != 1 || specs.Items[0].ExerciseCount != 3 {
 		t.Fatal("spec visibility/count", specs)
@@ -162,15 +175,34 @@ func TestStudySessionsPostgres(t *testing.T) {
 	var session, again domain.StudySession
 	call("POST", "/api/v1/study-sessions", start, tc, 403, nil)
 	call("POST", "/api/v1/study-sessions", start, sc, 201, &session)
+	var serverSeed string
+	if err = pool.QueryRow(t.Context(), `select seed from study_sessions where id=$1`, session.ID).Scan(&serverSeed); err != nil {
+		t.Fatal(err)
+	}
+	if session.Seed != "" || !platform.ValidUUID(serverSeed) || serverSeed == start.Seed {
+		t.Fatal("exam used or exposed the client code")
+	}
+	start.Seed = "ignored-for-replay"
 	call("POST", "/api/v1/study-sessions", start, sc, 201, &again)
 	if again.ID != session.ID || session.DeadlineAt == nil || session.MaxPoints != 7 {
 		t.Fatal("start/deadline/replay", session)
+	}
+	for i, ex := range session.State.Version.Exercises {
+		if again.State.Version.Exercises[i].ID != ex.ID || ex.HintCount != 0 {
+			t.Fatal("replay changed the pinned variant or exposed hints")
+		}
+	}
+	var history domain.CatalogPage[domain.StudyHistoryEntry]
+	call("GET", "/api/v1/study-sessions", nil, sc, 200, &history)
+	if len(history.Items) != 1 || history.Items[0].Seed != "" {
+		t.Fatal("exam code exposed in history")
 	}
 	sessionPath := "/api/v1/study-sessions/" + session.ID
 	call("GET", sessionPath, nil, peer, 404, nil)
 	call("GET", sessionPath, nil, tc, 403, nil)
 	lp := "/api/v1/catalog/lessons/" + session.State.Attempt.LessonID
 	runPath := lp + "/learning-attempts/" + session.State.Attempt.ID
+	call("POST", runPath+"/navigate", domain.LearningNavigateInput{RequestID: id(), Step: "theory"}, sc, 422, nil)
 	var latest domain.ExerciseAttempt
 	for i, ex := range session.State.Version.Exercises {
 		call("POST", runPath+"/navigate", domain.LearningNavigateInput{RequestID: id(), Step: "exercise:" + ex.ID}, sc, 200, nil)
@@ -219,8 +251,15 @@ func TestStudySessionsPostgres(t *testing.T) {
 	if queue.Total != 0 {
 		t.Fatal("early review")
 	}
+	var reviewNotifications int
+	if err = pool.QueryRow(t.Context(), `select count(*) from notifications where user_id=$1 and href='/tasks/study/review'`, tutor.ID).Scan(&reviewNotifications); err != nil || reviewNotifications != 0 {
+		t.Fatal("early review notification", reviewNotifications, err)
+	}
 	var state domain.LearningState
 	call("POST", runPath+"/complete", domain.LearningActionInput{RequestID: id()}, sc, 200, &state)
+	if err = pool.QueryRow(t.Context(), `select count(*) from notifications where user_id=$1 and idempotency_key=$2`, tutor.ID, "study-review:"+session.ID).Scan(&reviewNotifications); err != nil || reviewNotifications != 1 {
+		t.Fatal("missing review notification", reviewNotifications, err)
+	}
 	call("GET", sessionPath, nil, sc, 200, &again)
 	if again.Points != 2 || again.State.Attempt.PendingReview != 1 {
 		t.Fatal("score", again.Points, again.State.Attempt)
@@ -247,10 +286,12 @@ func TestStudySessionsPostgres(t *testing.T) {
 	}
 	start.RequestID = id()
 	call("POST", "/api/v1/study-sessions", start, sc, 201, &again)
-	for i, ex := range session.State.Version.Exercises {
-		if again.State.Version.Exercises[i].ID != ex.ID {
-			t.Fatal("not reproducible")
-		}
+	var secondSeed string
+	if err = pool.QueryRow(t.Context(), `select seed from study_sessions where id=$1`, again.ID).Scan(&secondSeed); err != nil {
+		t.Fatal(err)
+	}
+	if again.ID == session.ID || !platform.ValidUUID(secondSeed) || serverSeed == secondSeed || again.Seed != "" {
+		t.Fatal("new exam did not receive a private independent code")
 	}
 	// Only this isolated fixture is moved past its deadline; normal updates remain forbidden.
 	if _, err = pool.Exec(t.Context(), `update study_sessions set seed='forged' where id=$1`, again.ID); err == nil {
@@ -264,7 +305,8 @@ func TestStudySessionsPostgres(t *testing.T) {
 	if _, err = tx.Exec(t.Context(), `alter table study_sessions disable trigger immutable_study_session`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(t.Context(), `update study_sessions set deadline_at=clock_timestamp()-interval '1 second' where id=$1`, again.ID); err != nil {
+	if _, err = tx.Exec(t.Context(), `update study_sessions set deadline_at=clock_timestamp()-interval '1 second',seed='legacy-choice',
+		payload=jsonb_set(payload,'{seed}',to_jsonb('legacy-choice'::text)) where id=$1`, again.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(t.Context(), `alter table study_sessions enable trigger immutable_study_session`); err != nil {
@@ -281,9 +323,27 @@ func TestStudySessionsPostgres(t *testing.T) {
 	if again.State.Attempt.Status != "completed" || again.Points != 0 {
 		t.Fatal("expiry did not finalize")
 	}
+	var legacyReplay domain.StudySession
+	call("POST", "/api/v1/study-sessions", start, sc, 201, &legacyReplay)
+	if legacyReplay.ID != again.ID || legacyReplay.Seed != "" || legacyReplay.State.Version.Exercises[0].ID != ex.ID {
+		t.Fatal("legacy attempt was exposed or changed on replay")
+	}
+	var assignment domain.Assignment
+	call("POST", "/api/v1/assignments/material", domain.MaterialAssignmentInput{RequestID: id(), StudentID: student.ID, LessonID: collection.LessonID, Mode: "exam", DueAt: time.Now().Add(time.Hour)}, tc, 201, &assignment)
+	var assignedRun domain.LearningState
+	call("POST", "/api/v1/assignments/"+assignment.ID+"/learning-attempt", domain.LearningActionInput{RequestID: id()}, sc, 201, &assignedRun)
+	blockedStart := start
+	blockedStart.RequestID = id()
+	call("POST", "/api/v1/study-sessions", blockedStart, sc, 409, nil)
+	assignedRunPath := lp + "/learning-attempts/" + assignedRun.Attempt.ID
+	for _, item := range assignedRun.Version.Exercises {
+		call("POST", assignedRunPath+"/navigate", domain.LearningNavigateInput{RequestID: id(), Step: "exercise:" + item.ID}, sc, 200, nil)
+		call("POST", lp+"/exercises/"+item.ID+"/attempts", domain.ExerciseAttemptInput{RequestID: id(), VersionID: assignedRun.Version.ID, LearningAttemptID: assignedRun.Attempt.ID, Answer: domain.ExerciseAnswer{Value: &value}}, sc, 201, nil)
+	}
+	call("POST", assignedRunPath+"/complete", domain.LearningActionInput{RequestID: id()}, sc, 200, nil)
 	practice := domain.StudyStartInput{RequestID: id(), SpecificationID: spec.ID, Mode: "practice", Seed: "retry-errors", Count: 1, RepeatSessionID: session.ID}
 	call("POST", "/api/v1/study-sessions", practice, sc, 201, &again)
-	if len(again.State.Version.Exercises) != 1 {
+	if len(again.State.Version.Exercises) != 1 || again.Seed != practice.Seed {
 		t.Fatal("repeat selection")
 	}
 	call("GET", lp+"/learning-attempts/"+again.State.Attempt.ID, nil, peer, 404, nil)

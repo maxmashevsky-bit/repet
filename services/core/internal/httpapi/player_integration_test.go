@@ -55,16 +55,17 @@ func testPlayerHTTP(t *testing.T, call func(string, string, any, *http.Cookie, i
 	rp := lp + "/learning-attempts"
 	var exercises [2]domain.Exercise
 	for i := range exercises {
-		decode(call("POST", lp+"/exercises", domain.ExerciseInput{Kind: "numeric", Prompt: "Seven", Difficulty: 1, Position: i, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_SOLUTION", Hints: []string{"A hint"}}}, tc, 201), &exercises[i])
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "Seven", Difficulty: 1, Position: i, AnswerKey: domain.AnswerKeyInput{Answer: "7", Explanation: "PRIVATE_SOLUTION", Hints: []string{"A hint"}}}, lesson.DraftRevision, newID()), tc, 201), &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
 	call("POST", cp+"/publish", map[string]any{}, tc, 200)
 	call("POST", "/api/v1/catalog/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	call("POST", lp+"/publish", map[string]any{}, tc, 200)
+	call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200)
 	edited := input
 	editedExample := *input.Example
 	editedExample.Title = "Unpublished change"
 	edited.Example = &editedExample
-	call("PUT", lp, edited, tc, 200)
+	call("PUT", lp, fixtureLessonEdit(edited, lesson.DraftRevision), tc, 200)
 	var public domain.LearningLesson
 	decode(call("GET", lp, nil, sc, 200), &public)
 	if public.Version.Example == nil || public.Version.Example.Title != input.Example.Title {

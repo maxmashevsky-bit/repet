@@ -16,9 +16,12 @@ import (
 )
 
 const htmlVersionJSON = `(to_jsonb(v)-'source'-'lesson_id'-'request_id'-'request_hash')`
-const htmlLessonJSON = `jsonb_build_object('id',l.id,'course_id',l.course_id,'author_id',l.author_id,'author_name',u.display_name,'status',l.status,'has_unpublished_changes',l.current_version_id is distinct from l.published_version_id,'version',` + htmlVersionJSON + `)`
+const htmlLessonJSON = `jsonb_build_object('id',l.id,'course_id',l.course_id,'author_id',l.author_id,'author_name',u.display_name,'status',l.status,'has_unpublished_changes',l.current_version_id is distinct from l.published_version_id,
+	'protected_assessment',l.protected_assessment,'assessment',(select jsonb_build_object('lesson_id',al.id,'status',al.status)
+	from html_conversions h join learning_lessons al on al.id=h.learning_lesson_id where h.html_version_id=v.id and h.protected_assessment),
+	'version',` + htmlVersionJSON + `)`
 const htmlFrom = ` from html_lessons l join courses c on c.id=l.course_id join users u on u.id=l.author_id join html_lesson_versions v on v.lesson_id=l.id `
-const htmlAccess = catalogCourseAccess + ` and (` + catalogOwner + ` or (l.status='published' and v.id=l.published_version_id and v.published_at is not null and ` + catalogTopicPublished + `))`
+const htmlAccess = catalogCourseAccess + ` and (` + catalogOwner + ` or (not l.protected_assessment and l.status='published' and v.id=l.published_version_id and v.published_at is not null and ` + catalogTopicPublished + `))`
 const htmlCurrent = `v.id=case when ` + catalogOwner + ` then l.current_version_id else l.published_version_id end`
 const assignmentHTMLJSON = `(select jsonb_build_object('lesson_id',hl.lesson_id,'version_id',hl.version_id) from html_assignment_links hl where hl.assignment_id=a.id)`
 
@@ -34,7 +37,7 @@ func (s *Store) GetHTMLLesson(ctx context.Context, actor domain.User, id, versio
 		if a.HTML == nil || a.HTML.LessonID != id || versionID != "" && versionID != a.HTML.VersionID || a.Status == "archived" {
 			return domain.HTMLLesson{}, apperr.ErrNotFound
 		}
-		return catalogJSON[domain.HTMLLesson](ctx, s.db, `select `+htmlLessonJSON+htmlFrom+`where l.id=$1 and v.id=$2 and l.organization_id=$3`, id, a.HTML.VersionID, actor.OrganizationID)
+		return catalogJSON[domain.HTMLLesson](ctx, s.db, `select `+htmlLessonJSON+htmlFrom+`where l.id=$1 and v.id=$2 and l.organization_id=$3 and not l.protected_assessment`, id, a.HTML.VersionID, actor.OrganizationID)
 	}
 	condition := htmlCurrent
 	args := append(catalogArgs(actor), id)
@@ -67,6 +70,9 @@ func (s *Store) ImportHTMLLesson(ctx context.Context, actor domain.User, id stri
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Filename = strings.TrimSpace(in.Filename)
+	if in.ProtectedAssessment && in.Title == "" {
+		return out, apperr.ErrBadRequest
+	}
 	if in.Title == "" {
 		in.Title = strings.TrimSpace(metadata.Title)
 	}
@@ -92,6 +98,10 @@ func (s *Store) ImportHTMLLesson(ctx context.Context, actor domain.User, id stri
 		if hash != requestHash {
 			return out, apperr.ErrConflict
 		}
+		// Release the transaction's connection before the ACL-checked pool read.
+		if err = tx.Commit(ctx); err != nil {
+			return out, err
+		}
 		return s.GetHTMLLesson(ctx, actor, previous, previousVersion, "")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -110,10 +120,10 @@ func (s *Store) ImportHTMLLesson(ctx context.Context, actor domain.User, id stri
 		return out, apperr.ErrConflict
 	}
 	if id == "" {
-		err = tx.QueryRow(ctx, `insert into html_lessons(organization_id,author_id,course_id) values($1,$2,$3) returning id::text`, actor.OrganizationID, actor.ID, in.CourseID).Scan(&id)
+		err = tx.QueryRow(ctx, `insert into html_lessons(organization_id,author_id,course_id,protected_assessment) values($1,$2,$3,$4) returning id::text`, actor.OrganizationID, actor.ID, in.CourseID, in.ProtectedAssessment).Scan(&id)
 	} else {
 		var found string
-		err = tx.QueryRow(ctx, `select id::text from html_lessons where id=$1 and organization_id=$2 and author_id=$3 and course_id=$4 for update`, id, actor.OrganizationID, actor.ID, in.CourseID).Scan(&found)
+		err = tx.QueryRow(ctx, `select id::text from html_lessons where id=$1 and organization_id=$2 and author_id=$3 and course_id=$4 and protected_assessment=$5 for update`, id, actor.OrganizationID, actor.ID, in.CourseID, in.ProtectedAssessment).Scan(&found)
 	}
 	if err != nil {
 		return out, catalogError(err)
@@ -128,10 +138,13 @@ func (s *Store) ImportHTMLLesson(ctx context.Context, actor domain.User, id stri
 	if _, err = tx.Exec(ctx, `update html_lessons set current_version_id=$2 where id=$1`, id, version); err != nil {
 		return out, err
 	}
+	if err = insertAudit(ctx, tx, actor, "html.imported", "html_lesson_version", version, nil); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return s.GetHTMLLesson(ctx, actor, id, "", "")
+	return s.GetHTMLLesson(ctx, actor, id, version, "")
 }
 
 func (s *Store) PublishHTMLLesson(ctx context.Context, actor domain.User, id, version string) (domain.HTMLLesson, error) {
@@ -147,8 +160,9 @@ func (s *Store) PublishHTMLLesson(ctx context.Context, actor domain.User, id, ve
 		return out, err
 	}
 	defer tx.Rollback(ctx)
-	var allowed bool
-	err = tx.QueryRow(ctx, `select c.status='published' and `+catalogTopicPublished+htmlFrom+`where l.id=$4 and l.organization_id=$1 and l.author_id=$2 and $3='tutor' and v.id=l.current_version_id and v.id=$5 for update of l`, actor.OrganizationID, actor.ID, string(actor.Role), id, version).Scan(&allowed)
+	var allowed, alreadyPublished bool
+	err = tx.QueryRow(ctx, `select not l.protected_assessment and c.status='published' and `+catalogTopicPublished+`,
+		l.status='published' and l.published_version_id is not distinct from v.id`+htmlFrom+`where l.id=$4 and l.organization_id=$1 and l.author_id=$2 and $3='tutor' and v.id=l.current_version_id and v.id=$5 for update of l`, actor.OrganizationID, actor.ID, string(actor.Role), id, version).Scan(&allowed, &alreadyPublished)
 	if err != nil {
 		return out, catalogError(err)
 	}
@@ -160,6 +174,11 @@ func (s *Store) PublishHTMLLesson(ctx context.Context, actor domain.User, id, ve
 	}
 	if _, err = tx.Exec(ctx, `update html_lessons set published_version_id=$2,status='published' where id=$1`, id, version); err != nil {
 		return out, err
+	}
+	if !alreadyPublished {
+		if err = insertAudit(ctx, tx, actor, "html.published", "html_lesson_version", version, nil); err != nil {
+			return out, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
@@ -173,11 +192,24 @@ func (s *Store) ArchiveHTMLLesson(ctx context.Context, actor domain.User, id str
 	if !platform.ValidUUID(id) {
 		return apperr.ErrBadRequest
 	}
-	r, err := s.db.Exec(ctx, `update html_lessons set status='archived' where id=$1 and author_id=$2 and organization_id=$3`, id, actor.ID, actor.OrganizationID)
-	if err == nil && r.RowsAffected() == 0 {
-		return apperr.ErrNotFound
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	defer tx.Rollback(ctx)
+	var status string
+	if err = tx.QueryRow(ctx, `select status from html_lessons where id=$1 and author_id=$2 and organization_id=$3 for update`, id, actor.ID, actor.OrganizationID).Scan(&status); err != nil {
+		return catalogError(err)
+	}
+	if status != "archived" {
+		if _, err = tx.Exec(ctx, `update html_lessons set status='archived' where id=$1`, id); err != nil {
+			return err
+		}
+		if err = insertAudit(ctx, tx, actor, "html.archived", "html_lesson", id, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 func (s *Store) HTMLVersions(ctx context.Context, actor domain.User, id string) ([]domain.HTMLVersion, error) {
 	l, err := s.GetHTMLLesson(ctx, actor, id, "", "")
@@ -198,14 +230,30 @@ func (s *Store) HTMLOriginal(ctx context.Context, actor domain.User, id, version
 	if actor.Role != domain.RoleTutor || l.AuthorID != actor.ID {
 		return "", apperr.ErrForbidden
 	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
 	var source string
-	err = s.db.QueryRow(ctx, `select source from html_lesson_versions where id=$1`, l.Version.ID).Scan(&source)
-	return source, err
+	if err = tx.QueryRow(ctx, `select source from html_lesson_versions where id=$1`, l.Version.ID).Scan(&source); err != nil {
+		return "", catalogError(err)
+	}
+	if err = insertAudit(ctx, tx, actor, "html.source_downloaded", "html_lesson_version", l.Version.ID, nil); err != nil {
+		return "", err
+	}
+	return source, tx.Commit(ctx)
 }
-func (s *Store) CreateHTMLPreview(ctx context.Context, actor domain.User, id, version, assignment string) (string, error) {
+func (s *Store) CreateHTMLPreview(ctx context.Context, actor domain.User, sessionToken, id, version, assignment string) (string, error) {
+	if sessionToken == "" {
+		return "", apperr.ErrUnauthorized
+	}
 	l, err := s.GetHTMLLesson(ctx, actor, id, version, assignment)
 	if err != nil {
 		return "", err
+	}
+	if l.ProtectedAssessment {
+		return "", apperr.ErrInvalidState
 	}
 	token, err := platform.RandomToken(32)
 	if err != nil {
@@ -215,33 +263,50 @@ func (s *Store) CreateHTMLPreview(ctx context.Context, actor domain.User, id, ve
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.Exec(ctx, `insert into html_preview_grants(token_hash,user_id,lesson_id,version_id,assignment_id,expires_at) values($1,$2,$3,$4,nullif($5,'')::uuid,now()+interval '5 minutes')`, platform.TokenHash(token), actor.ID, id, l.Version.ID, assignment)
+	result, err := s.db.Exec(ctx, `insert into html_preview_grants(token_hash,user_id,session_id,lesson_id,version_id,assignment_id,expires_at)
+		select $1,user_id,id,$2,$3,nullif($4,'')::uuid,statement_timestamp()+interval '5 minutes'
+		from sessions where token_hash=$5 and user_id=$6 and organization_id=$7
+		and revoked_at is null and expires_at>statement_timestamp()`,
+		platform.TokenHash(token), id, l.Version.ID, assignment, platform.TokenHash(sessionToken), actor.ID, actor.OrganizationID)
+	if err == nil && result.RowsAffected() != 1 {
+		return "", apperr.ErrUnauthorized
+	}
 	return token, err
 }
-func (s *Store) ReadHTMLPreview(ctx context.Context, token string) (string, error) {
+
+const activeHTMLPreviewGrant = `from html_preview_grants g
+	join sessions s on s.id=g.session_id and s.user_id=g.user_id
+	join users u on u.id=s.user_id and u.organization_id=s.organization_id
+	cross join lateral (select exists (select 1 from account_totp t where t.user_id=u.id and t.enabled_at is not null) as enabled) m
+	where g.token_hash=$1 and g.expires_at>statement_timestamp()
+	and s.revoked_at is null and s.expires_at>statement_timestamp()
+	and (not $2::boolean or u.email_verified_at is not null)
+	and (not m.enabled or s.mfa_verified_at is not null)
+	and (not $3::boolean or u.role not in ('tutor','admin') or m.enabled)`
+
+func (s *Store) ReadHTMLPreview(ctx context.Context, token string, requireVerifiedEmail, requirePrivilegedMFA bool) (string, error) {
 	if len(token) < 32 || len(token) > 128 {
 		return "", apperr.ErrNotFound
 	}
-	var user, id, version string
-	var assignment *string
-	err := s.db.QueryRow(ctx, `select user_id::text,lesson_id::text,version_id::text,assignment_id::text from html_preview_grants where token_hash=$1 and expires_at>now()`, platform.TokenHash(token)).Scan(&user, &id, &version, &assignment)
+	var actor domain.User
+	var id, version, assignment string
+	tokenHash := platform.TokenHash(token)
+	err := s.db.QueryRow(ctx, `select u.id::text,u.organization_id::text,u.role,g.lesson_id::text,g.version_id::text,coalesce(g.assignment_id::text,'') `+
+		activeHTMLPreviewGrant, tokenHash, requireVerifiedEmail, requirePrivilegedMFA).Scan(&actor.ID, &actor.OrganizationID, &actor.Role, &id, &version, &assignment)
 	if err != nil {
 		return "", catalogError(err)
 	}
-	actor, err := s.GetUser(ctx, user)
+	l, err := s.GetHTMLLesson(ctx, actor, id, version, assignment)
 	if err != nil {
 		return "", err
 	}
-	a := ""
-	if assignment != nil {
-		a = *assignment
-	}
-	if _, err = s.GetHTMLLesson(ctx, actor, id, version, a); err != nil {
-		return "", err
+	if l.ProtectedAssessment {
+		return "", apperr.ErrNotFound
 	}
 	var source string
-	err = s.db.QueryRow(ctx, `select source from html_lesson_versions where id=$1`, version).Scan(&source)
-	return source, err
+	err = s.db.QueryRow(ctx, `select (select source from html_lesson_versions where id=g.version_id) `+
+		activeHTMLPreviewGrant, tokenHash, requireVerifiedEmail, requirePrivilegedMFA).Scan(&source)
+	return source, catalogError(err)
 }
 
 func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id string, in domain.HTMLAssignInput) (domain.Assignment, error) {
@@ -251,6 +316,13 @@ func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id stri
 	}
 	if !platform.ValidUUID(id) || !platform.ValidUUID(in.StudentID) || !platform.ValidUUID(in.RequestID) {
 		return out, apperr.ErrBadRequest
+	}
+	lesson, err := s.GetHTMLLesson(ctx, actor, id, "", "")
+	if err != nil && !errors.Is(err, apperr.ErrNotFound) {
+		return out, err
+	}
+	if lesson.ProtectedAssessment {
+		return s.assignProtectedHTML(ctx, actor, lesson, in)
 	}
 	payload, _ := json.Marshal(in)
 	tx, err := s.db.Begin(ctx)
@@ -268,6 +340,10 @@ func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id stri
 		if !same {
 			return out, apperr.ErrConflict
 		}
+		// Release the transaction's connection before the ACL-checked pool read.
+		if err = tx.Commit(ctx); err != nil {
+			return out, err
+		}
 		return s.GetAssignment(ctx, actor, old)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -281,7 +357,7 @@ func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id stri
 	if err != nil {
 		return out, catalogError(err)
 	}
-	l, err := catalogJSON[domain.HTMLLesson](ctx, tx, `select `+htmlLessonJSON+htmlFrom+`where `+htmlAccess+` and l.status='published' and v.id=l.published_version_id and l.id=$4 for share of l,v`, actor.OrganizationID, actor.ID, string(actor.Role), id)
+	l, err := catalogJSON[domain.HTMLLesson](ctx, tx, `select `+htmlLessonJSON+htmlFrom+`where `+htmlAccess+` and not l.protected_assessment and l.status='published' and v.id=l.published_version_id and l.id=$4 for share of l,v`, actor.OrganizationID, actor.ID, string(actor.Role), id)
 	if err != nil {
 		return out, err
 	}
@@ -296,10 +372,34 @@ func (s *Store) AssignHTMLLesson(ctx context.Context, actor domain.User, id stri
 	if err = insertNotification(ctx, tx, actor.OrganizationID, in.StudentID, "Новый HTML-урок", l.Version.Title, "/tasks/"+assignment, "html-assignment:"+assignment); err != nil {
 		return out, err
 	}
+	if err = insertAudit(ctx, tx, actor, "html.assigned", "assignment", assignment, nil); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
 	return s.GetAssignment(ctx, actor, assignment)
+}
+
+func (s *Store) assignProtectedHTML(ctx context.Context, actor domain.User, lesson domain.HTMLLesson, in domain.HTMLAssignInput) (domain.Assignment, error) {
+	input := domain.MaterialAssignmentInput{StudentID: in.StudentID, RequestID: in.RequestID, DueAt: in.DueAt, Mode: "exam"}
+	err := s.db.QueryRow(ctx, `select ma.lesson_id::text from material_assignments ma
+		join html_conversions h on h.learning_lesson_id=ma.lesson_id and h.protected_assessment
+		join html_lesson_versions v on v.id=h.html_version_id
+		where ma.request_owner=$1 and ma.request_id=$2 and v.lesson_id=$3`, actor.ID, input.RequestID, lesson.ID).Scan(&input.LessonID)
+	if err == nil {
+		// Replay the original pinned lesson even after importing another HTML version.
+		payload, _ := json.Marshal(input)
+		return s.materialReplay(ctx, actor, input.RequestID, payload)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.Assignment{}, err
+	}
+	if lesson.Status == "archived" || lesson.Assessment == nil || lesson.Assessment.Status != "published" {
+		return domain.Assignment{}, apperr.ErrInvalidState
+	}
+	input.LessonID = lesson.Assessment.LessonID
+	return s.CreateMaterialAssignment(ctx, actor, input)
 }
 
 func (s *Store) ConvertHTMLLesson(ctx context.Context, actor domain.User, id, version string) (domain.LearningLesson, error) {
@@ -307,27 +407,45 @@ func (s *Store) ConvertHTMLLesson(ctx context.Context, actor domain.User, id, ve
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
-	source, err := s.HTMLOriginal(ctx, actor, id, l.Version.ID)
-	if err != nil {
-		return domain.LearningLesson{}, err
+	if actor.Role != domain.RoleTutor || l.AuthorID != actor.ID {
+		return domain.LearningLesson{}, apperr.ErrForbidden
 	}
-	_, text, err := htmlcontent.Inspect(source)
-	if err != nil {
-		return domain.LearningLesson{}, err
+	var content string
+	if !l.ProtectedAssessment {
+		var source string
+		if err = s.db.QueryRow(ctx, `select source from html_lesson_versions where id=$1`, l.Version.ID).Scan(&source); err != nil {
+			return domain.LearningLesson{}, catalogError(err)
+		}
+		if _, content, err = htmlcontent.Inspect(source); err != nil {
+			return domain.LearningLesson{}, err
+		}
 	}
-	in := domain.LearningLessonInput{TopicID: l.Version.TopicID, Title: l.Version.Title, Summary: l.Version.Summary, Content: text, Track: l.Version.Track, GradeMin: l.Version.GradeMin, GradeMax: l.Version.GradeMax, Difficulty: l.Version.Difficulty}
+	in := domain.LearningLessonInput{TopicID: l.Version.TopicID, Title: l.Version.Title, Summary: l.Version.Summary, Content: content, Track: l.Version.Track, GradeMin: l.Version.GradeMin, GradeMax: l.Version.GradeMax, Difficulty: l.Version.Difficulty}
 	if err = validateLearningLesson(&in); err != nil {
 		return domain.LearningLesson{}, err
 	}
 	var draftID string
 	err = s.catalogWrite(ctx, actor, l.CourseID, func(tx pgx.Tx) error {
 		var err error
+		if l.ProtectedAssessment {
+			err = tx.QueryRow(ctx, `select learning_lesson_id::text from html_conversions where html_version_id=$1 and protected_assessment`, l.Version.ID).Scan(&draftID)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		draftID, err = insertLearningLesson(ctx, tx, actor, l.CourseID, in)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into html_conversions(learning_lesson_id,html_version_id) values($1,$2)`, draftID, l.Version.ID)
-		return err
+		if l.ProtectedAssessment {
+			if _, err = tx.Exec(ctx, `update learning_lessons set assignment_only=true where id=$1`, draftID); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(ctx, `insert into html_conversions(learning_lesson_id,html_version_id,protected_assessment) values($1,$2,$3)`, draftID, l.Version.ID, l.ProtectedAssessment); err != nil {
+			return err
+		}
+		return insertAudit(ctx, tx, actor, "html.converted", "learning_lesson", draftID, nil)
 	})
 	if err != nil {
 		return domain.LearningLesson{}, err

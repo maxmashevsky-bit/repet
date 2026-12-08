@@ -44,18 +44,19 @@ func testVisualHTTP(t *testing.T, call func(string, string, any, *http.Cookie, i
 		in := domain.ExerciseInput{Kind: tcx.kind, Prompt: "Visual " + tcx.kind, Difficulty: 2, Position: i, Config: json.RawMessage(tcx.config), AnswerKey: domain.AnswerKeyInput{Answer: tcx.key, Explanation: "VISUAL_PRIVATE_KEY"}}
 		noConfig := in
 		noConfig.Config = nil
-		call("POST", lp+"/exercises", noConfig, tc, 400)
+		call("POST", lp+"/exercises", fixtureExerciseWrite(noConfig, lesson.DraftRevision, newID()), tc, 400)
 		forged := in
 		var config map[string]any
 		decode(in.Config, &config)
 		config["answer"] = "forged"
 		forged.Config, _ = json.Marshal(config)
-		call("POST", lp+"/exercises", forged, tc, 400)
-		decode(call("POST", lp+"/exercises", in, tc, 201), &exercises[i])
+		call("POST", lp+"/exercises", fixtureExerciseWrite(forged, lesson.DraftRevision, newID()), tc, 400)
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(in, lesson.DraftRevision, newID()), tc, 201), &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
 	call("POST", base+"/courses/"+course.ID+"/publish", map[string]any{}, tc, 200)
 	call("POST", base+"/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	public := call("GET", lp, nil, sc, 200)
 	if strings.Contains(string(public), "VISUAL_PRIVATE_KEY") || strings.Contains(string(public), "answer_key") {
 		t.Fatal("visual keys leaked")
@@ -76,7 +77,8 @@ func testVisualHTTP(t *testing.T, call func(string, string, any, *http.Cookie, i
 		call("POST", path, domain.ExerciseAttemptInput{VersionID: lesson.Version.ID, RequestID: newID(), Answer: answerSet("unknown")}, sc, 400)
 	}
 	// Configuration and keys are copied together; draft editing cannot affect a running publication.
-	call("PUT", lp+"/exercises/"+exercises[0].ID, domain.ExerciseInput{Kind: "number_line", Prompt: "New line", Difficulty: 2, Config: json.RawMessage(`{"min":-10,"max":10,"step":1}`), AnswerKey: domain.AnswerKeyInput{Answer: "7"}}, tc, 200)
+	var editedExercise domain.Exercise
+	decode(call("PUT", lp+"/exercises/"+exercises[0].ID, fixtureExerciseWrite(domain.ExerciseInput{Kind: "number_line", Prompt: "New line", Difficulty: 2, Config: json.RawMessage(`{"min":-10,"max":10,"step":1}`), AnswerKey: domain.AnswerKeyInput{Answer: "7"}}, lesson.DraftRevision, ""), tc, 200), &editedExercise)
 	var old domain.ExerciseAttempt
 	requestID := newID()
 	path := lp + "/exercises/" + exercises[0].ID + "/attempts"
@@ -86,7 +88,7 @@ func testVisualHTTP(t *testing.T, call func(string, string, any, *http.Cookie, i
 	}
 	call("POST", path, domain.ExerciseAttemptInput{VersionID: lesson.Version.ID, RequestID: newID(), Answer: answerValue("7")}, sc, 400)
 	var next domain.LearningLesson
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &next)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(editedExercise.DraftRevision), tc, 200), &next)
 	call("POST", path, domain.ExerciseAttemptInput{VersionID: lesson.Version.ID, RequestID: newID(), Answer: answerValue("2")}, sc, 409)
 	var updated domain.ExerciseAttempt
 	decode(call("POST", path, domain.ExerciseAttemptInput{VersionID: next.Version.ID, RequestID: newID(), Answer: answerValue("7")}, sc, 201), &updated)

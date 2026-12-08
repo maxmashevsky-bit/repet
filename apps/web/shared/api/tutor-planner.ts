@@ -8,7 +8,7 @@ export type TutorPlan = { revision: number; students: PlanStudent[]; lessons: Pl
 export type PlanCalendarResult={created:number;existing:number;unlinked:number;paused:number;from:string;to:string};
 
 export const tutorPlannerApi = {
-  get: () => request<TutorPlan>("/api/v1/tutor-planner"),
+  get: (signal?: AbortSignal) => request<TutorPlan>("/api/v1/tutor-planner", { signal }),
   save: (plan: TutorPlan) => request<TutorPlan>("/api/v1/tutor-planner", { method: "PUT", body: JSON.stringify(plan) }),
   publish:(revision:number,from:string,to:string,request_id:string)=>request<PlanCalendarResult>("/api/v1/tutor-planner/calendar",{method:"POST",body:JSON.stringify({revision,from,to,request_id})})
 };

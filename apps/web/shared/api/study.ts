@@ -12,7 +12,6 @@ export type StudyReview={session_id:string;lesson_id:string;attempt:ExerciseAtte
 const write=<T>(url:string,input:object)=>request<T>(url,{method:"POST",body:JSON.stringify(input)});
 export const studyApi={
  specifications:(offset=0,signal?:AbortSignal)=>request<CatalogPage<ExamSpecification>>(`/api/v1/exam-specifications?limit=20&offset=${offset}`,{signal}),
- specification:(id:string,signal?:AbortSignal)=>request<ExamSpecification>(`/api/v1/exam-specifications/${encodeURIComponent(id)}`,{signal}),
  createSpecification:(input:SpecificationInput)=>write<ExamSpecification>("/api/v1/exam-specifications",input),
  status:(id:string,status:"publish"|"archive")=>write<ExamSpecification>(`/api/v1/exam-specifications/${encodeURIComponent(id)}/${status}`,{}),
  start:(input:StudyInput)=>write<StudySession>("/api/v1/study-sessions",input),

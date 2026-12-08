@@ -7,7 +7,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Conversation'}]
     post:
       summary: Upload reconstructed PNG/JPEG or UTF-8 text to an active private conversation
-      description: 4 MiB source/canonical limit, 4M pixels, 50 MiB and 100 files per owner. Pending files expire after24h. Only uploader can download until sent. Not a general antivirus or PDF upload.
+      description: 4 MiB source/canonical limit, 4 million pixels, and a chat limit of 50 MiB and 100 files per owner. New uploads also count toward the shared 256 MiB/500 account and 2 GiB/5000 organization quotas. Pending files expire after 24 hours and only the uploader can download them until sent.
       requestBody:
         required: true
         content:
@@ -26,7 +26,8 @@ paths:
         '401': {description: No session}
         '404': {description: Not an active participant}
         '409': {description: Upload nonce reused with a different source or name}
-        '422': {description: Quota reached or storage unavailable}
+        '422': {description: Chat limit reached, attachment_quota_exceeded, or private storage unavailable}
+        '429': {description: Upload rate limit reached, headers: {Retry-After: {schema: {type: integer, minimum: 1}}}}
   /messages/conversations/{conversationID}/files/{fileID}:
     parameters:
       - {$ref: '#/components/parameters/Conversation'}
@@ -45,7 +46,7 @@ paths:
     delete:
       summary: Uploader may remove an unsent file; attached files are immutable
       responses:
-        '200': {description: Private object and pending metadata deleted}
+        '200': {description: Pending metadata removed and the private object scheduled for deletion}
         '401': {description: No session}
         '404': {description: Foreign, absent or already attached file}
   /messages/conversations/{conversationID}/references:

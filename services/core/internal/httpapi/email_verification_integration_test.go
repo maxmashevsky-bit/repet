@@ -97,7 +97,8 @@ func TestEmailVerificationPostgres(t *testing.T) {
 	}
 	addr, messages := testSMTP(t)
 	cfg := config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20, RequireEmailVerification: true, AppPublicURL: "http://example.test", SMTPAddr: addr, SMTPFrom: "no-reply@example.test"}
-	server := httptest.NewServer(NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	server := httptest.NewServer(NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer server.Close()
 	call := func(method, path string, body any, cookie *http.Cookie, want int) ([]byte, *http.Cookie) {
 		t.Helper()
@@ -126,10 +127,14 @@ func TestEmailVerificationPostgres(t *testing.T) {
 	}
 	unique, _ := platform.NewUUID()
 	var firstToken string
-	for _, role := range []string{"student", "tutor"} {
-		payload, cookie := call("POST", "/api/v1/auth/register", map[string]any{"display_name": "Проверка почты", "email": role + unique + "@example.test", "password": "Password123!", "role": role, "accept_terms": true}, nil, 201)
-		if !bytes.Contains(payload, []byte(`"verification_email_sent":true`)) || !bytes.Contains(payload, []byte(`"email_verified":false`)) {
+	for _, account := range []string{"first", "second"} {
+		email := account + unique + "@example.test"
+		payload, cookie := call("POST", "/api/v1/auth/register", map[string]any{"display_name": "Проверка почты", "email": email, "password": "Password123!", "accept_terms": true}, nil, 201)
+		if !bytes.Contains(payload, []byte(`"verification_email_sent":true`)) || !bytes.Contains(payload, []byte(`"email_verified":false`)) || !bytes.Contains(payload, []byte(`"role":"student"`)) {
 			t.Fatalf("wrong registration response %s", payload)
+		}
+		if claimed, err := processAuthEmail(t.Context(), cfg, st, store.VerificationMail); err != nil || !claimed {
+			t.Fatalf("verification job: claimed=%t err=%v", claimed, err)
 		}
 		var message string
 		select {
@@ -151,7 +156,7 @@ func TestEmailVerificationPostgres(t *testing.T) {
 		}
 		call("GET", "/api/v1/me", nil, cookie, 200)
 		call("GET", "/api/v1/dashboard", nil, cookie, 403)
-		call("GET", "/api/v1/lessons", nil, cookie, 403)
+		call("GET", "/api/v1/calendar/lessons", nil, cookie, 403)
 		call("POST", "/api/v1/auth/verification-email", map[string]any{}, cookie, 409)
 		call("POST", "/api/v1/auth/verify-email", map[string]any{"token": token, "email_verified": true}, cookie, 400)
 		call("POST", "/api/v1/auth/verify-email", map[string]any{"token": token}, nil, 401)
@@ -175,23 +180,25 @@ func TestEmailVerificationPostgres(t *testing.T) {
 		if !bytes.Contains(verifiedPayload, []byte(`"status":"verified"`)) {
 			t.Fatal("already verified account reported email sent")
 		}
-		payload, _ = call("POST", "/api/v1/auth/login", map[string]any{"email": role + unique + "@example.test", "password": "Password123!"}, nil, 200)
+		payload, _ = call("POST", "/api/v1/auth/login", map[string]any{"email": email, "password": "Password123!"}, nil, 200)
 		if !bytes.Contains(payload, []byte(`"email_verified":true`)) {
 			t.Fatal("verification did not persist")
 		}
 	}
 	cfg.SMTPAddr = "127.0.0.1:1"
-	failed := httptest.NewServer(NewServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
-	defer failed.Close()
-	req, _ := http.NewRequest("POST", failed.URL+"/api/v1/auth/register", strings.NewReader(`{"display_name":"Mail failure","email":"fail`+unique+`@example.test","password":"Password123!","role":"student","accept_terms":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	res, err := failed.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
+	failedEmail := "fail" + unique + "@example.test"
+	defer pool.Exec(t.Context(), `delete from auth_email_outbox where email=$1`, failedEmail)
+	data, _ := call("POST", "/api/v1/auth/register", map[string]any{
+		"display_name": "Mail failure", "email": failedEmail, "password": "Password123!", "accept_terms": true,
+	}, nil, 201)
+	if !bytes.Contains(data, []byte(`"verification_email_queued":true`)) {
+		t.Fatalf("verification job was not queued: %s", data)
 	}
-	defer res.Body.Close()
-	data, _ := io.ReadAll(res.Body)
-	if res.StatusCode != 201 || !bytes.Contains(data, []byte(`"verification_email_sent":false`)) {
-		t.Fatalf("SMTP failure falsely reported success: %s", data)
+	if claimed, err := processAuthEmail(t.Context(), cfg, st, store.VerificationMail); err == nil || !claimed {
+		t.Fatalf("expected SMTP delivery failure: claimed=%t err=%v", claimed, err)
+	}
+	var attempts int
+	if err = pool.QueryRow(t.Context(), `select attempts from auth_email_outbox where email=$1`, failedEmail).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("SMTP failure did not retain the job for retry: attempts=%d err=%v", attempts, err)
 	}
 }

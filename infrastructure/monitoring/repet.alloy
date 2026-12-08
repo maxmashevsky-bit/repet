@@ -1,0 +1,16 @@
+local.file_match "api" {
+  path_targets = [
+    {"__path__" = "/var/log/repet/api.jsonl", "service" = "repet-api"},
+  ]
+}
+
+loki.source.file "api" {
+  targets    = local.file_match.api.targets
+  forward_to = [loki.write.private.receiver]
+}
+
+loki.write "private" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,34 +1,58 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Exercise } from "../../shared/api/catalog";
-import { allCatalogPages } from "../../shared/api/catalog";
+import type { CatalogPage, Exercise } from "../../shared/api/catalog";
 import { exerciseApi, type ExerciseAttempt } from "../../shared/api/exercises";
 import { LibraryError, LibraryLoading } from "../material-library/LibraryUI";
 import { Icon } from "../ui/Icon";
-import { ExerciseRenderer, type SubmitExercise } from "./ExerciseRenderer";
-import { answerError, parseAttempt, parseAttemptsPage } from "./schema";
+import { ExerciseRenderer } from "./ExerciseRenderer";
+import { parseAttempt, parseAttemptsPage } from "./schema";
 
-export function LessonExercises({ lessonID, versionID, exercises, mode }: { lessonID: string; versionID: string; exercises: Exercise[]; mode: "student" | "author" | "reader" }) {
+const pageSize = 20;
+
+export function LessonExercises({ lessonID, exercises, author }: { lessonID: string; exercises: Exercise[]; author: boolean }) {
+  return <section className="material-exercises">
+    <div className="material-results-heading"><h2>Упражнения <span>{exercises.length}</span></h2></div>
+    {exercises.map((exercise, index) => <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} />)}
+    {author ? <SolutionReviews lessonID={lessonID} /> : null}
+  </section>;
+}
+
+function SolutionReviews({ lessonID }: { lessonID: string }) {
+  const [page, setPage] = useState(0);
   const [retry, setRetry] = useState(0);
-  const key = `${lessonID}:${versionID}:${retry}:${mode}`;
-  const [state, setState] = useState<{ key: string; items?: ExerciseAttempt[]; error?: unknown }>({ key: "" });
+  const key = `${lessonID}:${page}:${retry}`;
+  const [state, setState] = useState<{ key: string; data?: Pick<CatalogPage<ExerciseAttempt>, "items" | "total">; error?: unknown }>({ key: "" });
   useEffect(() => {
-    if (mode === "reader") return;
     const controller = new AbortController();
-    allCatalogPages(async (offset) => parseAttemptsPage(await exerciseApi.attempts(lessonID, offset, controller.signal))).then((items) => { if (!controller.signal.aborted) setState({ key, items }); }).catch((error: unknown) => { if (!controller.signal.aborted) setState({ key, error }); });
+    exerciseApi.writtenAttempts(lessonID, page * pageSize, pageSize, controller.signal)
+      .then(parseAttemptsPage)
+      .then(data => { if (!controller.signal.aborted) setState({ key, data }); })
+      .catch((error: unknown) => { if (!controller.signal.aborted) setState({ key, error }); });
     return () => controller.abort();
-  }, [lessonID, key, mode]);
-  const submit: SubmitExercise = async (exercise, answer, requestID) => {
-    const attempt = parseAttempt(await exerciseApi.submit(lessonID, versionID, exercise.id, answer, requestID));
-    if (attempt.exercise_id !== exercise.id || attempt.version_id !== versionID || answerError(exercise, attempt.answer)) throw new Error("Unexpected exercise response");
-    return attempt;
-  };
-  if (mode !== "reader" && state.key !== key) return <LibraryLoading />;
-  if (mode !== "reader" && state.error) return <LibraryError error={state.error} retry={() => setRetry((value) => value + 1)} />;
-  return <section className="material-exercises"><div className="material-results-heading"><h2>Упражнения <span>{exercises.length}</span></h2>{mode === "student" ? <button className="secondary" type="button" onClick={() => setRetry((value) => value + 1)}><Icon name="arrow" size={16} />Обновить результаты</button> : null}</div>
-    {exercises.map((exercise, index) => <ExerciseRenderer key={exercise.id} exercise={exercise} index={index} submit={mode === "student" ? submit : undefined} initialAttempt={mode === "student" ? state.items?.find((attempt) => attempt.version_id === versionID && attempt.exercise_id === exercise.id) : undefined} />)}
-    {mode === "author" ? <section className="engine-reviews"><h2>Решения учеников</h2><button type="button" className="secondary" onClick={() => setRetry((value) => value + 1)}><Icon name="arrow" size={16} />Обновить решения</button>{state.items?.filter((item) => item.kind === "long_text").length ? state.items.filter((item) => item.kind === "long_text").map((attempt) => <ReviewSolution key={`${attempt.id}:${attempt.status}`} lessonID={lessonID} attempt={attempt} reviewed={(updated) => setState((current) => ({ ...current, items: current.items?.map((item) => item.id === updated.id ? updated : item) }))} />) : <p className="muted">Решений на проверку пока нет.</p>}</section> : null}
+  }, [lessonID, key, page]);
+
+  function reviewed(updated: ExerciseAttempt) {
+    setState(current => current.key === key && current.data
+      ? { key, data: { ...current.data, items: current.data.items.map(item => item.id === updated.id ? updated : item) } }
+      : current);
+  }
+
+  const loading = state.key !== key;
+  const data = loading ? undefined : state.data;
+  return <section className="engine-reviews" aria-busy={loading}>
+    <h2>Решения учеников</h2>
+    <button type="button" className="secondary" disabled={loading} onClick={() => { setPage(0); setRetry(value => value + 1); }}>
+      <Icon name="arrow" size={16} />Обновить решения
+    </button>
+    {loading ? <LibraryLoading /> : state.error ? <LibraryError error={state.error} retry={() => setRetry(value => value + 1)} /> :
+      data?.items.length ? data.items.map(attempt => <ReviewSolution key={`${attempt.id}:${attempt.status}`} lessonID={lessonID} attempt={attempt} reviewed={reviewed} />) :
+      <p className="muted">Решений на проверку пока нет на этой странице.</p>}
+    {data && (page > 0 || data.total > pageSize) ? <nav className="material-pagination" aria-label="Страницы решений">
+      <button className="secondary" type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>Назад</button>
+      <span>{page + 1} / {Math.max(page + 1, Math.ceil(data.total / pageSize))}</span>
+      <button className="secondary" type="button" disabled={(page + 1) * pageSize >= data.total || (page + 1) * pageSize > 100000} onClick={() => setPage(page + 1)}>Далее</button>
+    </nav> : null}
   </section>;
 }
 

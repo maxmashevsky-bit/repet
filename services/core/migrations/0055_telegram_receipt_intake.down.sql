@@ -1,0 +1,2 @@
+drop table telegram_receipt_drafts;
+alter table learning_telegram_connections drop column tutor_mfa_confirmed_at;

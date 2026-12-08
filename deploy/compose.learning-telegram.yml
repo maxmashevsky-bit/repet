@@ -1,0 +1,44 @@
+services:
+  api:
+    environment:
+      BOT_INTERNAL_ADDR: :8082
+      LEARNING_TELEGRAM_BOT_USERNAME: ${LEARNING_TELEGRAM_BOT_USERNAME:?Set the new BotFather username}
+      LEARNING_TELEGRAM_BOT_TOKEN_FILE: /run/secrets/learning_telegram_bot_token
+      LEARNING_TELEGRAM_LINK_SECRET_FILE: /run/secrets/learning_telegram_link_secret
+      LEARNING_TELEGRAM_HOMEWORK_LEAD: ${LEARNING_TELEGRAM_HOMEWORK_LEAD:-24h}
+      LEARNING_TELEGRAM_LESSON_LEAD: ${LEARNING_TELEGRAM_LESSON_LEAD:-30m}
+    secrets: [learning_telegram_bot_token, learning_telegram_link_secret]
+    networks:
+      bot-private: {aliases: [bot-api]}
+
+  learning-telegram-bot:
+    image: repet-server-learning-telegram-bot:${REPET_VERSION:-local}
+    build: {context: ., dockerfile: Dockerfile, target: learning-telegram-bot}
+    environment:
+      APP_ENV: production
+      APP_PUBLIC_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}
+      BOT_INTERNAL_URL: http://bot-api:8082
+      LEARNING_TELEGRAM_BOT_USERNAME: ${LEARNING_TELEGRAM_BOT_USERNAME:?Set the new BotFather username}
+      LEARNING_TELEGRAM_BOT_TOKEN_FILE: /run/secrets/learning_telegram_bot_token
+      LEARNING_TELEGRAM_LINK_SECRET_FILE: /run/secrets/learning_telegram_link_secret
+    secrets: [learning_telegram_bot_token, learning_telegram_link_secret]
+    networks: [bot-private, bot-egress]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 64m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+networks:
+  bot-private: {internal: true}
+  bot-egress: {}
+
+secrets:
+  learning_telegram_bot_token: {file: "${SECRETS_DIR:-./secrets}/learning_telegram_bot_token"}
+  learning_telegram_link_secret: {file: "${SECRETS_DIR:-./secrets}/learning_telegram_link_secret"}

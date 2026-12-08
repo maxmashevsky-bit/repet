@@ -15,28 +15,45 @@ import (
 )
 
 type Client struct {
-	endpoint string
-	http     *http.Client
+	origin string
+	http   *http.Client
 }
 
 func NewClient(base string) (*Client, error) {
 	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 		return nil, errors.New("invalid PDF extractor endpoint")
 	}
-	return &Client{endpoint: strings.TrimRight(base, "/") + "/extract", http: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	u.Path = ""
+	u.RawPath = ""
+	return &Client{origin: u.String(), http: &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
+
+func (c *Client) Validate(ctx context.Context, source []byte) error {
+	if !validPDFEnvelope(source) {
+		return ErrInvalidPDF
+	}
+	response, err := c.request(ctx, "/validate", source)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return ErrInvalidPDF
+	default:
+		return errors.New("PDF validation service unavailable")
+	}
+}
+
 func (c *Client) Extract(ctx context.Context, source []byte) (Result, error) {
 	var out Result
 	if len(source) > MaxPDFBytes || !bytes.HasPrefix(source, []byte("%PDF-")) {
 		return out, ErrInvalidPDF
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(source))
-	if err != nil {
-		return out, err
-	}
-	r.Header.Set("Content-Type", "application/pdf")
-	response, err := c.http.Do(r)
+	response, err := c.request(ctx, "/extract", source)
 	if err != nil {
 		return out, err
 	}
@@ -92,6 +109,15 @@ func (c *Client) Extract(ctx context.Context, source []byte) (Result, error) {
 		}
 	}
 	return out, nil
+}
+
+func (c *Client) request(ctx context.Context, path string, source []byte) (*http.Response, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+path, bytes.NewReader(source))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/pdf")
+	return c.http.Do(r) // #nosec G704 -- Origin is operator-configured and callers supply fixed worker paths. Redirects are disabled.
 }
 
 // Re-encoding strips ancillary content before a derived image reaches the application origin.

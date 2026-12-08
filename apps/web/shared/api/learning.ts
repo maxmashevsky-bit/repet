@@ -15,11 +15,11 @@ const base = (lesson: string) => `/api/v1/catalog/lessons/${encodeURIComponent(l
 const write = (url: string, body: object) => request<unknown>(url, { method: "POST", body: JSON.stringify(body) });
 export const learningApi = {
  start: (lesson: string, requestID: string, restart = false,mode?:"practice"|"exam") => write(base(lesson), { request_id: requestID, restart,...(mode?{mode}:{}) }),
- navigate:(lesson:string,id:string,step:string,requestID:string)=>write(`${base(lesson)}/${encodeURIComponent(id)}/navigate`,{request_id:requestID,step}),
+ navigate:(lesson:string,id:string,step:string,requestID:string)=>write(`${base(lesson)}/${encodeURIComponent(id)}/navigate?view=progress`,{request_id:requestID,step}),
  solution:(lesson:string,id:string,exercise:string,signal?:AbortSignal)=>request<unknown>(`${base(lesson)}/${encodeURIComponent(id)}/exercises/${encodeURIComponent(exercise)}/solution`,{signal}),
- state: (lesson: string, id: string, signal?: AbortSignal) => request<unknown>(`${base(lesson)}/${encodeURIComponent(id)}`, { signal }),
+ progress: (lesson: string, id: string, signal?: AbortSignal) => request<unknown>(`${base(lesson)}/${encodeURIComponent(id)}?view=progress`, { signal }),
  results: (lesson: string, offset = 0, signal?: AbortSignal) => request<CatalogPage<LearningAttempt>>(`${base(lesson)}?limit=20&offset=${offset}`, { signal }),
  answers: (lesson: string, id: string, offset = 0, signal?: AbortSignal) => request<unknown>(`${base(lesson)}/${encodeURIComponent(id)}/answers?limit=20&offset=${offset}`, { signal }),
- complete: (lesson: string, id: string, requestID: string) => write(`${base(lesson)}/${encodeURIComponent(id)}/complete`, { request_id: requestID }),
- hint: (lesson: string, id: string, exercise: string, requestID: string) => write(`${base(lesson)}/${encodeURIComponent(id)}/exercises/${encodeURIComponent(exercise)}/hints`, { request_id: requestID })
+ complete: (lesson: string, id: string, requestID: string) => write(`${base(lesson)}/${encodeURIComponent(id)}/complete?view=progress`, { request_id: requestID }),
+ hint: (lesson: string, id: string, exercise: string, requestID: string) => write(`${base(lesson)}/${encodeURIComponent(id)}/exercises/${encodeURIComponent(exercise)}/hints?view=progress`, { request_id: requestID })
 };

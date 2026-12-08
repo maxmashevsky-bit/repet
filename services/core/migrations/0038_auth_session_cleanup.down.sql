@@ -1,0 +1,4 @@
+drop index email_verification_tokens_expiry_idx;
+drop index password_reset_tokens_expiry_idx;
+drop index sessions_active_user_idx;
+drop index sessions_expiry_idx;

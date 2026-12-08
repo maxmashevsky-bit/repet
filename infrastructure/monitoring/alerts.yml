@@ -1,0 +1,53 @@
+groups:
+  - name: repet
+    rules:
+      - alert: RepetApiUnavailable
+        expr: max(up{job="repet-api"}) == 0 or absent(up{job="repet-api"})
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Все API недоступны для Prometheus"}
+      - alert: RepetPostgresUnavailable
+        expr: repet_postgres_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "API не может получить статистику PostgreSQL"}
+      - alert: RepetAvailabilityBudgetFastBurn
+        expr: repet:sli_error_ratio:rate5m > 0.0144 and repet:sli_error_ratio:rate1h > 0.0144 and repet:sli_requests:rate5m >= 0.1
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Ускоренное расходование бюджета ошибок API"}
+      - alert: RepetSlowApi
+        expr: repet:sli_latency_seconds:p95_5m > 0.5 and repet:sli_requests:rate5m >= 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "P95 API выше 500 мс"}
+      - alert: RepetPDFBacklog
+        expr: max(repet_pdf_imports{status="queued"}) > 10 or max(repet_pdf_queue_oldest_ready_seconds) > 180
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "Очередь PDF растёт или ожидает обработки"}
+      - alert: RepetEmailErrors
+        expr: sum(increase(repet_email_errors_total[10m])) > 2
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "Возросла частота ошибок отправки писем"}
+      - alert: RepetThrottling
+        expr: sum(rate(repet_rate_limited_total[5m])) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Возросла частота ответов rate limiter"}
+      - alert: RepetHostDiskLow
+        expr: node_filesystem_avail_bytes{job="repet-host",mountpoint="/"} / node_filesystem_size_bytes{job="repet-host",mountpoint="/"} < 0.15
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "На файловой системе хоста осталось менее 15%"}
+      - alert: RepetPoolSaturated
+        expr: repet_postgres_acquired_connections / repet_postgres_pool_max_connections >= 0.9
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Пул PostgreSQL длительно заполнен"}
+      - alert: RepetPDFQueueStatsUnavailable
+        expr: max(repet_pdf_queue_stats_up) == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Статистика очереди PDF недоступна"}

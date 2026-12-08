@@ -17,10 +17,15 @@ export function parseStudySession(v: unknown): StudySession {
     if (!object(slot) || Object.keys(slot).some(k => !["number", "count", "points"].includes(k)) || !integer(slot.number, 1, 100) || !integer(slot.count, 1, 100) || !integer(slot.points, 1, 100) || numbers.has(slot.number as number)) return fail();
     numbers.add(slot.number as number); count += slot.count as number;
   }
-  if (count > 100 || !date(v.server_time) || typeof v.seed !== "string" || !/^[a-z0-9-]{1,64}$/i.test(v.seed) || !integer(v.points, 0, 10000) || !integer(v.max_points, 1, 10000) || (v.points as number) > (v.max_points as number)) return fail();
+  if (count > 100 || !date(v.server_time) || typeof v.seed !== "string" || !integer(v.points, 0, 10000) || !integer(v.max_points, 1, 10000) || (v.points as number) > (v.max_points as number)) return fail();
   const state = parseLearningState(v.state);
-  if (state.attempt.assignment_id || !state.version.exercises.length || (state.attempt.mode === "exam" ? !date(v.deadline_at) : v.deadline_at !== null)) return fail();
-  if (state.attempt.mode === "exam" && (Date.parse(v.deadline_at as string) <= Date.parse(state.attempt.started_at) || state.attempt.status === "in_progress" && v.points !== 0)) return fail();
+  if (state.attempt.assignment_id || !state.version.exercises.length) return fail();
+  if (state.attempt.mode === "exam") {
+    if (v.seed !== "" || !date(v.deadline_at) || Date.parse(v.deadline_at) <= Date.parse(state.attempt.started_at)) return fail();
+    if (state.attempt.status === "in_progress" && (v.points !== 0 || state.version.content || state.version.example || state.version.exercises.some(exercise => exercise.hint_count))) return fail();
+  } else if (v.deadline_at !== null || !/^[a-z0-9-]{1,64}$/i.test(v.seed)) {
+    return fail();
+  }
   return { ...v, state } as unknown as StudySession;
 }
 

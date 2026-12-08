@@ -11,41 +11,6 @@ import (
 	"tutor-platform/services/core/internal/platform"
 )
 
-func (s *Store) IssueEmailVerification(ctx context.Context, actor domain.User) (string, string, error) {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	defer tx.Rollback(ctx)
-	var email string
-	var verified bool
-	if err := tx.QueryRow(ctx, `select email,email_verified_at is not null from users where id=$1 and organization_id=$2 for update`, actor.ID, actor.OrganizationID).Scan(&email, &verified); err != nil {
-		return "", "", err
-	}
-	if verified {
-		return "", email, nil
-	}
-	var recent bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from email_verification_tokens where user_id=$1 and created_at>clock_timestamp()-interval '1 minute')`, actor.ID).Scan(&recent); err != nil {
-		return "", "", err
-	}
-	if recent {
-		return "", "", apperr.ErrConflict
-	}
-	token, err := platform.RandomToken(32)
-	if err != nil {
-		return "", "", err
-	}
-	_, err = tx.Exec(ctx, `insert into email_verification_tokens(user_id,email,token_hash) values($1,$2,$3) on conflict(user_id) do update set email=excluded.email,token_hash=excluded.token_hash,created_at=clock_timestamp(),expires_at=clock_timestamp()+interval '1 hour',used_at=null`, actor.ID, email, platform.TokenHash(token))
-	if err != nil {
-		return "", "", err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return "", "", err
-	}
-	return token, email, nil
-}
-
 func (s *Store) VerifyEmail(ctx context.Context, actor domain.User, token string) error {
 	token = strings.TrimSpace(token)
 	if len(token) < 32 || len(token) > 256 {
@@ -57,7 +22,8 @@ func (s *Store) VerifyEmail(ctx context.Context, actor domain.User, token string
 	}
 	defer tx.Rollback(ctx)
 	var email string
-	if err = tx.QueryRow(ctx, `select email from users where id=$1 and organization_id=$2 for update`, actor.ID, actor.OrganizationID).Scan(&email); err != nil {
+	var verified bool
+	if err = tx.QueryRow(ctx, `select email,email_verified_at is not null from users where id=$1 and organization_id=$2 for update`, actor.ID, actor.OrganizationID).Scan(&email, &verified); err != nil {
 		return err
 	}
 	var valid bool
@@ -73,6 +39,14 @@ func (s *Store) VerifyEmail(ctx context.Context, actor domain.User, token string
 	}
 	if _, err = tx.Exec(ctx, `update email_verification_tokens set used_at=coalesce(used_at,clock_timestamp()) where user_id=$1`, actor.ID); err != nil {
 		return err
+	}
+	if _, err = tx.Exec(ctx, `delete from auth_email_outbox where kind='verify_email' and user_id=$1`, actor.ID); err != nil {
+		return err
+	}
+	if !verified {
+		if err := insertAudit(ctx, tx, actor, "identity.email_verified", "user", actor.ID, nil); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

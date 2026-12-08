@@ -14,6 +14,10 @@ func (r Role) Valid() bool {
 	return r == RoleTutor || r == RoleStudent || r == RoleAdmin
 }
 
+func (r Role) Privileged() bool {
+	return r == RoleTutor || r == RoleAdmin
+}
+
 type User struct {
 	ID                        string    `json:"id"`
 	OrganizationID            string    `json:"organization_id"`
@@ -25,6 +29,10 @@ type User struct {
 	CreatedAt                 time.Time `json:"created_at"`
 	EmailVerified             bool      `json:"email_verified"`
 	EmailVerificationRequired bool      `json:"email_verification_required"`
+	MFAEnabled                bool      `json:"mfa_enabled,omitempty"`
+	MFAAvailable              bool      `json:"mfa_available,omitempty"`
+	MFASetupRequired          bool      `json:"mfa_setup_required,omitempty"`
+	SessionMFA                bool      `json:"-"`
 }
 
 type Invitation struct {

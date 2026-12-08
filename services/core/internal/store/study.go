@@ -120,6 +120,9 @@ func (s *Store) CreateExamSpecification(ctx context.Context, actor domain.User, 
 	if err != nil {
 		return out, catalogError(err)
 	}
+	if err = insertAudit(ctx, tx, actor, "study.specification_created", "exam_specification", id, nil); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -217,8 +220,22 @@ func (s *Store) SetExamSpecificationStatus(ctx context.Context, actor domain.Use
 			return out, err
 		}
 	}
-	if _, err = s.db.Exec(ctx, `update exam_specifications set status=$2 where id=$1 and author_id=$3 and organization_id=$4`, id, status, actor.ID, actor.OrganizationID); err != nil {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	updated, err := tx.Exec(ctx, `update exam_specifications set status=$2 where id=$1 and author_id=$3 and organization_id=$4 and status is distinct from $2`, id, status, actor.ID, actor.OrganizationID)
+	if err != nil {
 		return out, catalogError(err)
+	}
+	if updated.RowsAffected() != 0 {
+		if err = insertAudit(ctx, tx, actor, "study.specification_"+status, "exam_specification", id, nil); err != nil {
+			return out, err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return out, err
 	}
 	return s.GetExamSpecification(ctx, actor, id)
 }
@@ -232,6 +249,10 @@ func (s *Store) StartStudySession(ctx context.Context, actor domain.User, in dom
 	var out domain.StudySession
 	if actor.Role != domain.RoleStudent {
 		return out, apperr.ErrForbidden
+	}
+	if in.Mode == "exam" {
+		// Older clients can still send a code. It never participates in an exam variant.
+		in.Seed = ""
 	}
 	if !platform.ValidUUID(in.RequestID) || !platform.ValidUUID(in.SpecificationID) || (in.Mode != "practice" && in.Mode != "exam") || len(in.Seed) > 64 || strings.ContainsFunc(in.Seed, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
@@ -252,7 +273,8 @@ func (s *Store) StartStudySession(ctx context.Context, actor domain.User, in dom
 	payload, _ := json.Marshal(in)
 	var old string
 	var matches bool
-	err = tx.QueryRow(ctx, `select id::text,payload=$3::jsonb from study_sessions where student_id=$1 and request_id=$2`, actor.ID, in.RequestID, payload).Scan(&old, &matches)
+	err = tx.QueryRow(ctx, `select id::text,case when payload->>'mode'='exam' then (payload-'seed')=($3::jsonb-'seed') else payload=$3::jsonb end
+		from study_sessions where student_id=$1 and request_id=$2`, actor.ID, in.RequestID, payload).Scan(&old, &matches)
 	if err == nil {
 		if !matches {
 			return out, apperr.ErrConflict
@@ -274,7 +296,7 @@ func (s *Store) StartStudySession(ctx context.Context, actor domain.User, in dom
 		return out, err
 	}
 	var active bool
-	if err = tx.QueryRow(ctx, `select exists(select 1 from learning_attempts where student_id=$1 and lesson_id=$2 and assignment_id is null and completed_at is null)`, actor.ID, collection.LessonID).Scan(&active); err != nil {
+	if err = tx.QueryRow(ctx, `select exists(select 1 from learning_attempts where student_id=$1 and lesson_id=$2 and completed_at is null and (assignment_id is null or mode='exam'))`, actor.ID, collection.LessonID).Scan(&active); err != nil {
 		return out, err
 	}
 	if active {
@@ -346,6 +368,9 @@ func (s *Store) StartStudySession(ctx context.Context, actor domain.User, in dom
 	if err != nil {
 		return out, catalogError(err)
 	}
+	if err = insertAudit(ctx, tx, actor, "study.started", "study_session", sid, map[string]any{"mode": in.Mode}); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
@@ -361,12 +386,43 @@ func (s *Store) expireStudySessions(ctx context.Context, actor domain.User) erro
 	if err = lockLearning(ctx, tx, actor.ID); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `update learning_attempts la set completed_at=ss.deadline_at,player_step='results',theory_seen=true,example_seen=true from study_sessions ss where ss.learning_attempt_id=la.id and ss.student_id=$1 and la.completed_at is null and ss.deadline_at<=clock_timestamp()`, actor.ID)
+	rows, err := tx.Query(ctx, `with expired as (
+		update learning_attempts la set completed_at=ss.deadline_at,player_step='results',theory_seen=true,example_seen=true
+		from study_sessions ss join exam_specifications es on es.id=ss.specification_id
+		where ss.learning_attempt_id=la.id and ss.student_id=$1 and la.completed_at is null and ss.deadline_at<=clock_timestamp()
+		returning ss.id,es.organization_id,ss.student_id,la.id as run_id
+	), recorded as (
+		insert into audit_events(id,organization_id,actor_id,action,resource_type,resource_id)
+		select gen_random_uuid(),organization_id,student_id,'study.expired','study_session',id from expired
+	) select run_id::text from expired`, actor.ID)
 	if err != nil {
 		return err
 	}
+	expired, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, runID := range expired {
+		if err = notifyFinishedStudyReview(ctx, tx, runID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
+
+func notifyFinishedStudyReview(ctx context.Context, tx pgx.Tx, runID string) error {
+	_, err := tx.Exec(ctx, `insert into notifications(id,organization_id,user_id,title,body,href,idempotency_key)
+		select gen_random_uuid(),es.organization_id,es.author_id,'Решение на проверку','Завершён пробный экзамен с развёрнутым ответом.',
+		'/tasks/study/review','study-review:'||ss.id::text
+		from study_sessions ss join exam_specifications es on es.id=ss.specification_id
+		where ss.learning_attempt_id=$1
+		and exists(select 1 from relations r where r.organization_id=es.organization_id and r.tutor_id=es.author_id and r.student_id=ss.student_id and r.status='active')
+		and exists(select 1 from exercise_attempts a where a.learning_attempt_id=ss.learning_attempt_id and a.status='needs_review'
+			and not exists(select 1 from exercise_attempts newer where newer.exercise_id=a.exercise_id and newer.learning_attempt_id=a.learning_attempt_id and newer.attempt_number>a.attempt_number))
+		on conflict (user_id,idempotency_key) do nothing`, runID)
+	return err
+}
+
 func (s *Store) GetStudySession(ctx context.Context, actor domain.User, id string) (domain.StudySession, error) {
 	var out domain.StudySession
 	if actor.Role != domain.RoleStudent {
@@ -377,7 +433,7 @@ func (s *Store) GetStudySession(ctx context.Context, actor domain.User, id strin
 	}
 	var runID, lessonID string
 	var points map[string]int
-	err := s.db.QueryRow(ctx, `select la.id::text,la.lesson_id::text,ss.seed,ss.deadline_at,ss.exercise_points`+studySessionFrom+`where `+studySessionAccess+` and ss.id=$4`, append(catalogArgs(actor), id)...).Scan(&runID, &lessonID, &out.Seed, &out.DeadlineAt, &points)
+	err := s.db.QueryRow(ctx, `select la.id::text,la.lesson_id::text,case when la.mode='practice' then ss.seed else '' end,ss.deadline_at,ss.exercise_points`+studySessionFrom+`where `+studySessionAccess+` and ss.id=$4`, append(catalogArgs(actor), id)...).Scan(&runID, &lessonID, &out.Seed, &out.DeadlineAt, &points)
 	if err != nil {
 		return out, catalogError(err)
 	}
@@ -417,7 +473,7 @@ func (s *Store) ListStudySessions(ctx context.Context, actor domain.User, f doma
 	if err := s.expireStudySessions(ctx, actor); err != nil {
 		return out, err
 	}
-	return catalogJSON[domain.CatalogPage[domain.StudyHistoryEntry]](ctx, s.db, `with eligible as(select ss.id,ss.created_at,jsonb_build_object('id',ss.id,'title',es.title,'attempt',`+learningJSON+`,'deadline_at',ss.deadline_at,'seed',ss.seed) item`+studySessionFrom+`where `+studySessionAccess+`)
+	return catalogJSON[domain.CatalogPage[domain.StudyHistoryEntry]](ctx, s.db, `with eligible as(select ss.id,ss.created_at,jsonb_build_object('id',ss.id,'title',es.title,'attempt',`+learningJSON+`,'deadline_at',ss.deadline_at,'seed',case when la.mode='practice' then ss.seed else '' end) item`+studySessionFrom+`where `+studySessionAccess+`)
  select jsonb_build_object('items',coalesce(jsonb_agg(item order by created_at desc,id),'[]'::jsonb),'total',(select count(*) from eligible),'limit',$4::int,'offset',$5::int) from(select * from eligible order by created_at desc,id limit $4 offset $5)p`, append(catalogArgs(actor), f.Limit, f.Offset)...)
 }
 func (s *Store) ListStudyReviews(ctx context.Context, actor domain.User, f domain.CatalogFilter) (domain.CatalogPage[domain.StudyReview], error) {

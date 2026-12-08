@@ -104,12 +104,10 @@ func (s *Filesystem) Open(ctx context.Context, key string) (io.ReadCloser, error
 	}
 	info, err := f.Stat()
 	if err != nil {
-		f.Close()
-		return nil, err
+		return nil, errors.Join(err, f.Close())
 	}
 	if !info.Mode().IsRegular() || info.Size() > MaxObjectBytes || info.Mode().Perm()&0077 != 0 {
-		f.Close()
-		return nil, errors.New("invalid private object")
+		return nil, errors.Join(errors.New("invalid private object"), f.Close())
 	}
 	return f, nil
 }

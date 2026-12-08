@@ -1,4 +1,5 @@
 import test from "node:test";
+import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
@@ -10,14 +11,14 @@ test("analytics: twenty graded exercises, pending separate, teacher assigns weak
  const teacher=await request.newContext({baseURL}),student=await request.newContext({baseURL}),foreign=await request.newContext({baseURL});
  t.after(async()=>{await browser.close();await teacher.dispose();await student.dispose();await foreign.dispose();});
  async function call(api,method,path,data,status=200){const r=await api.fetch(path,{method,...(data?{data}:{})});assert.equal(r.status(),status,`${method} ${path}: ${await r.text()}`);return r.json();}
- const nonce=crypto.randomUUID(),users=[];for(const[i,api]of[teacher,student,foreign].entries())users.push((await call(api,"POST","/api/v1/auth/register",{email:`analytics-${i}-${nonce}@example.test`,display_name:i===1?"Александра Константинопольская-Рождественская":"Преподаватель аналитики",role:i===1?"student":"tutor",password:"AnalyticsBrowser123!",accept_terms:true},201)).user);
+ const nonce=crypto.randomUUID(),users=[];for(const[i,api]of[teacher,student,foreign].entries())users.push((await registerFixture(api, baseURL, {email:`analytics-${i}-${nonce}@example.test`,display_name:i===1?"Александра Константинопольская-Рождественская":"Преподаватель аналитики",role:i===1?"student":"tutor",password:"AnalyticsBrowser123!",accept_terms:true})).user);
  const invite=await call(teacher,"POST","/api/v1/invitations",{student_email:users[1].email},201);await call(student,"POST",`/api/v1/invitations/${invite.token}/accept`,{},201);
  const course=await call(teacher,"POST","/api/v1/catalog/courses",{title:"Собственная программа математики",track:"school",grade_min:5,grade_max:11,difficulty:1,visibility:"linked_students"},201),base="/api/v1/catalog";await call(teacher,"POST",`${base}/courses/${course.id}/publish`,{});
  for(let n=0;n<2;n++){
   const title=n?"Уравнения":"Дроби",topic=await call(teacher,"POST",`${base}/courses/${course.id}/topics`,{title,position:n},201);await call(teacher,"POST",`${base}/topics/${topic.id}/publish`,{});
   const lesson=await call(teacher,"POST",`${base}/courses/${course.id}/lessons`,{title,topic_id:topic.id,track:"school",grade_min:5,grade_max:11,difficulty:1},201),lp=`${base}/lessons/${lesson.id}`,ex=[];
-  for(let i=0;i<(n?11:10);i++)ex.push(await call(teacher,"POST",lp+"/exercises",{kind:i===10?"long_text":"numeric",prompt:i===10?"Объясните решение.":"Вычислите 3 + 4.",position:i,difficulty:1,options:[],answer_key:{answer:i===10?"[manual]":"7",explanation:"PRIVATE_ANALYTICS_SOLUTION",hints:["Сложите числа"]}},201));
-  await call(teacher,"POST",lp+"/publish",{});const a=await call(teacher,"POST","/api/v1/assignments/material",{request_id:crypto.randomUUID(),student_id:users[1].id,lesson_id:lesson.id,mode:"practice",due_at:new Date(Date.now()+86400000).toISOString()},201),run=await call(student,"POST",`/api/v1/assignments/${a.id}/learning-attempt`,{request_id:crypto.randomUUID()},201);
+  for(let i=0;i<(n?11:10);i++)ex.push(await call(teacher,"POST",lp+"/exercises",{expected_revision:ex.at(-1)?.draft_revision??lesson.draft_revision,request_nonce:crypto.randomUUID(),kind:i===10?"long_text":"numeric",prompt:i===10?"Объясните решение.":"Вычислите 3 + 4.",position:i,difficulty:1,options:[],answer_key:{answer:i===10?"[manual]":"7",explanation:"PRIVATE_ANALYTICS_SOLUTION",hints:["Сложите числа"]}},201));
+  await call(teacher,"POST",lp+"/publish",{expected_revision:ex.at(-1).draft_revision});const a=await call(teacher,"POST","/api/v1/assignments/material",{request_id:crypto.randomUUID(),student_id:users[1].id,lesson_id:lesson.id,mode:"practice",due_at:new Date(Date.now()+86400000).toISOString()},201),run=await call(student,"POST",`/api/v1/assignments/${a.id}/learning-attempt`,{request_id:crypto.randomUUID()},201);
   if(!n){await call(student,"POST",`${lp}/learning-attempts/${run.attempt.id}/navigate`,{request_id:crypto.randomUUID(),step:`exercise:${ex[0].id}`});await call(student,"POST",`${lp}/learning-attempts/${run.attempt.id}/exercises/${ex[0].id}/hints`,{request_id:crypto.randomUUID()});}
   for(let i=0;i<ex.length;i++)await call(student,"POST",`${lp}/exercises/${ex[i].id}/attempts`,{request_id:crypto.randomUUID(),version_id:run.version.id,learning_attempt_id:run.attempt.id,answer:{value:i===10?"Моё развёрнутое решение":!n&&i<5?"0":"7"}},201);
  }

@@ -8,207 +8,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"golang.org/x/crypto/bcrypt"
 
 	"tutor-platform/services/core/internal/apperr"
 	"tutor-platform/services/core/internal/domain"
 	"tutor-platform/services/core/internal/platform"
 )
-
-const SessionCookieName = "repet_session"
-
-func (s *Store) RegisterUser(ctx context.Context, email, displayName, password string, role domain.Role, userAgent, ipAddress string) (domain.User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	displayName = strings.TrimSpace(displayName)
-	if !validEmail(email) || displayName == "" || len(displayName) > 120 || len(password) < 8 || len(password) > 72 || !role.Valid() || role == domain.RoleAdmin {
-		return domain.User{}, "", apperr.ErrBadRequest
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	id, err := platform.NewUUID()
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	token, err := platform.RandomToken(32)
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	sessionID, err := platform.NewUUID()
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `
-		insert into users (id, organization_id, email, display_name, role, password_hash)
-		values ($1, $2, $3, $4, $5, $6)
-	`, id, DefaultOrganizationID, email, displayName, string(role), string(hash))
-	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			return domain.User{}, "", apperr.ErrConflict
-		}
-		return domain.User{}, "", err
-	}
-	if role == domain.RoleTutor {
-		if _, err := tx.Exec(ctx, `insert into tutor_profiles(user_id) values($1)`, id); err != nil {
-			return domain.User{}, "", err
-		}
-	} else {
-		if _, err := tx.Exec(ctx, `insert into student_profiles(user_id) values($1)`, id); err != nil {
-			return domain.User{}, "", err
-		}
-	}
-	if _, err := tx.Exec(ctx, `insert into sessions (id, organization_id, user_id, token_hash, user_agent, ip_address, expires_at) values ($1,$2,$3,$4,$5,$6,$7)`, sessionID, DefaultOrganizationID, id, platform.TokenHash(token), limit(userAgent, 240), limit(ipAddress, 80), time.Now().UTC().Add(14*24*time.Hour)); err != nil {
-		return domain.User{}, "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return domain.User{}, "", err
-	}
-	user, err := s.GetUser(ctx, id)
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	s.recordAudit(ctx, user, "identity.user_registered", "user", user.ID, nil)
-	return user, token, nil
-}
-
-func (s *Store) LoginUser(ctx context.Context, email, password, userAgent, ipAddress string) (domain.User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	var user domain.User
-	var passwordHash string
-	err := s.db.QueryRow(ctx, `
-		select id::text, organization_id::text, email, display_name, role, timezone, locale, created_at, coalesce(password_hash, ''), email_verified_at is not null
-		from users
-		where organization_id=$1 and email=$2
-	`, DefaultOrganizationID, email).Scan(&user.ID, &user.OrganizationID, &user.Email, &user.DisplayName, &user.Role, &user.Timezone, &user.Locale, &user.CreatedAt, &passwordHash, &user.EmailVerified)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.User{}, "", apperr.ErrUnauthorized
-		}
-		return domain.User{}, "", err
-	}
-	if passwordHash == "" || bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(password)) != nil {
-		s.recordAudit(ctx, user, "identity.login_failed", "user", user.ID, nil)
-		return domain.User{}, "", apperr.ErrUnauthorized
-	}
-	token, err := s.CreateSession(ctx, user, userAgent, ipAddress)
-	if err != nil {
-		return domain.User{}, "", err
-	}
-	s.recordAudit(ctx, user, "identity.login_succeeded", "session", "", nil)
-	return user, token, nil
-}
-
-func (s *Store) IssuePasswordReset(ctx context.Context, email string) (string, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	if !validEmail(email) {
-		return "", "", apperr.ErrBadRequest
-	}
-	var userID string
-	err := s.db.QueryRow(ctx, `select id::text from users where organization_id=$1 and email=$2 and password_hash is not null`, DefaultOrganizationID, email).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	token, err := platform.RandomToken(32)
-	if err != nil {
-		return "", "", err
-	}
-	id, err := platform.NewUUID()
-	if err != nil {
-		return "", "", err
-	}
-	if _, err := s.db.Exec(ctx, `insert into password_reset_tokens (id, user_id, token_hash, expires_at) values ($1,$2,$3,$4) on conflict (user_id) do update set token_hash=excluded.token_hash, expires_at=excluded.expires_at, used_at=null, created_at=now()`, id, userID, platform.TokenHash(token), time.Now().UTC().Add(30*time.Minute)); err != nil {
-		return "", "", err
-	}
-	return token, email, nil
-}
-
-func (s *Store) ResetPassword(ctx context.Context, token, password string) error {
-	if len(token) < 32 || len(token) > 128 || len(password) < 8 || len(password) > 72 {
-		return apperr.ErrBadRequest
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var userID string
-	err = tx.QueryRow(ctx, `select user_id::text from password_reset_tokens where token_hash=$1 and used_at is null and expires_at > now() for update`, platform.TokenHash(token)).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return apperr.ErrInvalidState
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update users set password_hash=$1, updated_at=now() where id=$2`, string(hash), userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update sessions set revoked_at=now() where user_id=$1 and revoked_at is null`, userID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `update password_reset_tokens set used_at=now() where user_id=$1 and used_at is null`, userID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func (s *Store) CreateSession(ctx context.Context, user domain.User, userAgent, ipAddress string) (string, error) {
-	id, err := platform.NewUUID()
-	if err != nil {
-		return "", err
-	}
-	token, err := platform.RandomToken(32)
-	if err != nil {
-		return "", err
-	}
-	_, err = s.db.Exec(ctx, `
-		insert into sessions (id, organization_id, user_id, token_hash, user_agent, ip_address, expires_at)
-		values ($1, $2, $3, $4, $5, $6, $7)
-	`, id, user.OrganizationID, user.ID, platform.TokenHash(token), limit(userAgent, 240), limit(ipAddress, 80), time.Now().UTC().Add(14*24*time.Hour))
-	return token, err
-}
-
-func (s *Store) UserBySessionToken(ctx context.Context, token string) (domain.User, error) {
-	if token == "" {
-		return domain.User{}, apperr.ErrUnauthorized
-	}
-	row := s.db.QueryRow(ctx, `
-		select u.id::text, u.organization_id::text, u.email, u.display_name, u.role, u.timezone, u.locale, u.created_at, u.email_verified_at is not null
-		from sessions s
-		join users u on u.id=s.user_id
-		where s.token_hash=$1 and s.revoked_at is null and s.expires_at > now()
-	`, platform.TokenHash(token))
-	var user domain.User
-	if err := row.Scan(&user.ID, &user.OrganizationID, &user.Email, &user.DisplayName, &user.Role, &user.Timezone, &user.Locale, &user.CreatedAt, &user.EmailVerified); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.User{}, apperr.ErrUnauthorized
-		}
-		return domain.User{}, err
-	}
-	return user, nil
-}
-
-func (s *Store) RevokeSession(ctx context.Context, token string) error {
-	if token == "" {
-		return nil
-	}
-	_, err := s.db.Exec(ctx, `update sessions set revoked_at=now() where token_hash=$1 and revoked_at is null`, platform.TokenHash(token))
-	return err
-}
 
 func (s *Store) UpdateProfile(ctx context.Context, actor domain.User, displayName, timezone, locale string) (domain.User, error) {
 	displayName = strings.TrimSpace(displayName)
@@ -220,34 +24,49 @@ func (s *Store) UpdateProfile(ctx context.Context, actor domain.User, displayNam
 	if _, err := time.LoadLocation(timezone); err != nil {
 		return domain.User{}, apperr.ErrBadRequest
 	}
-	if _, err := s.db.Exec(ctx, `
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return domain.User{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
 		update users set display_name=$1, timezone=$2, locale=$3, updated_at=now()
 		where id=$4 and organization_id=$5
 	`, displayName, timezone, locale, actor.ID, actor.OrganizationID); err != nil {
 		return domain.User{}, err
 	}
-	user, err := s.GetUser(ctx, actor.ID)
-	if err != nil {
+	if err := insertAudit(ctx, tx, actor, "profile.updated", "user", actor.ID, nil); err != nil {
 		return domain.User{}, err
 	}
-	s.recordAudit(ctx, user, "profile.updated", "user", user.ID, nil)
-	return user, nil
+	if err := tx.Commit(ctx); err != nil {
+		return domain.User{}, err
+	}
+	return s.GetUser(ctx, actor.ID)
 }
 
+type rowsQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+const conversationListFrom = `from conversations c
+	join users tutor on tutor.id=c.tutor_id
+	join users student on student.id=c.student_id`
+const conversationListAccess = `c.organization_id=$1 and $2 in ('tutor','student','admin') and (c.tutor_id=$3 or c.student_id=$3)
+	and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id
+		and r.student_id=c.student_id and r.status='active')`
+const conversationListOrder = `order by c.created_at desc,c.id desc limit 100`
+
 func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]domain.Conversation, error) {
-	rows, err := s.db.Query(ctx, `
+	return listConversations(ctx, s.db, actor)
+}
+
+func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([]domain.Conversation, error) {
+	rows, err := q.Query(ctx, `
 		select c.id::text, c.tutor_id::text, tutor.display_name, c.student_id::text, student.display_name,
 		  coalesce((select case when body<>'' then body when file_id is not null then 'Файл' when assignment_id is not null then 'Задание' else 'Учебный урок' end from messages m where m.conversation_id=c.id order by m.sequence desc limit 1), ''),
 		  c.created_at,
 		  (select count(*) from messages m where m.conversation_id=c.id and m.author_id<>$3 and m.sequence>coalesce((select last_sequence from message_read_cursors where conversation_id=c.id and user_id=$3),0))
-		from conversations c
-		join users tutor on tutor.id=c.tutor_id
-		join users student on student.id=c.student_id
-		where c.organization_id=$1 and $2 in ('tutor','student','admin') and (c.tutor_id=$3 or c.student_id=$3)
-		and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
-		order by c.created_at desc
-		limit 100
-	`, actor.OrganizationID, string(actor.Role), actor.ID)
+		`+conversationListFrom+` where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -263,53 +82,199 @@ func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]dom
 	return out, rows.Err()
 }
 
-func (s *Store) ListMessages(ctx context.Context, actor domain.User, conversationID string, offset int) ([]domain.Message, error) {
-	if !platform.ValidUUID(conversationID) || offset < 0 || offset > 100000 {
-		return nil, apperr.ErrBadRequest
+func (s *Store) DashboardRosterUpdates(ctx context.Context, actor domain.User, knownVersion string) (domain.RosterUpdates, error) {
+	var out domain.RosterUpdates
+	if actor.Role != domain.RoleTutor {
+		return out, apperr.ErrForbidden
 	}
-	if err := s.authorizeConversation(ctx, actor, conversationID); err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(ctx, `
-		select m.id::text, m.conversation_id::text, m.author_id::text, m.body, m.created_at, m.sequence,
-		coalesce(m.file_id::text,''),coalesce(m.assignment_id::text,''),coalesce(m.learning_lesson_id::text,'')
-		from messages m join conversations c on c.id=m.conversation_id
-		where m.organization_id=$1 and m.conversation_id=$2 and (c.tutor_id=$4 or c.student_id=$4)
-		and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
-		order by m.sequence desc
-		limit 80
-		offset $3
-	`, actor.OrganizationID, conversationID, offset, actor.ID)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	out.Version, err = conversationVersion(ctx, tx, actor, true)
+	if err != nil {
+		return out, err
+	}
+	if out.Version != knownVersion {
+		relations, err := listRelations(ctx, tx, actor)
+		if err != nil {
+			return out, err
+		}
+		conversations, err := listConversations(ctx, tx, actor)
+		if err != nil {
+			return out, err
+		}
+		out.Relations = &relations
+		out.Conversations = &conversations
+	}
+	return out, tx.Commit(ctx)
+}
+
+// Sequences and cursors track changes without reading message bodies or counting unread rows.
+func conversationVersion(ctx context.Context, q catalogQuerier, actor domain.User, includeRelations bool) (string, error) {
+	var version string
+	err := q.QueryRow(ctx, `with visible_conversations as (
+		select c.id,c.created_at,c.tutor_id,c.student_id,tutor.display_name as tutor_name,student.display_name as student_name,
+			c.last_message_sequence,rc.last_sequence
+		`+conversationListFrom+`
+		left join message_read_cursors rc on rc.conversation_id=c.id and rc.user_id=$3
+		where `+conversationListAccess+` `+conversationListOrder+`
+	)
+	select md5(jsonb_build_array(
+		case when $4 then (select jsonb_agg(jsonb_build_array(r.id,r.tutor_id,r.student_id,r.status,r.created_at) order by r.id)
+			from relations r where `+relationListAccess+`) end,
+		(select jsonb_agg(to_jsonb(c) order by c.id) from visible_conversations c)
+	)::text)`, actor.OrganizationID, string(actor.Role), actor.ID, includeRelations).Scan(&version)
+	return version, err
+}
+
+func (s *Store) ChatUpdates(ctx context.Context, actor domain.User, knownVersion, conversationID string, page MessagePageQuery) (domain.ChatUpdates, error) {
+	var out domain.ChatUpdates
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	if conversationID != "" {
+		thread, err := listConversationMessages(ctx, tx, actor, conversationID, page)
+		if err != nil && !errors.Is(err, apperr.ErrNotFound) {
+			return out, err
+		}
+		// An unavailable thread must not prevent the browser from receiving the new list.
+		if err == nil {
+			out.Thread = &thread
+		}
+	}
+	out.ListVersion, err = conversationVersion(ctx, tx, actor, false)
+	if err != nil {
+		return out, err
+	}
+	if out.ListVersion != knownVersion {
+		conversations, err := listConversations(ctx, tx, actor)
+		if err != nil {
+			return out, err
+		}
+		out.Conversations = &conversations
+	}
+	out.NotificationSummary, err = notificationSummary(ctx, tx, actor)
+	if err != nil {
+		return out, err
+	}
+	return out, tx.Commit(ctx)
+}
+
+type MessagePageQuery struct {
+	Offset         int
+	AfterSequence  *int64
+	BeforeSequence *int64
+}
+
+func (s *Store) ListConversationMessages(ctx context.Context, actor domain.User, conversationID string, page MessagePageQuery) (domain.ConversationMessages, error) {
+	return listConversationMessages(ctx, s.db, actor, conversationID, page)
+}
+
+func listConversationMessages(ctx context.Context, q interface {
+	rowsQuerier
+	catalogQuerier
+}, actor domain.User, conversationID string, page MessagePageQuery) (domain.ConversationMessages, error) {
+	var out domain.ConversationMessages
+	if !platform.ValidUUID(conversationID) || page.Offset < 0 || page.Offset > 100000 {
+		return out, apperr.ErrBadRequest
+	}
+	if err := authorizeConversation(ctx, q, actor, conversationID); err != nil {
+		return out, err
+	}
+	order, sequenceFilter := "desc", ""
+	args := []any{actor.OrganizationID, conversationID, page.Offset, actor.ID, page.AfterSequence}
+	if page.AfterSequence != nil {
+		order, sequenceFilter = "asc", " and m.sequence>$5::bigint"
+	} else if page.BeforeSequence != nil {
+		sequenceFilter = " and m.sequence<$6::bigint"
+		args = append(args, *page.BeforeSequence)
+	}
+	rows, err := q.Query(ctx, `
+		with authorized as materialized (
+			select c.id from conversations c
+			where c.id=$2 and c.organization_id=$1 and (c.tutor_id=$4 or c.student_id=$4)
+			and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
+		), messages_page as materialized (
+			select m.id,m.conversation_id,m.author_id,m.body,m.created_at,m.sequence,
+			       m.file_id,m.assignment_id,m.learning_lesson_id,false as reference_only
+			from messages m
+			where m.organization_id=$1 and m.conversation_id=$2 and exists(select 1 from authorized)`+sequenceFilter+`
+			order by m.sequence `+order+`
+			limit 80 offset $3
+		), recent_references as (
+			select id,conversation_id,author_id,'' as body,created_at,sequence,file_id,
+			       assignment_id,learning_lesson_id,true as reference_only
+			from (
+				select m.id,m.conversation_id,m.author_id,m.created_at,m.sequence,
+				       m.file_id,m.assignment_id,m.learning_lesson_id
+				from messages m
+				where $5::bigint is not null and m.organization_id=$1 and m.conversation_id=$2
+				  and exists(select 1 from authorized)
+				order by m.sequence desc limit 80
+			) recent
+			where sequence<=$5 and (assignment_id is not null or learning_lesson_id is not null)
+		), page as (
+			select * from messages_page
+			union all select * from recent_references
+		), attachments as materialized (
+			select p.*, case
+				when p.file_id is not null then 'file'
+				when p.assignment_id is not null then 'assignment'
+				when p.learning_lesson_id is not null then 'lesson'
+				else ''
+			end as kind,
+			case when p.assignment_id is not null or p.learning_lesson_id is not null
+				then chat_reference_available(p.conversation_id,p.assignment_id,p.learning_lesson_id)
+				else false
+			end as reference_available
+			from page p
+		)
+		select p.id::text, p.conversation_id::text, p.author_id::text, p.body, p.created_at, p.sequence, p.reference_only, p.kind,
+		       coalesce(f.id::text,a.id::text,l.id::text,''),
+		       coalesce(f.filename,a.title,v.title,''), coalesce(f.content_type,''), coalesce(f.size_bytes,0)
+		from attachments p
+		left join chat_files f on f.id=p.file_id and f.conversation_id=p.conversation_id and f.attached_at is not null
+		left join assignments a on a.id=p.assignment_id and p.reference_available
+		left join learning_lessons l on l.id=p.learning_lesson_id and p.reference_available
+		left join lesson_versions v on v.id=l.published_version_id
+		order by p.sequence
+	`, args...)
+	if err != nil {
+		return out, err
 	}
 	defer rows.Close()
-	out := make([]domain.Message, 0)
-	type references struct{ file, assignment, lesson string }
-	refs := make([]references, 0)
+	out.Messages = make([]domain.Message, 0)
 	for rows.Next() {
 		var msg domain.Message
-		var ref references
-		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &ref.file, &ref.assignment, &ref.lesson); err != nil {
-			return nil, err
+		var attachment domain.ChatAttachment
+		var referenceOnly bool
+		var contentType string
+		var size int64
+		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &referenceOnly,
+			&attachment.Kind, &attachment.ID, &attachment.Title, &contentType, &size); err != nil {
+			return out, err
 		}
-		out = append(out, msg)
-		refs = append(refs, ref)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
-	for i, ref := range refs {
-		out[i].Attachment, err = s.chatAttachment(ctx, s.db, conversationID, ref.file, ref.assignment, ref.lesson)
-		if err != nil {
-			return nil, err
+		if attachment.Kind != "" {
+			attachment.Available = attachment.ID != ""
+			if attachment.Kind == "file" {
+				if !attachment.Available {
+					return out, apperr.ErrNotFound
+				}
+				attachment.File = &domain.ChatFile{ID: attachment.ID, Filename: attachment.Title, ContentType: contentType, Size: size}
+			}
+			msg.Attachment = &attachment
+		}
+		if referenceOnly {
+			out.References = append(out.References, domain.MessageReferenceUpdate{ID: msg.ID, Attachment: msg.Attachment})
+		} else {
+			out.Messages = append(out.Messages, msg)
 		}
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) SendMessage(ctx context.Context, actor domain.User, conversationID, body, idempotencyKey string) (domain.Message, error) {
@@ -346,11 +311,9 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,1522))`, conversationID+actor.ID+idempotencyKey); err != nil {
 		return domain.Message{}, err
 	}
-	var recipientID string
-	// Keep the resource grant stable until commit; revocation waits for this send.
-	err = tx.QueryRow(ctx, `select case when c.tutor_id=$2 then c.student_id::text else c.tutor_id::text end from conversations c join relations r on r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active' where c.id=$1 and c.organization_id=$3 and $2 in(c.tutor_id,c.student_id) for share of r`, conversationID, actor.ID, actor.OrganizationID).Scan(&recipientID)
+	recipientID, err := lockConversationRelation(ctx, tx, actor, conversationID)
 	if err != nil {
-		return domain.Message{}, catalogError(err)
+		return domain.Message{}, err
 	}
 	var msg domain.Message
 	var fileID, assignmentID, lessonID string
@@ -397,58 +360,181 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 	if err := insertNotification(ctx, tx, actor.OrganizationID, recipientID, "Новое сообщение", actor.DisplayName, "/messages?conversation="+conversationID, "message:"+msg.ID); err != nil {
 		return domain.Message{}, err
 	}
+	if err := insertAudit(ctx, tx, actor, "message.sent", "conversation", conversationID, nil); err != nil {
+		return domain.Message{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Message{}, err
 	}
-	s.recordAudit(ctx, actor, "message.sent", "conversation", conversationID, nil)
 	return msg, nil
 }
 
 func (s *Store) ListAssignments(ctx context.Context, actor domain.User) ([]domain.Assignment, error) {
-	return s.ListAssignmentsPage(ctx, actor, 0)
+	page, err := s.searchAssignments(ctx, actor, 0, "", "", true)
+	return page.Assignments, err
+}
+
+const assignmentVisibleToStudent = `a.status<>'draft'`
+const assignmentListAccess = `a.organization_id=$1 and ($2='admin' or a.tutor_id=$3 or a.student_id=$3)
+	and ($2<>'student' or ` + assignmentVisibleToStudent + `)
+	and ((a.kind='text' and not exists(select 1 from html_assignment_links h where h.assignment_id=a.id))
+		or ($2 in ('tutor','student') and ` + assignmentHasActiveRelation + `))`
+
+func (s *Store) DashboardAssignments(ctx context.Context, actor domain.User) (domain.DashboardAssignments, error) {
+	if !actor.Role.Valid() || !platform.ValidUUID(actor.ID) || !platform.ValidUUID(actor.OrganizationID) {
+		return domain.DashboardAssignments{}, apperr.ErrForbidden
+	}
+	return catalogJSON[domain.DashboardAssignments](ctx, s.db, `with visible as materialized (
+		select a.id,a.student_id,a.title,a.topic,a.status,a.due_at,a.max_score,a.kind from assignments a
+		where `+assignmentListAccess+` and
+			(($2<>'tutor' and a.status='done') or (`+assignmentHasActiveRelation+` and
+				(($2='tutor' and a.status='submitted') or ($2<>'tutor' and a.status in ('assigned','revision')))))
+	), to_review as (
+		select id,student_id,title,status,due_at from visible where status='submitted' order by due_at,id limit 3
+	)
+	select jsonb_build_object(
+		'review_total',(select count(*) from visible where status='submitted'),
+		'review',coalesce((select jsonb_agg(jsonb_build_object('id',r.id,'title',r.title,'status',r.status,'due_at',r.due_at,
+			'student_name',u.display_name) order by r.due_at,r.id) from to_review r join users u on u.id=r.student_id),'[]'::jsonb),
+		'open',(select jsonb_build_object('id',v.id,'title',v.title,'topic',v.topic,'status',v.status,'due_at',v.due_at,
+			'started',v.kind='material' and exists(select 1 from learning_attempts la where la.assignment_id=v.id))
+			from visible v where status in ('assigned','revision') order by due_at,id limit 1),
+		'checked',(select jsonb_build_object('id',v.id,'title',v.title,'status',v.status,'due_at',v.due_at,
+			'score',sub.score,'max_score',v.max_score) from visible v
+			left join assignment_submissions sub on sub.assignment_id=v.id and sub.student_id=v.student_id
+			where v.status='done' order by v.due_at,v.id limit 1)
+	)`, actor.OrganizationID, string(actor.Role), actor.ID)
 }
 
 func (s *Store) ListAssignmentsPage(ctx context.Context, actor domain.User, offset int) ([]domain.Assignment, error) {
-	if offset < 0 || offset > 100000 {
-		return nil, apperr.ErrBadRequest
+	page, err := s.SearchAssignments(ctx, actor, offset, "", "")
+	return page.Assignments, err
+}
+
+type AssignmentPage struct {
+	Assignments []domain.Assignment `json:"assignments"`
+	HasMore     bool                `json:"has_more"`
+	NextOffset  int                 `json:"next_offset"`
+}
+
+type AssignmentCardsPage struct {
+	Assignments []domain.AssignmentCard `json:"assignments"`
+	HasMore     bool                    `json:"has_more"`
+	NextOffset  int                     `json:"next_offset"`
+}
+
+const assignmentPageSize = 100
+const assignmentListFilter = assignmentListAccess + `
+	and ($5='' or a.status=$5 or ($5='open' and a.status in ('assigned','revision','overdue'))
+		or ($5='review' and a.status='submitted' and a.kind='text'))
+	and ($6='' or strpos(lower(a.title),lower($6))>0)`
+
+func validateAssignmentList(actor domain.User, offset int, filter, query string) error {
+	switch filter {
+	case "", "open", "assigned", "submitted", "review", "done":
+	default:
+		return apperr.ErrBadRequest
+	}
+	if offset < 0 || offset > 100000 || len(query) > 400 || strings.ContainsRune(query, 0) {
+		return apperr.ErrBadRequest
+	}
+	if !actor.Role.Valid() || !platform.ValidUUID(actor.ID) || !platform.ValidUUID(actor.OrganizationID) {
+		return apperr.ErrForbidden
+	}
+	return nil
+}
+
+func (s *Store) SearchAssignmentCards(ctx context.Context, actor domain.User, offset int, filter, query string) (AssignmentCardsPage, error) {
+	query = strings.TrimSpace(query)
+	if err := validateAssignmentList(actor, offset, filter, query); err != nil {
+		return AssignmentCardsPage{}, err
+	}
+	rows, err := s.db.Query(ctx, `with page as (
+		select a.id,a.kind,a.title,a.student_id,a.topic,a.status,a.due_at from assignments a
+		where `+assignmentListFilter+` order by a.due_at,a.id limit $7 offset $4
+	)
+	select p.id::text,p.kind,p.title,u.display_name,p.topic,p.status,p.due_at,coalesce(sub.submission_revision,0),
+		exists(select 1 from html_assignment_links h where h.assignment_id=p.id)
+	from page p join users u on u.id=p.student_id
+	left join assignment_submissions sub on sub.assignment_id=p.id and sub.student_id=p.student_id
+	order by p.due_at,p.id`, actor.OrganizationID, string(actor.Role), actor.ID, offset, filter, query, assignmentPageSize+1)
+	if err != nil {
+		return AssignmentCardsPage{}, err
+	}
+	defer rows.Close()
+	page := AssignmentCardsPage{Assignments: make([]domain.AssignmentCard, 0, assignmentPageSize)}
+	for rows.Next() {
+		if len(page.Assignments) == assignmentPageSize {
+			page.HasMore = offset+assignmentPageSize <= 100000
+			break
+		}
+		var card domain.AssignmentCard
+		if err := rows.Scan(&card.ID, &card.Kind, &card.Title, &card.StudentName, &card.Topic, &card.Status, &card.DueAt, &card.SubmissionRevision, &card.HasHTML); err != nil {
+			return AssignmentCardsPage{}, err
+		}
+		page.Assignments = append(page.Assignments, card)
+	}
+	page.NextOffset = offset + len(page.Assignments)
+	return page, rows.Err()
+}
+
+func (s *Store) SearchAssignments(ctx context.Context, actor domain.User, offset int, filter, query string) (AssignmentPage, error) {
+	return s.searchAssignments(ctx, actor, offset, filter, query, false)
+}
+
+func (s *Store) searchAssignments(ctx context.Context, actor domain.User, offset int, filter, query string, dashboard bool) (AssignmentPage, error) {
+	const size = assignmentPageSize
+	query = strings.TrimSpace(query)
+	if err := validateAssignmentList(actor, offset, filter, query); err != nil {
+		return AssignmentPage{}, err
 	}
 	rows, err := s.db.Query(ctx, `
 		select a.id::text, a.tutor_id::text, a.student_id::text, student.display_name, a.title, a.subject, a.topic, a.body,
-		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
+		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), coalesce(sub.submission_revision, 0), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`,not `+assignmentHasActiveRelation+`
 		from assignments a
 		join users student on student.id=a.student_id
 		left join assignment_submissions sub on sub.assignment_id=a.id and sub.student_id=a.student_id
 		left join material_assignments ma on ma.assignment_id=a.id
-		where a.organization_id=$1 and ($2='admin' or a.tutor_id=$3 or a.student_id=$3)
-		and (a.kind='text' or ($2 in ('tutor','student') and exists(select 1 from relations rel where rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.organization_id=a.organization_id and rel.status='active')))
-		and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or ($2 in ('tutor','student') and exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active')))
-		order by a.due_at asc, a.id asc
-		limit 100
+		where `+assignmentListFilter+`
+		order by case when $8 and (($2='student' and a.status in ('assigned','revision')) or ($2='tutor' and a.status='submitted')) then 0 else 1 end,
+		  a.due_at asc, a.id asc
+		limit $7
 		offset $4
-	`, actor.OrganizationID, string(actor.Role), actor.ID, offset)
+	`, actor.OrganizationID, string(actor.Role), actor.ID, offset, filter, query, size+1, dashboard)
 	if err != nil {
-		return nil, err
+		return AssignmentPage{}, err
 	}
 	defer rows.Close()
-	out := make([]domain.Assignment, 0)
+	out := AssignmentPage{Assignments: make([]domain.Assignment, 0, size)}
 	for rows.Next() {
-		var item domain.Assignment
-		if err := rows.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
-			return nil, err
+		if len(out.Assignments) == size {
+			out.HasMore = offset+size <= 100000
+			break
 		}
-		out = append(out, item)
+		var item domain.Assignment
+		if err := rows.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.SubmissionRevision, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML, &item.ReadOnly); err != nil {
+			return AssignmentPage{}, err
+		}
+		out.Assignments = append(out.Assignments, item)
 	}
+	out.NextOffset = offset + len(out.Assignments)
 	return out, rows.Err()
 }
 
-func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, studentID, title, subject, topic, body string, dueAt time.Time, maxScore int) (domain.Assignment, error) {
+func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, studentID, title, subject, topic, body string, dueAt time.Time, maxScore int, files ...AssignmentFileInput) (domain.Assignment, error) {
 	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleAdmin {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
-	if !platform.ValidUUID(studentID) || strings.TrimSpace(title) == "" || len(title) > 180 || strings.TrimSpace(body) == "" || len(body) > 4000 || len(subject) > 80 || len(topic) > 120 || !dueAt.After(time.Now()) || maxScore < 1 || maxScore > 1000 {
+	if !platform.ValidUUID(studentID) || strings.TrimSpace(title) == "" || len(title) > 180 || (strings.TrimSpace(body) == "" && len(files) == 0) || len(body) > 4000 || len(subject) > 80 || len(topic) > 120 || !dueAt.After(time.Now()) || maxScore < 1 || maxScore > 1000 {
 		return domain.Assignment{}, apperr.ErrBadRequest
 	}
-	if _, err := s.GetRelationByParticipants(ctx, actor, actor.ID, studentID); err != nil {
+	if len(files) > 0 {
+		if _, err := s.GetRelationByParticipants(ctx, actor, actor.ID, studentID); err != nil {
+			return domain.Assignment{}, err
+		}
+	}
+	normalizedFiles, metadata, err := s.prepareAssignmentFiles(ctx, files)
+	if err != nil {
 		return domain.Assignment{}, err
 	}
 	id, err := platform.NewUUID()
@@ -460,6 +546,9 @@ func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, student
 		return domain.Assignment{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockActiveTeachingRelation(ctx, tx, actor.OrganizationID, actor.ID, studentID); err != nil {
+		return domain.Assignment{}, err
+	}
 	var item domain.Assignment
 	err = tx.QueryRow(ctx, `
 		insert into assignments (id, organization_id, tutor_id, student_id, title, subject, topic, body, status, due_at, max_score)
@@ -469,22 +558,39 @@ func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, student
 	if err != nil {
 		return domain.Assignment{}, err
 	}
+	if err = insertAssignmentFiles(ctx, tx, id, "condition", normalizedFiles, metadata); err != nil {
+		return domain.Assignment{}, catalogError(err)
+	}
 	if err := insertNotification(ctx, tx, actor.OrganizationID, studentID, "Новое задание", item.Title, "/tasks?task="+item.ID, "assignment:"+item.ID+":published"); err != nil {
 		return domain.Assignment{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := insertAudit(ctx, tx, actor, "assignment.published", "assignment", item.ID, nil); err != nil {
 		return domain.Assignment{}, err
 	}
-	s.recordAudit(ctx, actor, "assignment.published", "assignment", item.ID, nil)
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Assignment{}, catalogError(err)
+	}
 	return s.getAssignmentForActor(ctx, actor, item.ID)
 }
 
 func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignmentID, answer string) (domain.Assignment, error) {
+	return s.submitAssignment(ctx, actor, assignmentID, answer, nil)
+}
+
+// SubmitAssignmentAtRevision is required for callers submitting from an assignment snapshot.
+func (s *Store) SubmitAssignmentAtRevision(ctx context.Context, actor domain.User, assignmentID, answer string, expectedSubmissionRevision int64, files ...AssignmentFileInput) (domain.Assignment, error) {
+	if expectedSubmissionRevision < 0 {
+		return domain.Assignment{}, apperr.ErrBadRequest
+	}
+	return s.submitAssignment(ctx, actor, assignmentID, answer, &expectedSubmissionRevision, files...)
+}
+
+func (s *Store) submitAssignment(ctx context.Context, actor domain.User, assignmentID, answer string, expectedSubmissionRevision *int64, files ...AssignmentFileInput) (domain.Assignment, error) {
 	if actor.Role != domain.RoleStudent {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
 	answer = strings.TrimSpace(answer)
-	if !platform.ValidUUID(assignmentID) || answer == "" || len(answer) > 8000 {
+	if !platform.ValidUUID(assignmentID) || len(answer) > 8000 {
 		return domain.Assignment{}, apperr.ErrBadRequest
 	}
 	tx, err := s.db.Begin(ctx)
@@ -493,16 +599,51 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 	}
 	defer tx.Rollback(ctx)
 	var tutorID, title, status string
-	err = tx.QueryRow(ctx, `select tutor_id::text, title, status from assignments a where id=$1 and organization_id=$2 and student_id=$3 and kind='text'
- and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active')) for update`, assignmentID, actor.OrganizationID, actor.ID).Scan(&tutorID, &title, &status)
+	err = tx.QueryRow(ctx, `select a.tutor_id::text, a.title, a.status from assignments a
+		join relations rel on `+assignmentTeachingRelation+`
+		where a.id=$1 and a.organization_id=$2 and a.student_id=$3 and a.kind='text' and `+assignmentVisibleToStudent+`
+		for update of a for share of rel`, assignmentID, actor.OrganizationID, actor.ID).Scan(&tutorID, &title, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Assignment{}, apperr.ErrNotFound
 	}
 	if err != nil {
 		return domain.Assignment{}, err
 	}
+	if expectedSubmissionRevision != nil {
+		// Read after acquiring the assignment lock so this sees any submission committed while waiting.
+		var currentRevision int64
+		err = tx.QueryRow(ctx, `select submission_revision from assignment_submissions
+			where assignment_id=$1 and organization_id=$2 and student_id=$3`, assignmentID, actor.OrganizationID, actor.ID).Scan(&currentRevision)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return domain.Assignment{}, err
+		}
+		if currentRevision != *expectedSubmissionRevision {
+			return domain.Assignment{}, apperr.ErrConflict
+		}
+	}
 	if status != "assigned" && status != "revision" {
 		return domain.Assignment{}, apperr.ErrInvalidState
+	}
+	if answer == "" && len(files) == 0 {
+		var hasFiles bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from assignment_files where assignment_id=$1 and purpose='submission')`, assignmentID).Scan(&hasFiles); err != nil {
+			return domain.Assignment{}, err
+		}
+		if !hasFiles {
+			return domain.Assignment{}, apperr.ErrBadRequest
+		}
+	}
+	normalizedFiles, metadata, err := s.prepareAssignmentFiles(ctx, files)
+	if err != nil {
+		return domain.Assignment{}, err
+	}
+	if len(files) > 0 {
+		if _, err = tx.Exec(ctx, `delete from assignment_files where assignment_id=$1 and purpose='submission'`, assignmentID); err != nil {
+			return domain.Assignment{}, err
+		}
+		if err = insertAssignmentFiles(ctx, tx, assignmentID, "submission", normalizedFiles, metadata); err != nil {
+			return domain.Assignment{}, catalogError(err)
+		}
 	}
 	subID, err := platform.NewUUID()
 	if err != nil {
@@ -512,7 +653,8 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 	err = tx.QueryRow(ctx, `
 		insert into assignment_submissions (id, organization_id, assignment_id, student_id, answer)
 		values ($1, $2, $3, $4, $5)
-		on conflict (assignment_id, student_id) do update set answer=excluded.answer, submitted_at=now(), score=null, feedback='', graded_at=null
+		on conflict (assignment_id, student_id) do update set answer=excluded.answer, submitted_at=now(), score=null, feedback='', graded_at=null,
+		  submission_revision=assignment_submissions.submission_revision+1
 		returning submitted_at
 	`, subID, actor.OrganizationID, assignmentID, actor.ID, answer).Scan(&submittedAt)
 	if err != nil {
@@ -525,14 +667,28 @@ func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignm
 	if err := insertNotification(ctx, tx, actor.OrganizationID, tutorID, "Работа отправлена", title, "/tasks?task="+assignmentID, "assignment:"+assignmentID+":submitted:"+submittedAt.Format(time.RFC3339Nano)); err != nil {
 		return domain.Assignment{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := insertAudit(ctx, tx, actor, "assignment.submitted", "assignment", assignmentID, nil); err != nil {
 		return domain.Assignment{}, err
 	}
-	s.recordAudit(ctx, actor, "assignment.submitted", "assignment", assignmentID, nil)
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Assignment{}, catalogError(err)
+	}
 	return s.getAssignmentForActor(ctx, actor, assignmentID)
 }
 
 func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool) (domain.Assignment, error) {
+	return s.gradeAssignment(ctx, actor, assignmentID, score, feedback, revision, 0)
+}
+
+// GradeAssignmentAtRevision is mandatory for callers grading a previously read answer.
+func (s *Store) GradeAssignmentAtRevision(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool, expectedSubmissionRevision int64) (domain.Assignment, error) {
+	if expectedSubmissionRevision <= 0 {
+		return domain.Assignment{}, apperr.ErrBadRequest
+	}
+	return s.gradeAssignment(ctx, actor, assignmentID, score, feedback, revision, expectedSubmissionRevision)
+}
+
+func (s *Store) gradeAssignment(ctx context.Context, actor domain.User, assignmentID string, score int, feedback string, revision bool, expectedSubmissionRevision int64) (domain.Assignment, error) {
 	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleAdmin {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
@@ -546,13 +702,28 @@ func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignme
 	defer tx.Rollback(ctx)
 	var studentID, title, currentStatus string
 	var maxScore int
-	err = tx.QueryRow(ctx, `select student_id::text, title, status, max_score from assignments a where id=$1 and organization_id=$2 and ($3='admin' or tutor_id=$4) and kind='text'
- and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or ($3='tutor' and exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active'))) for update`, assignmentID, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&studentID, &title, &currentStatus, &maxScore)
+	err = tx.QueryRow(ctx, `select a.student_id::text, a.title, a.status, a.max_score from assignments a
+		join relations rel on `+assignmentTeachingRelation+`
+		where a.id=$1 and a.organization_id=$2 and a.kind='text'
+		and (($3='tutor' and a.tutor_id=$4) or ($3='admin' and not exists(select 1 from html_assignment_links h where h.assignment_id=a.id)))
+		for update of a for share of rel`, assignmentID, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&studentID, &title, &currentStatus, &maxScore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Assignment{}, apperr.ErrNotFound
 	}
 	if err != nil {
 		return domain.Assignment{}, err
+	}
+	var submissionRevision int64
+	err = tx.QueryRow(ctx, `select submission_revision from assignment_submissions
+		where assignment_id=$1 and organization_id=$2 and student_id=$3 for update`, assignmentID, actor.OrganizationID, studentID).Scan(&submissionRevision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Assignment{}, apperr.ErrInvalidState
+	}
+	if err != nil {
+		return domain.Assignment{}, err
+	}
+	if expectedSubmissionRevision > 0 && submissionRevision != expectedSubmissionRevision {
+		return domain.Assignment{}, apperr.ErrConflict
 	}
 	if currentStatus != "submitted" {
 		return domain.Assignment{}, apperr.ErrInvalidState
@@ -568,8 +739,8 @@ func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignme
 	}
 	tag, err := tx.Exec(ctx, `
 		update assignment_submissions set score=$1, feedback=$2, graded_at=now()
-		where assignment_id=$3 and organization_id=$4 and student_id=$5
-	`, score, strings.TrimSpace(feedback), assignmentID, actor.OrganizationID, studentID)
+		where assignment_id=$3 and organization_id=$4 and student_id=$5 and submission_revision=$6
+	`, score, strings.TrimSpace(feedback), assignmentID, actor.OrganizationID, studentID, submissionRevision)
 	if err != nil {
 		return domain.Assignment{}, err
 	}
@@ -583,15 +754,32 @@ func (s *Store) GradeAssignment(ctx context.Context, actor domain.User, assignme
 	if err := insertNotification(ctx, tx, actor.OrganizationID, studentID, "Проверка задания", title, "/tasks?task="+assignmentID, "assignment:"+assignmentID+":"+status+":"+time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		return domain.Assignment{}, err
 	}
+	if err := insertAudit(ctx, tx, actor, action, "assignment", assignmentID, nil); err != nil {
+		return domain.Assignment{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Assignment{}, err
 	}
-	s.recordAudit(ctx, actor, action, "assignment", assignmentID, nil)
 	return s.getAssignmentForActor(ctx, actor, assignmentID)
 }
 
 func (s *Store) ListNotifications(ctx context.Context, actor domain.User) ([]domain.Notification, error) {
 	return s.ListNotificationsPage(ctx, actor, 0)
+}
+
+func (s *Store) NotificationSummary(ctx context.Context, actor domain.User) (domain.NotificationSummary, error) {
+	return notificationSummary(ctx, s.db, actor)
+}
+
+func notificationSummary(ctx context.Context, q catalogQuerier, actor domain.User) (domain.NotificationSummary, error) {
+	var summary domain.NotificationSummary
+	err := q.QueryRow(ctx, `select
+		(select count(*) from notifications where organization_id=$1 and user_id=$2 and read_at is null),
+		(select md5(coalesce(jsonb_agg(jsonb_build_array(id,read_at) order by created_at desc,id desc)::text,'[]'))
+			from (select id,read_at,created_at from notifications
+				where organization_id=$1 and user_id=$2 order by created_at desc,id desc limit 30) latest)
+	`, actor.OrganizationID, actor.ID).Scan(&summary.Unread, &summary.Version)
+	return summary, err
 }
 
 func (s *Store) ListNotificationsPage(ctx context.Context, actor domain.User, offset int) ([]domain.Notification, error) {
@@ -653,6 +841,52 @@ func (s *Store) MarkAllNotificationsRead(ctx context.Context, actor domain.User)
 	return err
 }
 
+func (s *Store) EndRelation(ctx context.Context, actor domain.User, relationID string) error {
+	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleStudent {
+		return apperr.ErrForbidden
+	}
+	if !platform.ValidUUID(relationID) {
+		return apperr.ErrBadRequest
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `select status from relations where id=$1 and organization_id=$2
+		and (($3='tutor' and tutor_id=$4) or ($3='student' and student_id=$4)) for update`,
+		relationID, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&status)
+	if err != nil {
+		return catalogError(err)
+	}
+	if status == "ended" {
+		return nil
+	}
+	if status != "active" {
+		return apperr.ErrInvalidState
+	}
+	if _, err = tx.Exec(ctx, `update relations set status='ended',ended_at=clock_timestamp() where id=$1`, relationID); err != nil {
+		return err
+	}
+	if err = insertAudit(ctx, tx, actor, "relation.ended", "relation", relationID, nil); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+const assignmentTeachingRelation = `rel.organization_id=a.organization_id
+	and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active'`
+const assignmentHasActiveRelation = `exists(select 1 from relations rel where ` + assignmentTeachingRelation + `)`
+
+// Hold the relationship grant until the write commits. Ending the relationship takes an exclusive lock.
+func lockActiveTeachingRelation(ctx context.Context, tx pgx.Tx, organizationID, tutorID, studentID string) error {
+	var active bool
+	err := tx.QueryRow(ctx, `select true from relations where organization_id=$1 and tutor_id=$2 and student_id=$3
+		and status='active' for share`, organizationID, tutorID, studentID).Scan(&active)
+	return catalogError(err)
+}
+
 func (s *Store) GetRelationByParticipants(ctx context.Context, actor domain.User, tutorID, studentID string) (domain.Relation, error) {
 	if !platform.ValidUUID(tutorID) || !platform.ValidUUID(studentID) {
 		return domain.Relation{}, apperr.ErrBadRequest
@@ -673,15 +907,30 @@ func (s *Store) GetRelationByParticipants(ctx context.Context, actor domain.User
 }
 
 func (s *Store) authorizeConversation(ctx context.Context, actor domain.User, conversationID string) error {
+	return authorizeConversation(ctx, s.db, actor, conversationID)
+}
+
+const conversationTeachingRelation = `r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active'`
+
+func lockConversationRelation(ctx context.Context, tx pgx.Tx, actor domain.User, conversationID string) (string, error) {
+	var recipientID string
+	err := tx.QueryRow(ctx, `select case when c.tutor_id=$2 then c.student_id::text else c.tutor_id::text end
+		from conversations c join relations r on `+conversationTeachingRelation+`
+		where c.id=$1 and $2 in(c.tutor_id,c.student_id) and c.organization_id=$3 and $4 in('tutor','student','admin') for share of r`,
+		conversationID, actor.ID, actor.OrganizationID, string(actor.Role)).Scan(&recipientID)
+	return recipientID, catalogError(err)
+}
+
+func authorizeConversation(ctx context.Context, q catalogQuerier, actor domain.User, conversationID string) error {
 	if !platform.ValidUUID(conversationID) {
 		return apperr.ErrBadRequest
 	}
 	var ok bool
-	err := s.db.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select exists(
 		  select 1 from conversations c
 		  where c.id=$1 and c.organization_id=$2 and $3 in('tutor','student','admin') and (c.tutor_id=$4 or c.student_id=$4)
-		  and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
+		  and exists(select 1 from relations r where `+conversationTeachingRelation+`)
 		)
 	`, conversationID, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&ok)
 	if err != nil {
@@ -699,17 +948,18 @@ func (s *Store) getAssignmentForActor(ctx context.Context, actor domain.User, as
 	}
 	row := s.db.QueryRow(ctx, `
 		select a.id::text, a.tutor_id::text, a.student_id::text, student.display_name, a.title, a.subject, a.topic, a.body,
-		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`
+		  a.status, a.due_at, a.max_score, sub.score, coalesce(sub.feedback, ''), coalesce(sub.answer, ''), coalesce(sub.submission_revision, 0), a.created_at,a.kind,`+assignmentMaterialJSON+`,`+assignmentHTMLJSON+`,`+assignmentFilesJSON+`,not `+assignmentHasActiveRelation+`
 		from assignments a
 		join users student on student.id=a.student_id
 		left join assignment_submissions sub on sub.assignment_id=a.id and sub.student_id=a.student_id
 		left join material_assignments ma on ma.assignment_id=a.id
 		where a.id=$1 and a.organization_id=$2 and ($3='admin' or a.tutor_id=$4 or a.student_id=$4)
-		and (a.kind='text' or ($3 in ('tutor','student') and exists(select 1 from relations rel where rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.organization_id=a.organization_id and rel.status='active')))
-		and (not exists(select 1 from html_assignment_links h where h.assignment_id=a.id) or ($3 in ('tutor','student') and exists(select 1 from relations rel where rel.organization_id=a.organization_id and rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.status='active')))
+		and ($3<>'student' or `+assignmentVisibleToStudent+`)
+		and ((a.kind='text' and not exists(select 1 from html_assignment_links h where h.assignment_id=a.id))
+			or ($3 in ('tutor','student') and `+assignmentHasActiveRelation+`))
 	`, assignmentID, actor.OrganizationID, string(actor.Role), actor.ID)
 	var item domain.Assignment
-	if err := row.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML); err != nil {
+	if err := row.Scan(&item.ID, &item.TutorID, &item.StudentID, &item.StudentName, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.Score, &item.Feedback, &item.Answer, &item.SubmissionRevision, &item.CreatedAt, &item.Kind, &item.Material, &item.HTML, &item.Files, &item.ReadOnly); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Assignment{}, apperr.ErrNotFound
 		}

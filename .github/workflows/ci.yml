@@ -3,14 +3,19 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "codex/repet-integrated-release"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -29,29 +34,48 @@ jobs:
       TEST_DATABASE_URL: postgres://tutor:tutor@127.0.0.1:5432/tutor_platform?sslmode=disable
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version: "1.25.x"
+          go-version: "1.27.4"
           cache-dependency-path: services/core/go.sum
       - name: Test
+        shell: bash
         working-directory: services/core
-        run: go test ./...
+        run: |
+          set -o pipefail
+          go test -json -coverprofile="$RUNNER_TEMP/backend.cover" ./... | tee "$RUNNER_TEMP/backend-tests.jsonl"
       - name: Vet
         working-directory: services/core
         run: go vet ./...
+      - name: Go format
+        working-directory: services/core
+        run: test -z "$(gofmt -l .)"
+      - name: Access inventory
+        run: make access-inventory
       - name: Race
         working-directory: services/core
         run: go test -race ./...
 
+      - name: Store test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: backend-tests
+          path: |
+            ${{ runner.temp }}/backend-tests.jsonl
+            ${{ runner.temp }}/backend.cover
+          if-no-files-found: warn
+
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Enable corepack
@@ -59,6 +83,9 @@ jobs:
       - name: Install
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Unit tests
+        working-directory: apps/web
+        run: pnpm test:exercise-engine
       - name: Typecheck
         working-directory: apps/web
         run: pnpm typecheck
@@ -68,3 +95,161 @@ jobs:
       - name: Build
         working-directory: apps/web
         run: pnpm build
+
+  security-targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Fail-closed target regression tests
+        run: make test-security-targets
+      - name: Restore rollback regression tests
+        run: node --test scripts/tests/restore.test.mjs
+      - name: HTTPS acceptance probe regression tests
+        run: node --test scripts/tests/ingress-check.test.mjs
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: |
+            services/core/go.sum
+            deploy/proxy/go.sum
+            scripts/security-tools/go.sum
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Enable corepack
+        run: corepack enable
+      - name: Install
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Provision analyzers
+        env:
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          export GOBIN="$RUNNER_TEMP/repet-tools"
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go -C scripts/security-tools install -mod=readonly github.com/google/go-licenses/v2
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          printf '%s\n' "$GOBIN" >> "$GITHUB_PATH"
+      - name: Source and dependency security gates
+        run: make staticcheck govulncheck gosec license-check secret-scan
+      - name: Proxy source and dependency security gates
+        working-directory: deploy/proxy
+        run: |
+          govulncheck ./...
+          gosec ./...
+      - name: Audit production web dependencies
+        working-directory: apps/web
+        run: pnpm audit --prod --audit-level high
+      - name: Audit development web dependencies
+        working-directory: apps/web
+        run: pnpm audit --dev --audit-level high
+
+  monitoring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Validate Prometheus and exercise alert rules
+        working-directory: infrastructure/monitoring
+        run: |
+          image=prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+          docker run --rm --network none -v "$PWD:/config:ro" --entrypoint /bin/promtool "$image" check config /config/prometheus.example.yml
+          docker run --rm --network none -v "$PWD:/config:ro" --entrypoint /bin/promtool "$image" test rules /config/alerts.test.yml
+      - name: Validate Alertmanager and dashboard JSON
+        working-directory: infrastructure/monitoring
+        run: |
+          image=prom/alertmanager@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+          docker run --rm --network none -v "$PWD/alertmanager.yml:/config.yml:ro" --entrypoint /bin/amtool "$image" check-config /config.yml
+          jq -e '.uid == "repet-operations" and (.panels | length > 0)' grafana/dashboards/repet.json
+
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Provision OCI tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver-opts: image=moby/buildkit@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75
+      - name: Build and scan production images
+        run: sh scripts/ci-image-security.sh "$RUNNER_TEMP/repet-image-reports"
+      - name: Keep image digests, Trivy and SBOM reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: production-image-security
+          path: ${{ runner.temp }}/repet-image-reports/evidence
+          if-no-files-found: warn
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tutor
+          POSTGRES_PASSWORD: tutor
+          POSTGRES_DB: repet_integration_preview
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tutor -d repet_integration_preview"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      mailpit:
+        image: axllent/mailpit:v1.20
+        ports: ["1025:1025", "8025:8025"]
+    env:
+      REPET_E2E_AUTH_DATABASE_URL: postgres://tutor:tutor@127.0.0.1:5432/repet_integration_preview?sslmode=disable
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: services/core/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Install web and browser test dependencies
+        run: |
+          corepack enable
+          (cd apps/web && pnpm install --frozen-lockfile --ignore-scripts)
+          npm install --prefix "$RUNNER_TEMP/repet-browser-tools" --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/repet-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
+          sudo apt-get install -y poppler-utils python3-pil python3-reportlab postgresql-client
+      - name: Browser scenarios with confirmed email
+        run: |
+          REPET_PLAYWRIGHT_MODULE="$(node -p 'require.resolve("playwright/test", {paths: [process.env.RUNNER_TEMP + "/repet-browser-tools"]})')"
+          export REPET_PLAYWRIGHT_MODULE
+          sh scripts/ci-browser.sh
+      - name: Store browser reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-tests
+          path: tmp/ci-browser-logs
+          if-no-files-found: warn

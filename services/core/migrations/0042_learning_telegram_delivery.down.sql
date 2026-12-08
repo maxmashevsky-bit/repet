@@ -1,0 +1,10 @@
+drop trigger lessons_learning_telegram on lessons;
+drop trigger assignments_learning_telegram on assignments;
+drop function enqueue_learning_telegram_lesson();
+drop function enqueue_learning_telegram_assignment();
+alter table lessons drop column learning_telegram_version;
+alter table assignments drop column learning_telegram_version;
+drop index guardian_active_student;
+drop table learning_telegram_cooldown;
+drop table learning_telegram_deliveries;
+drop table learning_telegram_events;

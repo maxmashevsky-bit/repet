@@ -28,6 +28,7 @@ func (s *Server) navigateLearning(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	in.ProgressOnly = r.URL.Query().Get("view") == "progress"
 	out, err := s.store.NavigateLearning(r.Context(), u, chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "learningID"), in)
 	catalogRespond(w, http.StatusOK, out, err)
 }
@@ -74,7 +75,13 @@ func (s *Server) getLearning(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	out, err := s.store.GetLearningState(r.Context(), u, chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "learningID"))
+	lessonID, id := chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "learningID")
+	if r.URL.Query().Get("view") == "progress" {
+		out, err := s.store.GetLearningProgress(r.Context(), u, lessonID, id)
+		catalogRespond(w, http.StatusOK, out, err)
+		return
+	}
+	out, err := s.store.GetLearningState(r.Context(), u, lessonID, id)
 	catalogRespond(w, http.StatusOK, out, err)
 }
 func (s *Server) listLearning(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +109,7 @@ func (s *Server) completeLearning(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	in.ProgressOnly = r.URL.Query().Get("view") == "progress"
 	out, err := s.store.CompleteLearning(r.Context(), u, chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "learningID"), in)
 	catalogRespond(w, http.StatusOK, out, err)
 }
@@ -116,6 +124,7 @@ func (s *Server) revealLearningHint(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	in.ProgressOnly = r.URL.Query().Get("view") == "progress"
 	out, err := s.store.RevealLearningHint(r.Context(), u, chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "learningID"), chi.URLParam(r, "exerciseID"), in)
 	catalogRespond(w, http.StatusOK, out, err)
 }

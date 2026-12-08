@@ -23,25 +23,79 @@ type Message struct {
 	Sequence       int64           `json:"sequence"`
 }
 
+type MessageReferenceUpdate struct {
+	ID         string          `json:"id"`
+	Attachment *ChatAttachment `json:"attachment"`
+}
+
+type ConversationMessages struct {
+	Messages   []Message                `json:"messages"`
+	References []MessageReferenceUpdate `json:"references,omitempty"`
+}
+
+type AssignmentFile struct {
+	ID           string `json:"id"`
+	Filename     string `json:"filename"`
+	ContentType  string `json:"content_type"`
+	Size         int    `json:"size"`
+	SHA256       string `json:"sha256"`
+	SourceSHA256 string `json:"source_sha256,omitempty"`
+	Purpose      string `json:"purpose"`
+}
+
 type Assignment struct {
-	HTML        *HTMLAssignment     `json:"html,omitempty"`
-	Kind        string              `json:"kind"`
-	Material    *AssignmentMaterial `json:"material,omitempty"`
-	ID          string              `json:"id"`
-	TutorID     string              `json:"tutor_id"`
-	StudentID   string              `json:"student_id"`
-	StudentName string              `json:"student_name"`
-	Title       string              `json:"title"`
-	Subject     string              `json:"subject"`
-	Topic       string              `json:"topic"`
-	Body        string              `json:"body"`
-	Status      string              `json:"status"`
-	DueAt       time.Time           `json:"due_at"`
-	MaxScore    int                 `json:"max_score"`
-	Score       *int                `json:"score,omitempty"`
-	Feedback    string              `json:"feedback"`
-	Answer      string              `json:"answer"`
-	CreatedAt   time.Time           `json:"created_at"`
+	Files              []AssignmentFile    `json:"files,omitempty"`
+	HTML               *HTMLAssignment     `json:"html,omitempty"`
+	Kind               string              `json:"kind"`
+	Material           *AssignmentMaterial `json:"material,omitempty"`
+	ID                 string              `json:"id"`
+	TutorID            string              `json:"tutor_id"`
+	StudentID          string              `json:"student_id"`
+	StudentName        string              `json:"student_name"`
+	Title              string              `json:"title"`
+	Subject            string              `json:"subject"`
+	Topic              string              `json:"topic"`
+	Body               string              `json:"body"`
+	Status             string              `json:"status"`
+	DueAt              time.Time           `json:"due_at"`
+	MaxScore           int                 `json:"max_score"`
+	Score              *int                `json:"score,omitempty"`
+	Feedback           string              `json:"feedback"`
+	Answer             string              `json:"answer"`
+	SubmissionRevision int64               `json:"submission_revision"`
+	ReadOnly           bool                `json:"read_only,omitempty"`
+	CreatedAt          time.Time           `json:"created_at"`
+}
+
+type DashboardAssignment struct {
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	StudentName string    `json:"student_name,omitempty"`
+	Topic       string    `json:"topic,omitempty"`
+	Status      string    `json:"status"`
+	DueAt       time.Time `json:"due_at"`
+	MaxScore    int       `json:"max_score,omitempty"`
+	Score       *int      `json:"score,omitempty"`
+	Started     bool      `json:"started,omitempty"`
+}
+
+type AssignmentCard struct {
+	ID                 string    `json:"id"`
+	Kind               string    `json:"kind"`
+	Title              string    `json:"title"`
+	StudentName        string    `json:"student_name"`
+	Topic              string    `json:"topic"`
+	Status             string    `json:"status"`
+	DueAt              time.Time `json:"due_at"`
+	SubmissionRevision int64     `json:"submission_revision"`
+	HasHTML            bool      `json:"has_html,omitempty"`
+}
+
+type DashboardAssignments struct {
+	Open        *DashboardAssignment  `json:"open,omitempty"`
+	Checked     *DashboardAssignment  `json:"checked,omitempty"`
+	Review      []DashboardAssignment `json:"review"`
+	ReviewTotal int                   `json:"review_total"`
 }
 
 type Notification struct {
@@ -51,4 +105,22 @@ type Notification struct {
 	Href      string     `json:"href"`
 	ReadAt    *time.Time `json:"read_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+}
+
+type NotificationSummary struct {
+	Unread  int    `json:"unread"`
+	Version string `json:"version"`
+}
+
+type RosterUpdates struct {
+	Version       string
+	Relations     *[]Relation
+	Conversations *[]Conversation
+}
+
+type ChatUpdates struct {
+	ListVersion         string                `json:"list_version"`
+	Conversations       *[]Conversation       `json:"conversations,omitempty"`
+	Thread              *ConversationMessages `json:"thread,omitempty"`
+	NotificationSummary NotificationSummary   `json:"notification_summary"`
 }

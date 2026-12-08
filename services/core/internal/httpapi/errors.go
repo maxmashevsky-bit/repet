@@ -47,6 +47,10 @@ func mapError(err error) AppError {
 		return AppError{Code: "not_found", Message: "resource not found", Status: http.StatusNotFound}
 	case errors.Is(err, ErrConflict):
 		return AppError{Code: "conflict", Message: "resource conflict", Status: http.StatusConflict}
+	case errors.Is(err, apperr.ErrAttachmentQuota):
+		return AppError{Code: "attachment_quota_exceeded", Message: "attachment storage quota exceeded", Status: http.StatusUnprocessableEntity}
+	case errors.Is(err, apperr.ErrAttachmentValidationUnavailable):
+		return AppError{Code: "attachment_validation_unavailable", Message: "attachment validation is temporarily unavailable", Status: http.StatusServiceUnavailable}
 	case errors.Is(err, ErrInvalidState):
 		return AppError{Code: "invalid_state", Message: "resource is not in a valid state", Status: http.StatusUnprocessableEntity}
 	default:

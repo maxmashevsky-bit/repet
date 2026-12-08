@@ -93,11 +93,13 @@ func TestProductFlowPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetLessonForActor(ctx, student, lesson.ID); err != nil {
-		t.Fatalf("student lesson: %v", err)
+	ownCalendar, err := st.ListCalendarLessons(ctx, student, starts, starts.Add(time.Hour), 0)
+	if err != nil || len(ownCalendar.Lessons) != 1 || ownCalendar.Lessons[0].ID != lesson.ID {
+		t.Fatalf("student lesson: %v, %v", ownCalendar.Lessons, err)
 	}
-	if _, err := st.GetLessonForActor(ctx, other, lesson.ID); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("other student sees lesson: %v", err)
+	otherCalendar, err := st.ListCalendarLessons(ctx, other, starts, starts.Add(time.Hour), 0)
+	if err != nil || len(otherCalendar.Lessons) != 0 {
+		t.Fatalf("other student calendar: %v, %v", otherCalendar.Lessons, err)
 	}
 	if _, err := st.CreateLesson(ctx, student, relation.ID, "Wrong", starts, starts.Add(time.Hour)); !errors.Is(err, apperr.ErrForbidden) {
 		t.Fatalf("student created lesson: %v", err)
@@ -154,11 +156,11 @@ func TestProductFlowPostgres(t *testing.T) {
 	if err != nil || repeated.ID != msg.ID {
 		t.Fatalf("message idempotency: %v", err)
 	}
-	history, err := st.ListMessages(ctx, student, conversationID, 0)
-	if err != nil || len(history) != 1 || history[0].AuthorID != tutor.ID {
+	history, err := st.ListConversationMessages(ctx, student, conversationID, MessagePageQuery{})
+	if err != nil || len(history.Messages) != 1 || history.Messages[0].AuthorID != tutor.ID {
 		t.Fatalf("message history: %v, %+v", err, history)
 	}
-	if _, err := st.ListMessages(ctx, other, conversationID, 0); !errors.Is(err, apperr.ErrNotFound) {
+	if _, err := st.ListConversationMessages(ctx, other, conversationID, MessagePageQuery{}); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("other student sees chat: %v", err)
 	}
 	notifications, err := st.ListNotifications(ctx, student)

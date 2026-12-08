@@ -10,7 +10,7 @@ COPYFILE_DISABLE=1 tar --exclude=node_modules --exclude=.next --exclude=.DS_Stor
     --exclude=design/screens \
     --exclude='*.dump' --exclude='*.sqlite*' --exclude='*.db' --exclude='*.xlsx' \
     --exclude='*.log' --exclude='*.tsbuildinfo' --exclude='*.key' --exclude='*.pem' \
-    -czf "$out" Dockerfile .dockerignore .env.production.example compose.prod.yml \
+    -czf "$out" Dockerfile .dockerignore .env.production.example compose.prod.yml compose.telegram.yml \
     deploy apps/web services/core packages infrastructure design scripts docs \
-    README.md THIRD_PARTY_NOTICES.md AGENTS.md Makefile package.json .gitignore
+    README.md CHANGELOG.md THIRD_PARTY_NOTICES.md Makefile package.json .gitignore
 printf 'Server package: %s\n' "$out"

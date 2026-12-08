@@ -13,8 +13,7 @@ func (s *Server) materialAssignmentRoutes(r chi.Router) {
 	r.Post("/api/v1/assignments/{assignmentID}/learning-attempt", s.startMaterialAssignment)
 	r.Get("/api/v1/assignments/{assignmentID}/learning-results", s.materialResults)
 	r.Get("/api/v1/exercise-sets", s.listExerciseSets)
-	r.Post("/api/v1/exercise-sets", s.saveExerciseSet)
-	r.Put("/api/v1/exercise-sets/{setID}", s.saveExerciseSet)
+	r.Post("/api/v1/exercise-sets", s.createExerciseSet)
 	r.Delete("/api/v1/exercise-sets/{setID}", s.deleteExerciseSet)
 }
 func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +64,7 @@ func (s *Server) startMaterialAssignment(w http.ResponseWriter, r *http.Request)
 		WriteError(w, err)
 		return
 	}
+	in.ProgressOnly = r.URL.Query().Get("view") == "progress"
 	out, err := s.store.StartMaterialAssignment(r.Context(), u, chi.URLParam(r, "assignmentID"), in)
 	catalogRespond(w, 201, out, err)
 }
@@ -74,12 +74,15 @@ func (s *Server) materialResults(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	f, err := catalogFilter(r, "versions")
+	f, err := catalogFilter(r, "material_results")
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
 	out, err := s.store.MaterialResults(r.Context(), u, chi.URLParam(r, "assignmentID"), f)
+	if out.State != nil && r.URL.Query().Get("view") == "progress" {
+		out.State.Version = nil
+	}
 	catalogRespond(w, 200, out, err)
 }
 func (s *Server) listExerciseSets(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +99,7 @@ func (s *Server) listExerciseSets(w http.ResponseWriter, r *http.Request) {
 	out, err := s.store.ListExerciseSets(r.Context(), u, f)
 	catalogRespond(w, 200, out, err)
 }
-func (s *Server) saveExerciseSet(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createExerciseSet(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)
@@ -107,12 +110,8 @@ func (s *Server) saveExerciseSet(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	out, err := s.store.SaveExerciseSet(r.Context(), u, chi.URLParam(r, "setID"), in)
-	status := 200
-	if r.Method == http.MethodPost {
-		status = 201
-	}
-	catalogRespond(w, status, out, err)
+	out, err := s.store.CreateExerciseSet(r.Context(), u, in)
+	catalogRespond(w, http.StatusCreated, out, err)
 }
 func (s *Server) deleteExerciseSet(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,8 @@ func TestLearningReviewsPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer srv.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -83,11 +85,18 @@ func TestLearningReviewsPostgres(t *testing.T) {
 		return raw
 	}
 	register := func(role string) (*http.Client, domain.User) {
+		t.Helper()
 		c := client()
+		email, name := id()+"@example.test", "Review "+role
+		if role == "tutor" {
+			user, cookie := fixtureTutor(t, st, email, name, "ReviewTesting123!")
+			c.Jar.SetCookies(&url.URL{Scheme: "http", Host: srv.Listener.Addr().String()}, []*http.Cookie{cookie})
+			return c, user
+		}
 		var out struct {
 			User domain.User `json:"user"`
 		}
-		call(c, "POST", "/api/v1/auth/register", map[string]any{"display_name": "Review " + role, "email": id() + "@example.test", "role": role, "password": "ReviewTesting123!", "accept_terms": true}, 201, &out)
+		call(c, "POST", "/api/v1/auth/register", map[string]any{"display_name": name, "email": email, "password": "ReviewTesting123!", "accept_terms": true}, 201, &out)
 		return c, out.User
 	}
 	a, author := register("tutor")
@@ -124,9 +133,10 @@ func TestLearningReviewsPostgres(t *testing.T) {
 			kind = "long_text"
 			key = "[manual]"
 		}
-		call(a, "POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: "Own review exercise", Difficulty: 1, Position: i, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_REVIEW_KEY", Hints: []string{"Review hint"}}}, 201, &original[i])
+		call(a, "POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: "Own review exercise", Difficulty: 1, Position: i, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_REVIEW_KEY", Hints: []string{"Review hint"}}}, lesson.DraftRevision, id()), 201, &original[i])
+		lesson.DraftRevision = original[i].DraftRevision
 	}
-	call(a, "POST", lp+"/publish", map[string]any{}, 200, &lesson)
+	call(a, "POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), 200, &lesson)
 	for _, e := range original {
 		num := 7
 		var bank domain.BankExercise

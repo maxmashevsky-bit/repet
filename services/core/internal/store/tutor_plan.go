@@ -100,6 +100,39 @@ func (s *Store) GetTutorPlan(ctx context.Context, actor domain.User) (domain.Tut
 	return p, nil
 }
 
+func (s *Store) AddTutorPlanStudent(ctx context.Context, actor domain.User, requestID, name string) (domain.PlanStudent, error) {
+	requestID = strings.ToLower(requestID)
+	name = strings.TrimSpace(name)
+	if !platform.ValidUUID(requestID) || name == "" || !validPlanText(name, 120) {
+		return domain.PlanStudent{}, apperr.ErrBadRequest
+	}
+	normalizedName := strings.ToLower(name)
+
+	for range 3 {
+		plan, err := s.GetTutorPlan(ctx, actor)
+		if err != nil {
+			return domain.PlanStudent{}, err
+		}
+		for _, student := range plan.Students {
+			if student.ID == requestID && student.Name == name {
+				return student, nil
+			}
+			if student.ID == requestID || strings.ToLower(student.Name) == normalizedName {
+				return domain.PlanStudent{}, apperr.ErrConflict
+			}
+		}
+		student := domain.PlanStudent{
+			ID: requestID, Name: name,
+			PriceKopecks: plan.Calculator.PriceKopecks, Duration: plan.Calculator.Duration,
+		}
+		plan.Students = append(plan.Students, student)
+		if _, err = s.SaveTutorPlan(ctx, actor, plan); !errors.Is(err, apperr.ErrConflict) {
+			return student, err
+		}
+	}
+	return domain.PlanStudent{}, apperr.ErrConflict
+}
+
 func (s *Store) SaveTutorPlan(ctx context.Context, actor domain.User, p domain.TutorPlan) (domain.TutorPlan, error) {
 	if actor.Role != domain.RoleTutor {
 		return domain.TutorPlan{}, apperr.ErrForbidden

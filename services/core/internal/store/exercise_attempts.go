@@ -35,27 +35,25 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 	if in.LearningAttemptID != "" && !platform.ValidUUID(in.LearningAttemptID) {
 		return out, apperr.ErrBadRequest
 	}
-	if in.LearningAttemptID != "" {
-		if err := s.learningRunAccess(ctx, actor, lessonID, in.LearningAttemptID); err != nil {
-			return out, err
-		}
-	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return out, err
 	}
 	defer tx.Rollback(ctx)
+	if err = lockLearning(ctx, tx, actor.ID); err != nil {
+		return out, err
+	}
 	var current, authorID string
 	if in.LearningAttemptID != "" {
+		if err = lockLearningRunAccess(ctx, tx, actor, lessonID, in.LearningAttemptID); err != nil {
+			return out, err
+		}
 		err = tx.QueryRow(ctx, `select la.version_id::text,coalesce(rs.tutor_id,a.tutor_id,l.author_id)::text from learning_attempts la join learning_lessons l on l.id=la.lesson_id left join assignments a on a.id=la.assignment_id left join learning_review_sessions rs on rs.learning_attempt_id=la.id where la.id=$1 and la.student_id=$2 and la.lesson_id=$3`, in.LearningAttemptID, actor.ID, lessonID).Scan(&current, &authorID)
 	} else {
 		err = tx.QueryRow(ctx, `select v.id::text,l.author_id::text`+catalogLessonFrom+` where `+catalogLessonAccess+` and l.id=$4 and v.id=l.published_version_id`, append(catalogArgs(actor), lessonID)...).Scan(&current, &authorID)
 	}
 	if err != nil {
 		return out, catalogError(err)
-	}
-	if err = lockLearning(ctx, tx, actor.ID); err != nil {
-		return out, err
 	}
 	var otherExam bool
 	if err = tx.QueryRow(ctx, `select exists(select 1 from learning_attempts where student_id=$1 and lesson_id=$2 and mode='exam' and completed_at is null and id is distinct from $3::uuid)`, actor.ID, lessonID, nullableUUID(in.LearningAttemptID)).Scan(&otherExam); err != nil {
@@ -103,6 +101,7 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 	if !errors.Is(err, apperr.ErrNotFound) {
 		return out, err
 	}
+	var timedExam bool
 	if in.LearningAttemptID != "" {
 		var completed bool
 		err = tx.QueryRow(ctx, `select version_id::text,completed_at is not null from learning_attempts where id=$1 and student_id=$2 and lesson_id=$3`, in.LearningAttemptID, actor.ID, lessonID).Scan(&current, &completed)
@@ -113,7 +112,8 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 			return out, apperr.ErrInvalidState
 		}
 		var mode, step string
-		if err = tx.QueryRow(ctx, `select mode,player_step from learning_attempts where id=$1`, in.LearningAttemptID).Scan(&mode, &step); err != nil {
+		if err = tx.QueryRow(ctx, `select mode,player_step,exists(select 1 from study_sessions ss where ss.learning_attempt_id=$1 and ss.deadline_at is not null)
+			from learning_attempts where id=$1`, in.LearningAttemptID).Scan(&mode, &step, &timedExam); err != nil {
 			return out, err
 		}
 		if mode == "exam" {
@@ -142,9 +142,8 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 	}
 	if status == "needs_review" {
 		// An open template does not make its author the student's teacher.
-		var relation string
-		if err = tx.QueryRow(ctx, `select id::text from relations where organization_id=$1 and tutor_id=$2 and student_id=$3 and status='active' for share`, actor.OrganizationID, authorID, actor.ID).Scan(&relation); err != nil {
-			return out, catalogError(err)
+		if err = lockActiveTeachingRelation(ctx, tx, actor.OrganizationID, authorID, actor.ID); err != nil {
+			return out, err
 		}
 	}
 	data, err := json.Marshal(in.Answer)
@@ -160,7 +159,7 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 	if err != nil {
 		return out, catalogError(err)
 	}
-	if status == "needs_review" {
+	if status == "needs_review" && !timedExam {
 		href, err := exerciseResultHref(ctx, tx, in.LearningAttemptID, lessonID)
 		if err != nil {
 			return out, err
@@ -179,7 +178,7 @@ func (s *Store) SubmitExerciseAnswer(ctx context.Context, actor domain.User, les
 		if review {
 			href = "/tasks/review/check"
 		}
-		if err = insertNotification(ctx, tx, actor.OrganizationID, authorID, "Решение на проверку", actor.DisplayName+" отправил развёрнутое решение.", href, "exercise-attempt:"+attemptID); err != nil {
+		if err = insertNotification(ctx, tx, actor.OrganizationID, authorID, "Решение на проверку", "Поступило развёрнутое решение.", href, "exercise-attempt:"+attemptID); err != nil {
 			return out, err
 		}
 	}
@@ -195,20 +194,31 @@ func (s *Store) ListExerciseAttempts(ctx context.Context, actor domain.User, les
 	if err := ValidateCatalogFilter(&f); err != nil {
 		return out, err
 	}
-	lesson, err := s.GetLearningLesson(ctx, actor, lessonID)
-	if err != nil {
-		return out, err
+	if !platform.ValidUUID(lessonID) || f.Kind != "" && f.Kind != "long_text" {
+		return out, apperr.ErrBadRequest
 	}
-	if actor.Role != domain.RoleStudent && !(actor.Role == domain.RoleTutor && lesson.AuthorID == actor.ID) {
+	var authorID string
+	err := s.db.QueryRow(ctx, `select l.author_id::text`+catalogLessonFrom+`where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4`, append(catalogArgs(actor), lessonID)...).Scan(&authorID)
+	if err != nil {
+		return out, catalogError(err)
+	}
+	if actor.Role != domain.RoleStudent && !(actor.Role == domain.RoleTutor && authorID == actor.ID) {
 		return out, apperr.ErrForbidden
 	}
-	return catalogJSON[domain.CatalogPage[domain.ExerciseAttempt]](ctx, s.db, `with available as (
- select `+attemptJSON+` as item,a.created_at,a.id`+attemptFrom+`where l.id=$1 and l.organization_id=$2 and ($3='tutor' and l.author_id=$4 and exists(select 1 from relations rel where rel.organization_id=$2 and rel.tutor_id=$4 and rel.student_id=a.student_id and rel.status='active') or $3='student' and a.student_id=$4)
- and not exists(select 1 from learning_attempts la where la.id=a.learning_attempt_id and la.assignment_id is not null)
- and not exists(select 1 from study_sessions ss where ss.learning_attempt_id=a.learning_attempt_id)
- and not exists(select 1 from learning_review_sessions rs where rs.learning_attempt_id=a.learning_attempt_id)
- ), page as (select item from available order by created_at desc,id desc limit $5 offset $6)
- select jsonb_build_object('items',coalesce((select jsonb_agg(item) from page),'[]'::jsonb),'total',(select count(*) from available),'limit',$5::int,'offset',$6::int)`, lessonID, actor.OrganizationID, string(actor.Role), actor.ID, f.Limit, f.Offset)
+	return catalogJSON[domain.CatalogPage[domain.ExerciseAttempt]](ctx, s.db, `with available as materialized (
+		select a.id,a.created_at
+		from lesson_versions v join exercises e on e.version_id=v.id join exercise_attempts a on a.exercise_id=e.id
+		where v.lesson_id=$1 and ($7='' or e.kind=$7) and
+			($3='tutor' and exists(select 1 from relations rel where rel.organization_id=$2 and rel.tutor_id=$4 and rel.student_id=a.student_id and rel.status='active') or $3='student' and a.student_id=$4)
+		and not exists(select 1 from learning_attempts la where la.id=a.learning_attempt_id and la.assignment_id is not null)
+		and not exists(select 1 from study_sessions ss where ss.learning_attempt_id=a.learning_attempt_id)
+		and not exists(select 1 from learning_review_sessions rs where rs.learning_attempt_id=a.learning_attempt_id)
+	), page as (select id from available order by created_at desc,id desc limit $5 offset $6)
+	select jsonb_build_object(
+		'items',coalesce((select jsonb_agg(`+attemptJSON+` order by a.created_at desc,a.id desc)`+attemptFrom+`join page on page.id=a.id
+			where l.organization_id=$2 and ($3='student' or l.author_id=$4)),'[]'::jsonb),
+		'total',(select count(*) from available),'limit',$5::int,'offset',$6::int
+	)`, lessonID, actor.OrganizationID, string(actor.Role), actor.ID, f.Limit, f.Offset, f.Kind)
 }
 
 func (s *Store) ReviewExerciseAttempt(ctx context.Context, actor domain.User, lessonID, attemptID string, in domain.ExerciseReviewInput) (domain.ExerciseAttempt, error) {
@@ -224,22 +234,21 @@ func (s *Store) ReviewExerciseAttempt(ctx context.Context, actor domain.User, le
 		return out, err
 	}
 	defer tx.Rollback(ctx)
-	var kind, status, feedback string
-	err = tx.QueryRow(ctx, `select e.kind,a.status,a.feedback`+attemptFrom+`where a.id=$1 and l.id=$2 and l.organization_id=$3 and not (`+attemptHidden+`) and ((l.author_id=$4 and not exists(select 1 from learning_review_sessions rs where rs.learning_attempt_id=a.learning_attempt_id) and not exists(select 1 from learning_attempts la where la.id=a.learning_attempt_id and la.assignment_id is not null)
+	var kind, status, feedback, studentID string
+	err = tx.QueryRow(ctx, `select e.kind,a.status,a.feedback,a.student_id::text`+attemptFrom+`where a.id=$1 and l.id=$2 and l.organization_id=$3 and not (`+attemptHidden+`) and ((l.author_id=$4 and not exists(select 1 from learning_review_sessions rs where rs.learning_attempt_id=a.learning_attempt_id) and not exists(select 1 from learning_attempts la where la.id=a.learning_attempt_id and la.assignment_id is not null)
 	and exists(select 1 from relations r where r.organization_id=$3 and r.tutor_id=$4 and r.student_id=a.student_id and r.status='active'))
  or exists(select 1 from learning_attempts la join assignments assigned on assigned.id=la.assignment_id join relations rel on rel.tutor_id=assigned.tutor_id and rel.student_id=assigned.student_id and rel.organization_id=assigned.organization_id and rel.status='active' where la.id=a.learning_attempt_id and assigned.tutor_id=$4 and assigned.organization_id=$3 and assigned.status<>'archived')
- or exists(select 1 from learning_review_sessions rs join learning_attempts source on source.id=rs.source_run_id left join assignments assigned on assigned.id=source.assignment_id join relations rel on rel.tutor_id=rs.tutor_id and rel.student_id=rs.student_id and rel.organization_id=$3 and rel.status='active' where rs.learning_attempt_id=a.learning_attempt_id and rs.tutor_id=$4 and (assigned.id is null or assigned.status<>'archived'))) for update of a`, attemptID, lessonID, actor.OrganizationID, actor.ID).Scan(&kind, &status, &feedback)
+ or exists(select 1 from learning_review_sessions rs join learning_attempts source on source.id=rs.source_run_id left join assignments assigned on assigned.id=source.assignment_id join relations rel on rel.tutor_id=rs.tutor_id and rel.student_id=rs.student_id and rel.organization_id=$3 and rel.status='active' where rs.learning_attempt_id=a.learning_attempt_id and rs.tutor_id=$4 and (assigned.id is null or assigned.status<>'archived'))) for update of a`, attemptID, lessonID, actor.OrganizationID, actor.ID).Scan(&kind, &status, &feedback, &studentID)
 	if err != nil {
 		return out, catalogError(err)
 	}
 	if kind != "long_text" {
 		return out, apperr.ErrInvalidState
 	}
-	var studentID string
-	if err = tx.QueryRow(ctx, `select student_id::text from exercise_attempts where id=$1`, attemptID).Scan(&studentID); err != nil {
+	if err = lockLearning(ctx, tx, studentID); err != nil {
 		return out, err
 	}
-	if err = lockLearning(ctx, tx, studentID); err != nil {
+	if err = lockActiveTeachingRelation(ctx, tx, actor.OrganizationID, actor.ID, studentID); err != nil {
 		return out, err
 	}
 	if status != "needs_review" && (status != in.Status || feedback != in.Feedback) {
@@ -247,6 +256,9 @@ func (s *Store) ReviewExerciseAttempt(ctx context.Context, actor domain.User, le
 	}
 	if status == "needs_review" {
 		if _, err = tx.Exec(ctx, `update exercise_attempts set status=$2,feedback=$3,reviewer_id=$4,reviewed_at=now() where id=$1`, attemptID, in.Status, in.Feedback, actor.ID); err != nil {
+			return out, err
+		}
+		if err = insertAudit(ctx, tx, actor, "exercise.reviewed", "exercise_attempt", attemptID, nil); err != nil {
 			return out, err
 		}
 		var runID *string

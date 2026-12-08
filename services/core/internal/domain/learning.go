@@ -8,7 +8,8 @@ type LearningStartInput struct {
 	Mode      string `json:"mode,omitempty"`
 }
 type LearningActionInput struct {
-	RequestID string `json:"request_id"`
+	RequestID    string `json:"request_id"`
+	ProgressOnly bool   `json:"-"`
 }
 type LearningAttempt struct {
 	AssignmentID      *string    `json:"assignment_id,omitempty"`
@@ -31,8 +32,9 @@ type LearningAttempt struct {
 	IncorrectAttempts int        `json:"incorrect_attempts"`
 }
 type LearningNavigateInput struct {
-	RequestID string `json:"request_id"`
-	Step      string `json:"step"`
+	RequestID    string `json:"request_id"`
+	Step         string `json:"step"`
+	ProgressOnly bool   `json:"-"`
 }
 type LearningSolution struct {
 	ExerciseID string `json:"exercise_id"`
@@ -47,7 +49,12 @@ type LearningHint struct {
 }
 type LearningState struct {
 	Attempt LearningAttempt   `json:"attempt"`
-	Version LessonVersion     `json:"version"`
+	Version *LessonVersion    `json:"version,omitempty"`
 	Answers []ExerciseAttempt `json:"answers"`
 	Hints   []LearningHint    `json:"hints"`
+}
+
+type ExerciseSubmission struct {
+	Attempt  ExerciseAttempt `json:"attempt"`
+	Progress LearningState   `json:"progress"`
 }

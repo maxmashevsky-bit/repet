@@ -3,8 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +29,12 @@ func Migrate(ctx context.Context, db *pgxpool.Pool, dir string) error {
 	if _, err := conn.Exec(ctx, `create table if not exists schema_migrations (version text primary key, applied_at timestamptz not null default now())`); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return err
 	}
@@ -49,7 +54,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool, dir string) error {
 		if exists {
 			continue
 		}
-		sqlBytes, err := os.ReadFile(filepath.Join(dir, file))
+		sqlBytes, err := root.ReadFile(file)
 		if err != nil {
 			return err
 		}

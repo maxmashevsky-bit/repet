@@ -13,6 +13,8 @@ import (
 
 func (s *Server) familyRoutes(r chi.Router) {
 	r.Get("/api/v1/family/links", s.guardianLinks)
+	r.Post("/api/v1/family/students/{studentID}/requests", s.requestGuardianInvitation)
+	r.Post("/api/v1/family/links/{linkID}/confirm", s.confirmGuardianRequest)
 	r.Post("/api/v1/family/invitations", s.createGuardianInvitation)
 	r.Post("/api/v1/family/invitations/preview", s.guardianInvitation)
 	r.Post("/api/v1/family/invitations/accept", s.guardianInvitation)
@@ -22,6 +24,16 @@ func (s *Server) familyRoutes(r chi.Router) {
 	r.Post("/api/v1/family/notes", s.guardianNote)
 	r.Get("/api/v1/family/students/{studentID}/notes", s.guardianNotes)
 	r.Post("/api/v1/family/notes/{noteID}/withdraw", s.withdrawGuardianNote)
+	r.Post("/api/v1/family/billing/reauthenticate", s.familyBillingReauthenticate())
+	r.Group(func(billing chi.Router) {
+		billing.Use(s.requireFamilyBillingSession)
+		billing.Get("/api/v1/family/students/{studentID}/billing", s.familyBilling)
+		billing.Get("/api/v1/family/relations/{relationID}/payments", s.familyPaymentHistory)
+		billing.Post("/api/v1/family/relations/{relationID}/payments", s.requestFamilyPayment)
+		billing.Get("/api/v1/family/payments/pending", s.pendingFamilyPayments)
+		billing.Get("/api/v1/family/payments/{paymentID}/receipt", s.familyPaymentReceipt)
+		billing.Patch("/api/v1/family/payments/{paymentID}", s.decideFamilyPayment)
+	})
 }
 func (s *Server) guardianNotes(w http.ResponseWriter, r *http.Request) {
 	u, e := s.currentUser(r)
@@ -65,6 +77,39 @@ func (s *Server) createGuardianInvitation(w http.ResponseWriter, r *http.Request
 	link, token, e := s.store.CreateGuardianInvitation(r.Context(), u, in)
 	catalogRespond(w, 201, map[string]any{"link": link, "accept_url": "/family-invite#token=" + token}, e)
 }
+func (s *Server) requestGuardianInvitation(w http.ResponseWriter, r *http.Request) {
+	u, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var in struct {
+		GuardianEmail string `json:"guardian_email"`
+	}
+	if err = decodeJSON(r, &in); err != nil {
+		WriteError(w, err)
+		return
+	}
+	link, token, err := s.store.RequestGuardianInvitation(r.Context(), u, chi.URLParam(r, "studentID"), in.GuardianEmail)
+	catalogRespond(w, 201, map[string]any{"link": link, "accept_url": "/family-invite#token=" + token}, err)
+}
+
+func (s *Server) confirmGuardianRequest(w http.ResponseWriter, r *http.Request) {
+	u, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var in struct {
+		ConfirmShare bool `json:"confirm_share"`
+	}
+	if err = decodeJSON(r, &in); err != nil || !in.ConfirmShare {
+		WriteError(w, apperr.ErrBadRequest)
+		return
+	}
+	err = s.store.ConfirmGuardianRequest(r.Context(), u, chi.URLParam(r, "linkID"))
+	catalogRespond(w, 200, map[string]string{"status": "confirmed"}, err)
+}
 func (s *Server) guardianInvitation(w http.ResponseWriter, r *http.Request) {
 	u, e := s.currentUser(r)
 	if e != nil {
@@ -104,6 +149,20 @@ func familyFilter(r *http.Request) (domain.FamilyFilter, error) {
 			return f, apperr.ErrBadRequest
 		}
 		v := values[0]
+		if k == "section" {
+			if v == "" {
+				return f, apperr.ErrBadRequest
+			}
+			f.Section = domain.FamilySection(v)
+			continue
+		}
+		if k == "focus_id" {
+			if v == "" {
+				return f, apperr.ErrBadRequest
+			}
+			f.FocusID = v
+			continue
+		}
 		if k == "from" || k == "to" {
 			day, e := time.Parse("2006-01-02", v)
 			if e != nil {
@@ -153,7 +212,31 @@ func (s *Server) familyReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, e := s.store.FamilyReport(r.Context(), u, chi.URLParam(r, "studentID"), f)
-	catalogRespond(w, 200, out, e)
+	if e != nil || f.Section == "" {
+		catalogRespond(w, 200, out, e)
+		return
+	}
+	section := map[string]any{
+		"student": out.Student, "from": out.From, "to": out.To,
+		"generated_at": out.GeneratedAt, "unread": out.Unread,
+	}
+	switch f.Section {
+	case domain.FamilyOverview:
+		section["summary"], section["topics"], section["timeline"] = out.Summary, out.Topics, out.Timeline
+	case domain.FamilyExams:
+		section["exams"] = out.Exams
+	case domain.FamilyLessons:
+		section["lessons"] = out.Lessons
+	case domain.FamilyAssignments:
+		section["assignments"] = out.Assignments
+	case domain.FamilyNotes:
+		section["notes"] = out.Notes
+	case domain.FamilyEvents:
+		section["events"] = out.Events
+	case domain.FamilyResults:
+		section["results"] = out.Results
+	}
+	catalogRespond(w, 200, section, nil)
 }
 func (s *Server) familyRead(w http.ResponseWriter, r *http.Request) {
 	u, e := s.currentUser(r)

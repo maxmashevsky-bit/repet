@@ -21,6 +21,7 @@ const MaxPages = 10
 const MaxResponseBytes = 20 << 20
 
 var ErrInvalidPDF = errors.New("invalid, encrypted, oversized or unsupported PDF")
+var encryptedPattern = regexp.MustCompile(`(?mi)^Encrypted:\s+yes`)
 var pagesPattern = regexp.MustCompile(`(?m)^Pages:\s+(\d+)\s*$`)
 
 type Page struct {
@@ -46,11 +47,11 @@ type Commands struct{}
 
 func (Commands) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	switch name {
-	case "pdfinfo", "pdftotext", "pdftoppm", "pdfimages":
+	case "pdfinfo", "pdfdetach", "pdftotext", "pdftoppm", "pdfimages":
 	default:
 		return nil, errors.New("unsupported PDF tool")
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- The executable is allowlisted above and extraction supplies fixed options and worker-owned paths.
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "HOME=" + dir, "XDG_CACHE_HOME=" + dir, "TMPDIR=" + dir}
 	out := limitedBuffer{limit: 1 << 20}
@@ -60,19 +61,22 @@ func (Commands) Run(ctx context.Context, dir, name string, args ...string) ([]by
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("PDF tool %s failed: %w", name, err)
 	}
-	return out.Bytes(), nil
+	if (name == "pdfinfo" || name == "pdfdetach") && strings.Contains(stderr.buffer.String(), "Syntax Error:") {
+		return nil, ErrInvalidPDF
+	}
+	return out.buffer.Bytes(), nil
 }
 
 type limitedBuffer struct {
-	bytes.Buffer
-	limit int
+	buffer bytes.Buffer
+	limit  int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.Len() {
+	if len(p) > b.limit-b.buffer.Len() {
 		return 0, errors.New("PDF output limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 type Extractor struct{ Runner Runner }
@@ -82,55 +86,54 @@ func (e Extractor) Extract(ctx context.Context, source []byte) (Result, error) {
 	if len(source) > MaxPDFBytes || !bytes.HasPrefix(source, []byte("%PDF-")) {
 		return out, ErrInvalidPDF
 	}
-	dir, err := os.MkdirTemp("", "repet-pdf-")
+	root, cleanup, err := stagePDFSource(source)
 	if err != nil {
 		return out, err
 	}
-	defer os.RemoveAll(dir)
+	defer cleanup()
+	dir := root.Name()
 	input := filepath.Join(dir, "source.pdf")
-	if err = os.WriteFile(input, source, 0600); err != nil {
-		return out, err
-	}
 	runner := e.Runner
 	if runner == nil {
 		runner = Commands{}
 	}
-	info, err := runner.Run(ctx, dir, "pdfinfo", input)
+	pages, err := inspectDocument(ctx, runner, dir, input, MaxPages)
+	if err != nil {
+		return out, err
+	}
+	lastPage := strconv.Itoa(pages)
+	text, err := runner.Run(ctx, dir, "pdftotext", "-f", "1", "-l", lastPage, "-layout", "-enc", "UTF-8", input, "-")
 	if err != nil {
 		return out, ErrInvalidPDF
 	}
-	match := pagesPattern.FindSubmatch(info)
-	if len(match) != 2 || regexp.MustCompile(`(?mi)^Encrypted:\s+yes`).Match(info) {
+	pageTexts := bytes.SplitN(text, []byte{'\f'}, pages+1)
+	if len(pageTexts) != pages+1 || len(pageTexts[pages]) != 0 {
 		return out, ErrInvalidPDF
 	}
-	pages, _ := strconv.Atoi(string(match[1]))
-	if pages < 1 || pages > MaxPages {
+	for _, page := range pageTexts[:pages] {
+		if len(page)+1 > 100000 {
+			return out, ErrInvalidPDF
+		}
+	}
+
+	prefix := filepath.Join(dir, "page")
+	if _, err = runner.Run(ctx, dir, "pdftoppm", "-f", "1", "-l", lastPage, "-forcenum", "-scale-to", "1600", "-png", input, prefix); err != nil {
 		return out, ErrInvalidPDF
 	}
 	total := 0
 	for number := 1; number <= pages; number++ {
-		n := strconv.Itoa(number)
-		textPath := filepath.Join(dir, "text-"+n+".txt")
-		if _, err = runner.Run(ctx, dir, "pdftotext", "-f", n, "-l", n, "-layout", "-enc", "UTF-8", input, textPath); err != nil {
-			return out, ErrInvalidPDF
-		}
-		text, err := readBounded(textPath, 100000)
+		name := fmt.Sprintf("page-%0*d.png", len(lastPage), number)
+		image, err := readPNG(root, name)
 		if err != nil {
 			return out, err
 		}
-		prefix := filepath.Join(dir, "page-"+n)
-		if _, err = runner.Run(ctx, dir, "pdftoppm", "-f", n, "-l", n, "-singlefile", "-scale-to", "1600", "-png", input, prefix); err != nil {
-			return out, ErrInvalidPDF
-		}
-		image, err := readPNG(prefix + ".png")
-		if err != nil {
-			return out, err
-		}
+		_ = root.Remove(name)
 		total += len(image)
 		if total > 12<<20 {
 			return out, ErrInvalidPDF
 		}
-		out.Pages = append(out.Pages, Page{Number: number, Text: string(text), PNG: image, OCRRequired: strings.TrimSpace(string(text)) == ""})
+		text := string(pageTexts[number-1])
+		out.Pages = append(out.Pages, Page{Number: number, Text: text + "\f", PNG: image, OCRRequired: strings.TrimSpace(text) == ""})
 	}
 	list, err := runner.Run(ctx, dir, "pdfimages", "-list", input)
 	if err != nil {
@@ -171,7 +174,7 @@ func (e Extractor) Extract(ctx context.Context, source []byte) (Result, error) {
 			if page == 0 {
 				continue
 			}
-			image, err := readPNG(file)
+			image, err := readPNG(root, filepath.Base(file))
 			if err != nil {
 				out.Warnings = append(out.Warnings, "Некоторые встроенные рисунки слишком велики; используйте изображение страницы.")
 				continue
@@ -186,8 +189,8 @@ func (e Extractor) Extract(ctx context.Context, source []byte) (Result, error) {
 	}
 	return out, nil
 }
-func readBounded(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readBounded(root *os.Root, path string, limit int64) ([]byte, error) {
+	f, err := root.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -201,8 +204,8 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	}
 	return data, nil
 }
-func readPNG(path string) ([]byte, error) {
-	data, err := readBounded(path, 2<<20)
+func readPNG(root *os.Root, path string) ([]byte, error) {
+	data, err := readBounded(root, path, 2<<20)
 	if err != nil {
 		return nil, err
 	}

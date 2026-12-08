@@ -41,7 +41,13 @@ func sendEmail(ctx context.Context, cfg config.Config, recipient, subject, body 
 		return err
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancellation()
+	deadline := time.Now().Add(10 * time.Second)
+	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
+		deadline = contextDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
 		return err
 	}
 	client, err := smtp.NewClient(conn, host)
@@ -88,5 +94,6 @@ func sendEmail(ctx context.Context, cfg config.Config, recipient, subject, body 
 	if err := writer.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// DATA accepted the message. Closing the connection cannot undo delivery.
+	return nil
 }

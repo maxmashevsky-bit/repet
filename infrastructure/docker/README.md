@@ -1,6 +1,12 @@
 # Docker
 
-Local infrastructure is defined in `compose.yml`.
+Локальный стек описан в `compose.yml`. Веб и обработчик PDF используют те же цели корневого Dockerfile, что и серверная сборка. В веб-образ входят файлы Next.js standalone, статические ресурсы и `public`. BuildKit переиспользует кэши Go, pnpm и Next.js между сборками. Compose хранит до трёх файлов журнала размером 10 МБ на контейнер.
 
-Phase 1 intentionally does not publish Valkey or internal service ports to the host. PostgreSQL and Mailpit are bound to `127.0.0.1` for local development.
+PostgreSQL и Mailpit доступны на `127.0.0.1`. Обработчик PDF доступен API по внутренней сети.
+
+Размеры образов, томов и кэша показывает `docker system df`. Оперативную память контейнеров показывает `docker stats --no-stream`. На macOS фактический объём разреженного файла `Docker.raw` измеряйте через `du`.
+
+Для проверок используйте отдельное имя проекта через `docker compose -p <имя>`. После проверки выполните `docker compose -p <имя> down`. Именованные тома доступны при следующем запуске. Каталоги с конфигурацией, секретами и файлами, подключёнными через bind mount, нужны для повторного запуска соответствующего стенда.
+
+Вход и результаты приёмки актуальной сборки находятся в [описании текущего стенда](../../docs/LATEST_VERSION.md). Стенд на 3049 использует PostgreSQL и Mailpit из проекта `repet-telegram-browser-integration`.
 

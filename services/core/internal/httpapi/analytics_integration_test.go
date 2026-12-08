@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,7 +36,8 @@ func TestLearningAnalyticsPostgres(t *testing.T) {
 	if err = store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{}))
+	st := store.New(pool)
+	srv := httptest.NewServer(NewServer(config.Config{RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{}))
 	defer srv.Close()
 	id := func() string {
 		v, e := platform.NewUUID()
@@ -85,10 +87,16 @@ func TestLearningAnalyticsPostgres(t *testing.T) {
 	register := func(role string) (*http.Client, domain.User) {
 		t.Helper()
 		c := client()
+		email, name := id()+"@example.test", "Analytics "+role
+		if role == "tutor" {
+			user, cookie := fixtureTutor(t, st, email, name, "AnalyticsTesting123!")
+			c.Jar.SetCookies(&url.URL{Scheme: "http", Host: srv.Listener.Addr().String()}, []*http.Cookie{cookie})
+			return c, user
+		}
 		var out struct {
 			User domain.User `json:"user"`
 		}
-		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": id() + "@example.test", "display_name": "Analytics " + role, "password": "AnalyticsTesting123!", "role": role, "accept_terms": true}, 201, &out)
+		call(c, "POST", "/api/v1/auth/register", map[string]any{"email": email, "display_name": name, "password": "AnalyticsTesting123!", "accept_terms": true}, 201, &out)
 		return c, out.User
 	}
 	tc, tutor := register("tutor")
@@ -139,10 +147,11 @@ func TestLearningAnalyticsPostgres(t *testing.T) {
 				kind = "long_text"
 				key = "[manual]"
 			}
-			call(c, "POST", lp+"/exercises", domain.ExerciseInput{Kind: kind, Prompt: "Собственная задача", Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_ANALYTICS_KEY", Hints: []string{"Сложите числа"}}}, 201, &e)
+			call(c, "POST", lp+"/exercises", fixtureExerciseWrite(domain.ExerciseInput{Kind: kind, Prompt: "Собственная задача", Position: i, Difficulty: 1, AnswerKey: domain.AnswerKeyInput{Answer: key, Explanation: "PRIVATE_ANALYTICS_KEY", Hints: []string{"Сложите числа"}}}, lesson.DraftRevision, id()), 201, &e)
+			lesson.DraftRevision = e.DraftRevision
 			ex = append(ex, e)
 		}
-		call(c, "POST", lp+"/publish", map[string]any{}, 200, &lesson)
+		call(c, "POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), 200, &lesson)
 		return lesson, ex
 	}
 	var runs []domain.LearningState

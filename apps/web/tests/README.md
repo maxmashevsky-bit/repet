@@ -2,9 +2,19 @@
 
 ## Подтверждение Почты
 
-С2026-10-30 проверка почты включена по умолчанию, в том числе в текущем preview3020. `email-verification.e2e.mjs` запускается с `REPET_MAIL_E2E_URL=http://127.0.0.1:3020` и `REPET_MAILPIT_URL=http://127.0.0.1:18125`, а также обычными переменными Playwright/Chrome ниже. Проверяет обе роли: регистрацию, реальное письмо в локальном Mailpit,403до подтверждения, подтверждение и login; отдельно — SMTP failure UI, cooldown, invalid token и прямой переход в кабинет. Mailpit не доказывает внешнюю доставку. Тест создаёт только свои synthetic аккаунты.
+Проверка почты включена по умолчанию. `email-verification.e2e.mjs` проверяет открытую регистрацию ученика и выдачу роли преподавателя по ссылке владельца. Обе роли подтверждают почту из локального SMTP-ящика. Тест проверяет, что роль преподавателя появляется после явного принятия приглашения, а письмо в новой вкладке возвращает к исходной ссылке. Отдельно проверяются приглашение ученика, блокировка кабинета до подтверждения, повторная отправка и ошибки подтверждения.
 
-Исторические browser fixtures ниже, которые регистрируют аккаунт и сразу вызывают учебные API, требуют **отдельного изолированного development/E2E сервера** с явно заданным `REQUIRE_EMAIL_VERIFICATION=false`. Не отключать проверку на production или в пользовательском preview ради старых fixtures. Go integration tests используют собственные httptest-конфигурации, а email gate проверяется отдельными Postgres/SMTP tests.
+Для тестов, создающих аккаунты, подготовьте отдельный локальный стенд. Задайте `REPET_E2E_URL` для учебных сценариев и `REPET_MAIL_E2E_URL` для проверки почты. Оба адреса указывают на frontend стенда. Укажите `REPET_MAILPIT_URL` для локального SMTP-ящика, `REPET_E2E_API_BIN` для собранного API и `REPET_E2E_AUTH_DATABASE_URL` для той же PostgreSQL, к которой подключён API. Поддерживаются HTTP-адреса на `127.0.0.1` и отдельная БД с префиксом `repet_e2e_` либо БД прежних тестовых стендов `repet_review13_preview` и `repet_integration_preview`.
+
+Учебные сценарии используют общую подготовку аккаунтов через публичную регистрацию, команду выдачи приглашения и локальный SMTP. Проверку почты можно оставить включённой для всех. Правила дополнительных PostgreSQL-проверок отдельных сценариев описаны ниже.
+
+## Удалённая мастерская уроков
+
+`workshop-lessons.e2e.mjs` покрывает поведение после удаления рабочего каталога мастерской. На главной преподавателя нет старой ссылки, прежние страницы недоступны после входа, а маршруты выдачи HTML и его исходников возвращают 404 при любой роли. Тест сохраняет оба примера прежнего `workshop-lessons.test.mjs`: `parity` и `many-and-few`.
+
+## CSP и черновики ответов
+
+`workspace-security.e2e.mjs` проверяет nonce скриптов, штатное изображение, приватную загрузку и скачивание, изолированный HTML-урок, блокировку постороннего iframe и очистку черновиков в открытых вкладках при смене аккаунта и выходе. Поднимите кабинет с файловым хранилищем и отдельным origin HTML-превью. Для первого прогона используйте `WEB_CSP_MODE=report-only` и `REPET_CSP_EXPECT_MODE=report-only`, для второго установите `enforce` в обеих настройках. `answer-drafts.e2e.mjs` дополнительно проверяет повторную отправку после потери ответа, включая нормализованное фото, и привязку черновика к версии задания.
 
 ## Успеваемость (12)
 
@@ -18,7 +28,7 @@
 
 `messages.test.mjs` проверяет последовательный polling, abort/visibility/backoff/cleanup и merge без дублей/чужих диалогов. `messages.e2e.mjs` на отдельном preview3020 регистрирует преподавателя/двух учеников, проверяет два настоящих клиента, появление сообщений без reload, чужой unread, черновики, потерянный server response/retry, bell и320–1440px. Артефакты `tmp/messages15`. `TestMessageReadsPostgres` проверяет server order/late commit/read/idempotency/ACL. Общий unit набор36групп; исторические количества ниже не актуальны.
 
-`integrated-tools.e2e.mjs` проверяет8входов из кабинета, account→planner→датированный календарь ученика, реальную загрузку/скачивание TXT с длинным именем и foreign404, assignment preview и native lesson в чате, student submit→teacher notification→grade→student notification/result, workshop→HTML import→native draft→публикация→назначение→решение→аналитика. Desktop/mobile320–1440, screenshots `tmp/integrated-tools`. Обычный Node test runner с теми же REPET_E2E_URL/REPET_PLAYWRIGHT_MODULE/REPET_CHROME_PATH; только synthetic preview, не пользовательская БД.
+`integrated-tools.e2e.mjs` проверяет8входов из кабинета, account→planner→датированный календарь ученика, реальную загрузку/скачивание TXT с длинным именем и foreign404, assignment preview и native lesson в чате, student submit→teacher notification→grade→student notification/result, HTML import→native draft→публикация→назначение→решение→аналитика. Desktop/mobile320–1440, screenshots `tmp/integrated-tools`. Обычный Node test runner с теми же REPET_E2E_URL/REPET_PLAYWRIGHT_MODULE/REPET_CHROME_PATH; только synthetic preview, не пользовательская БД.
 
 `TestChatAttachmentsPostgres` (MaxConns1) проверяет PNG reconstruction, MIME/extension/binary/size rejection, owner-only pending, upload/send replay/conflict, квоту, expiry/delete, private object/header/ACL, assignment pair/draft/archive, published vs draft title и revocation. `TestPlannerCalendarPostgres` проверяет relation ACL, atomic materialization, replay, unique occurrences, overlap rollback и неизменность уже созданных lessons. Runtime tests не подменяют AV.
 
@@ -44,7 +54,7 @@
 
 `layout.e2e.mjs` проверяет 25 экранов/ролей на ширинах 1440, 1024, 768, 375 и 320px, длинные русские имена/названия/ссылки, переполнение кнопок, composer, мобильные меню, уведомления и раскрытие фильтров. Запуск через тот же Playwright runner: `node --test apps/web/tests/layout.e2e.mjs`; URL по умолчанию `http://127.0.0.1:3015`, переменные браузера как ниже. `REPET_LAYOUT_WIDTHS=1440,375` ограничивает основной набор ширин.
 
-API-ответы здесь подменены синтетическими fixtures: это проверка представления, не API/ACL. Мастерская использует server-side авторизацию и отдельно проверяется реальным `workshop-lessons.e2e.mjs`. JSON-результат и скриншоты в `tmp/frontend-polish`; использовать только локальный preview, не production. Отдельный `calendar-layout.test.mjs` проверяет размещение пересекающихся событий.
+API-ответы здесь подменены синтетическими fixtures: это проверка представления, не API/ACL. JSON-результат и скриншоты в `tmp/frontend-polish`; использовать только локальный preview, не production. Отдельный `calendar-layout.test.mjs` проверяет размещение пересекающихся событий.
 
 ## Назначенные материалы (07)
 
@@ -76,12 +86,6 @@ node --test apps/web/tests/library.e2e.mjs
 `pnpm test:exercise-engine` запускает оба `*.test.mjs`: девять групп unit-тестов. `visual-exercises.test.mjs` дополнительно проверяет строгую Draft 7 JSON-схему через Ajv из уже установленного ESLint, без новых runtime-зависимостей.
 
 `visual-exercises.e2e.mjs` запускается аналогично предыдущим browser-тестам, URL по умолчанию `http://127.0.0.1:3003`. Нужны миграции до 0007 включительно и изолированная тестовая база. Создаёт синтетические аккаунты, связь, курс, тему и урок с number_line/grid_select/matching/ordering и тремя режимами geometry. Проверяет редактирование config и закрытого ключа, публикацию, реальную мышь/drag-and-drop, клавиатурные альтернативы, границы навигации сетки, touch на 375px, сохранение результатов, отсутствие открытых ключей и запросов при простом взаимодействии. Скриншоты: `tmp/task04-visuals`. Не запускать против production или пользовательской базы.
-
-## HTML-мастерская: новые уроки
-
-`workshop-lessons.test.mjs` проверяет каталог, безопасные уникальные slug, наличие HTML и синтаксис встроенных скриптов/JSON всех уроков. Входит в общий запуск `node --experimental-strip-types --test tests/*.test.mjs` из apps/web.
-
-`workshop-lessons.e2e.mjs` проверяет desktop/mobile вёрстку всех двадцати уроков, а для десяти добавленных уроков также переключение тренажёра/фильтра и touch-навигацию. Проверяются карточки/счётчики, общий фон iframe, отсутствие overflow, 401 для анонима, 403 для ученика и закрытый HTML для преподавателя. Запуск аналогичен остальным E2E, с флагом Node `--experimental-strip-types`; URL по умолчанию `http://127.0.0.1:3004`. Создаёт только два синтетических аккаунта в выделенной preview-базе, не запускается на production. Скриншоты: `tmp/workshop-additions`. Это smoke-проверка импорта и интерфейса, не математическая экспертиза всех задач внутри предоставленных файлов.
 
 ## Прохождения (05)
 

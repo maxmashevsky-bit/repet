@@ -2,9 +2,17 @@ package domain
 
 import "time"
 
+type AnalyticsSection string
+
+const (
+	AnalyticsTopics AnalyticsSection = "topics"
+	AnalyticsExams  AnalyticsSection = "exams"
+)
+
 type AnalyticsFilter struct {
 	From, To                time.Time
 	TopicOffset, ExamOffset int
+	Section                 AnalyticsSection
 }
 type AnalyticsStudent struct {
 	ID          string `json:"id"`

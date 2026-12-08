@@ -63,7 +63,10 @@ func TestFilesystem(t *testing.T) {
 }
 func TestFilesystemRejectsPublicRoot(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "public")
-	if err := os.Mkdir(dir, 0755); err != nil {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := NewFilesystem(dir); err == nil {

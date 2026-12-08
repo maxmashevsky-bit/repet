@@ -152,14 +152,14 @@ func TestTeachingIsolationPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.SetCourseStatus(t.Context(), a, course.ID, "published"); err != nil {
+	if _, err = st.PublishCourse(t.Context(), a, course.ID); err != nil {
 		t.Fatal(err)
 	}
 	topic, err := st.CreateTopic(t.Context(), a, course.ID, domain.TopicInput{Title: "Teaching isolation"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.SetTopicStatus(t.Context(), a, topic.ID, "published"); err != nil {
+	if _, err = st.PublishTopic(t.Context(), a, topic.ID); err != nil {
 		t.Fatal(err)
 	}
 	lesson, err := st.CreateLearningLesson(t.Context(), a, course.ID, domain.LearningLessonInput{Title: "Public template", Content: "Read only source", TopicID: topic.ID, Track: "school", GradeMin: 5, GradeMax: 11, Difficulty: 1})
@@ -180,7 +180,7 @@ func TestTeachingIsolationPostgres(t *testing.T) {
 	}
 	lp := "/api/v1/catalog/lessons/" + lesson.ID
 	call(bs, "GET", lp, nil, 200, nil)
-	call(bs, "PUT", lp, lesson.Version.LearningLessonInput, 404, nil)
+	call(bs, "PUT", lp, fixtureLessonEdit(lesson.Version.LearningLessonInput, lesson.DraftRevision), 404, nil)
 	call(foreignSession, "GET", lp, nil, 404, nil)
 	input := func(value string) domain.ExerciseAttemptInput {
 		return domain.ExerciseAttemptInput{VersionID: lesson.Version.ID, RequestID: id(), Answer: domain.ExerciseAnswer{Value: &value}}

@@ -1,0 +1,152 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing SemVer tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+      publish_ghcr:
+        description: Authorize uploading the image contents to GHCR
+        type: boolean
+        default: false
+      html_preview_origin:
+        description: Public HTTPS origin of the target environment's HTML preview
+        required: true
+        type: string
+      release_environment:
+        description: Image namespace for the target environment
+        type: choice
+        default: staging
+        options: [staging, production]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repet-release-${{ inputs.release_environment }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verified-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
+      evidence_sha: ${{ steps.verify.outputs.evidence_sha }}
+    env:
+      REPET_RELEASE_TAG: ${{ inputs.tag }}
+      REPET_RELEASE_ENVIRONMENT: ${{ inputs.release_environment }}
+      REPET_RELEASE_HTML_PREVIEW_ORIGIN: ${{ inputs.html_preview_origin }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag and successful main CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$REPET_RELEASE_TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          sha=$(git rev-parse "refs/tags/$REPET_RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          run_id=$(gh run list --workflow ci.yml --branch main --event push --commit "$sha" --limit 1 --json databaseId,status,conclusion \
+            --jq '.[0] | select(.status == "completed" and .conclusion == "success") | .databaseId')
+          test -n "$run_id"
+          gh run view "$run_id" --json jobs --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/ci-checks.txt"
+          for check in backend frontend security-targets security monitoring images browser; do
+            grep -Fxq "$check" "$RUNNER_TEMP/ci-checks.txt"
+          done
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          git worktree add --detach "$RUNNER_TEMP/release-source" "$sha"
+      - name: Provision OCI tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver-opts: image=moby/buildkit@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75
+      - name: Build, scan, generate SBOM and smoke-test the release images
+        run: |
+          RELEASE_ARTIFACTS="$RUNNER_TEMP/repet-release"
+          sh scripts/ci-image-security.sh "$RELEASE_ARTIFACTS" "$RUNNER_TEMP/release-source"
+          cp "$RUNNER_TEMP/release-source/CHANGELOG.md" "$RELEASE_ARTIFACTS/evidence/"
+      - name: Verify the release artifact
+        id: verify
+        env:
+          VERIFIED_SOURCE: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sh scripts/release-publish-images.sh verify "$RUNNER_TEMP/repet-release" "$VERIFIED_SOURCE"
+          sha=$(sha256sum "$RUNNER_TEMP/repet-release/evidence/verified.json")
+          printf 'evidence_sha=%s\n' "${sha%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: repet-release-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repet-release/evidence
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: bundle
+        if: inputs.publish_ghcr
+        with:
+          name: repet-release-bundle-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repet-release
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.publish_ghcr
+    needs: verified-build
+    environment: release-${{ inputs.release_environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPET_RELEASE_TAG: ${{ inputs.tag }}
+      REPET_RELEASE_ENVIRONMENT: ${{ inputs.release_environment }}
+      REPET_RELEASE_HTML_PREVIEW_ORIGIN: ${{ inputs.html_preview_origin }}
+      VERIFIED_SOURCE: ${{ needs.verified-build.outputs.source_sha }}
+      VERIFIED_EVIDENCE_SHA: ${{ needs.verified-build.outputs.evidence_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision registry copier
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.verified-build.outputs.bundle_id }}
+          path: ${{ runner.temp }}/repet-release
+          merge-multiple: true
+      - name: Publish the verified OCI archives by digest
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          RELEASE_ARTIFACTS="$RUNNER_TEMP/repet-release"
+          test "$(git rev-parse "refs/tags/$REPET_RELEASE_TAG^{commit}")" = "$VERIFIED_SOURCE"
+          sha=$(sha256sum "$RELEASE_ARTIFACTS/evidence/verified.json")
+          test "${sha%% *}" = "$VERIFIED_EVIDENCE_SHA"
+          sh scripts/release-publish-images.sh verify "$RELEASE_ARTIFACTS" "$VERIFIED_SOURCE"
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/repet-release-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          export REPET_RELEASE_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sh scripts/release-publish-images.sh publish "$RELEASE_ARTIFACTS" "$VERIFIED_SOURCE" | tee "$RUNNER_TEMP/published-images.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: published-release-digests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published-images.txt
+          if-no-files-found: error

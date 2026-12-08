@@ -22,21 +22,6 @@ func (s *Server) verificationAllowed(w http.ResponseWriter, r *http.Request, use
 	return false
 }
 
-func (s *Server) deliverVerification(r *http.Request, user domain.User) error {
-	token, email, err := s.store.IssueEmailVerification(r.Context(), user)
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		return nil
-	}
-	if err = sendVerificationEmail(r.Context(), s.cfg, email, token); err != nil {
-		s.log.Error("verification email delivery failed", "user_id", user.ID)
-		return err
-	}
-	return nil
-}
-
 func (s *Server) verificationEmail(w http.ResponseWriter, r *http.Request) {
 	user, err := s.currentUser(r)
 	if err != nil {
@@ -52,11 +37,16 @@ func (s *Server) verificationEmail(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]string{"status": "verified"})
 		return
 	}
-	if err = s.deliverVerification(r, user); err != nil {
+	release, allowed := s.beginAuth(w, r, "verification-email", user.ID)
+	if !allowed {
+		return
+	}
+	defer release()
+	if err = s.store.QueueEmailVerification(r.Context(), user); err != nil {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "sent"})
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "queued"})
 }
 
 func (s *Server) verifyEmail(w http.ResponseWriter, r *http.Request) {

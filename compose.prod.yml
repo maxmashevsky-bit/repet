@@ -2,7 +2,7 @@ name: repet-production
 
 x-runtime: &runtime
   restart: unless-stopped
-  security_opt: [no-new-privileges:true]
+  security_opt: ["no-new-privileges:true"]
   logging:
     driver: json-file
     options: {max-size: "10m", max-file: "3"}
@@ -10,13 +10,14 @@ x-runtime: &runtime
 services:
   postgres:
     <<: *runtime
-    image: postgres:16-alpine
+    image: repet-server-postgres:${REPET_VERSION:-local}
+    build: {context: ., dockerfile: Dockerfile, target: postgres}
     environment:
       POSTGRES_USER: repet
       POSTGRES_DB: repet
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets: [db_password]
-    volumes: [postgres-data:/var/lib/postgresql/data]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
     networks: [backend]
     mem_limit: 1g
     cpus: 1
@@ -26,6 +27,77 @@ services:
       interval: 10s
       timeout: 5s
       retries: 20
+
+  db-setup:
+    image: repet-server-postgres:${REPET_VERSION:-local}
+    entrypoint: [sh, /opt/repet/postgres/setup.sh]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: repet
+      PGUSER: repet
+      REPET_DB_ADMIN_PASSWORD_FILE: /run/secrets/db_password
+      REPET_DB_RUNTIME_PASSWORD_FILE: /run/secrets/db_runtime_password
+      REPET_DB_MIGRATE_PASSWORD_FILE: /run/secrets/db_migrate_password
+      REPET_DB_BACKUP_PASSWORD_FILE: /run/secrets/db_backup_password
+      REPET_DB_RESTORE_PASSWORD_FILE: /run/secrets/db_restore_password
+    secrets: [db_password, db_runtime_password, db_migrate_password, db_backup_password, db_restore_password]
+    volumes: ["./deploy/postgres:/opt/repet/postgres:ro"]
+    networks: [backend]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  db-migrate:
+    image: repet-server-api:${REPET_VERSION:-local}
+    command: ["/app/api", "-migrate-only"]
+    environment:
+      DATABASE_URL: postgres://repet_migrate@postgres:5432/repet?sslmode=disable&search_path=public
+      DATABASE_PASSWORD_FILE: /run/secrets/db_migrate_password
+      DATABASE_MIGRATIONS_EXTERNAL: "true"
+    secrets: [db_migrate_password]
+    networks: [backend]
+    depends_on:
+      db-setup: {condition: service_completed_successfully}
+
+  db-backup-client:
+    profiles: [maintenance]
+    image: repet-server-postgres:${REPET_VERSION:-local}
+    entrypoint: [sh, /opt/repet/postgres/client.sh]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: repet
+      PGUSER: repet_backup
+      REPET_DB_CLIENT_PASSWORD_FILE: /run/secrets/db_backup_password
+    secrets: [db_backup_password]
+    volumes: ["./deploy/postgres:/opt/repet/postgres:ro"]
+    networks: [backend]
+
+  db-restore-client:
+    profiles: [maintenance]
+    image: repet-server-postgres:${REPET_VERSION:-local}
+    entrypoint: [sh, /opt/repet/postgres/client.sh]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: repet
+      PGUSER: repet_restore
+      REPET_DB_CLIENT_PASSWORD_FILE: /run/secrets/db_restore_password
+    secrets: [db_restore_password]
+    volumes: ["./deploy/postgres:/opt/repet/postgres:ro"]
+    networks: [backend]
+
+  db-maintenance:
+    profiles: [maintenance]
+    image: repet-server-api:${REPET_VERSION:-local}
+    entrypoint: [/app/backup-tool]
+    environment:
+      DATABASE_URL: postgres://repet_migrate@postgres:5432/repet?sslmode=disable&search_path=public
+      DATABASE_PASSWORD_FILE: /run/secrets/db_migrate_password
+    secrets: [db_migrate_password]
+    volumes: ["learning-objects:/private"]
+    networks: [backend]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m,mode=1777"]
 
   api:
     <<: *runtime
@@ -38,18 +110,40 @@ services:
       APP_PUBLIC_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}
       HTML_PREVIEW_PUBLIC_URL: https://${HTML_DOMAIN:?Set a separate HTML_DOMAIN}
       CORS_ALLOWED_ORIGINS: https://${APP_DOMAIN:?Set APP_DOMAIN}
-      DATABASE_URL_FILE: /run/secrets/database_url
+      RATE_LIMIT_LOGIN_FAILURES_PER_5_MINUTES: ${RATE_LIMIT_LOGIN_FAILURES_PER_5_MINUTES:-5}
+      RATE_LIMIT_REGISTER_IP_PER_HOUR: ${RATE_LIMIT_REGISTER_IP_PER_HOUR:-5}
+      RATE_LIMIT_REGISTER_TOTAL_PER_HOUR: ${RATE_LIMIT_REGISTER_TOTAL_PER_HOUR:-60}
+      RATE_LIMIT_RESET_EMAIL_PER_HOUR: ${RATE_LIMIT_RESET_EMAIL_PER_HOUR:-3}
+      RATE_LIMIT_RESET_IP_PER_15_MINUTES: ${RATE_LIMIT_RESET_IP_PER_15_MINUTES:-10}
+      RATE_LIMIT_VERIFY_PER_MINUTE: ${RATE_LIMIT_VERIFY_PER_MINUTE:-1}
+      RATE_LIMIT_VERIFY_PER_HOUR: ${RATE_LIMIT_VERIFY_PER_HOUR:-5}
+      RATE_LIMIT_MESSAGES_PER_MINUTE: ${RATE_LIMIT_MESSAGES_PER_MINUTE:-60}
+      RATE_LIMIT_FILES_PER_MINUTE: ${RATE_LIMIT_FILES_PER_MINUTE:-10}
+      RATE_LIMIT_PDF_PER_MINUTE: ${RATE_LIMIT_PDF_PER_MINUTE:-5}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-300}
+      DATABASE_URL: postgres://repet_runtime@postgres:5432/repet?sslmode=disable&search_path=public
+      DATABASE_PASSWORD_FILE: /run/secrets/db_runtime_password
+      DATABASE_MIGRATIONS_EXTERNAL: "true"
       DEV_AUTH_ENABLED: "false"
       COOKIE_SECURE: "true"
       REQUIRE_EMAIL_VERIFICATION: "true"
+      TRUSTED_PROXY_CIDRS: ${PROXY_INTERNAL_IP:-172.30.55.10}/32
       SMTP_ADDR: ${SMTP_ADDR:?Set SMTP host:STARTTLS-port}
       SMTP_FROM: ${SMTP_FROM:?Set verified sender address}
-      SMTP_USER: ${SMTP_USER:-}
+      SMTP_USER: ${SMTP_USER:?Set SMTP authentication username}
       SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+      TUTOR_APPLICATION_EMAIL: ${TUTOR_APPLICATION_EMAIL:-}
+      TUTOR_APPLICATION_OWNER_EMAIL: ${TUTOR_APPLICATION_OWNER_EMAIL:-}
+      TUTOR_APPLICATION_TELEGRAM_CHAT_ID: ${TUTOR_APPLICATION_TELEGRAM_CHAT_ID:-}
+      TUTOR_APPLICATION_TELEGRAM_TOKEN: ${TUTOR_APPLICATION_TELEGRAM_TOKEN:-}
+      TELEGRAM_BRIDGE_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:-}
+      TELEGRAM_BRIDGE_SECRET_FILE: ${TELEGRAM_BRIDGE_SECRET_FILE:-}
+      TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: ${TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE:-}
+      TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE: ${TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE:-}
       OBJECT_STORAGE_PATH: /private/objects
       PDF_EXTRACTOR_URL: http://pdf-extractor:8092
-    secrets: [database_url, smtp_password]
-    volumes: [learning-objects:/private]
+    secrets: [db_runtime_password, smtp_password]
+    volumes: ["learning-objects:/private"]
     networks: [frontend, backend, pdf-private]
     read_only: true
     cap_drop: [ALL]
@@ -58,10 +152,10 @@ services:
     cpus: 1
     pids_limit: 128
     depends_on:
-      postgres: {condition: service_healthy}
+      db-migrate: {condition: service_completed_successfully}
       pdf-extractor: {condition: service_healthy}
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/readyz]
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/readyz"]
       interval: 10s
       timeout: 5s
       retries: 20
@@ -78,7 +172,7 @@ services:
     cpus: 1
     pids_limit: 64
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8092/healthz]
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8092/healthz"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -94,6 +188,7 @@ services:
     environment:
       API_INTERNAL_URL: http://api:8080
       HTML_PREVIEW_PUBLIC_URL: https://${HTML_DOMAIN:?Set HTML_DOMAIN}
+      WEB_CSP_MODE: ${WEB_CSP_MODE:-report-only}
     networks: [frontend]
     read_only: true
     cap_drop: [ALL]
@@ -104,14 +199,15 @@ services:
     depends_on:
       api: {condition: service_healthy}
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:3000/login]
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/login"]
       interval: 10s
       timeout: 5s
       retries: 20
 
   proxy:
     <<: *runtime
-    image: caddy:2-alpine
+    image: repet-server-caddy:${REPET_VERSION:-local}
+    build: {context: ., dockerfile: Dockerfile, target: proxy}
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN}
       HTML_DOMAIN: ${HTML_DOMAIN:?Set HTML_DOMAIN}
@@ -121,7 +217,9 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
-    networks: [frontend]
+    networks:
+      frontend:
+        ipv4_address: ${PROXY_INTERNAL_IP:-172.30.55.10}
     mem_limit: 256m
     cpus: 0.5
     pids_limit: 128
@@ -130,6 +228,9 @@ services:
 
 networks:
   frontend:
+    ipam:
+      config:
+        - subnet: ${FRONTEND_SUBNET:-172.30.55.0/24}
   backend: {internal: true}
   pdf-private: {internal: true}
 
@@ -141,5 +242,8 @@ volumes:
 
 secrets:
   db_password: {file: "${SECRETS_DIR:-./secrets}/db_password"}
-  database_url: {file: "${SECRETS_DIR:-./secrets}/database_url"}
+  db_runtime_password: {file: "${SECRETS_DIR:-./secrets}/db_runtime_password"}
+  db_migrate_password: {file: "${SECRETS_DIR:-./secrets}/db_migrate_password"}
+  db_backup_password: {file: "${SECRETS_DIR:-./secrets}/db_backup_password"}
+  db_restore_password: {file: "${SECRETS_DIR:-./secrets}/db_restore_password"}
   smtp_password: {file: "${SECRETS_DIR:-./secrets}/smtp_password"}

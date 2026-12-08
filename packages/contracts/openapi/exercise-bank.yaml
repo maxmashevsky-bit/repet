@@ -45,11 +45,6 @@ paths:
     get:
       summary: Same filters as bank list; accessible topics and subtopics, independent of pagination
       responses: {'200': {description: 'topics and subtopics arrays; subtopics constrained by selected topic'}, '403': {description: Tutor required}}
-  /exercise-bank/{bankID}:
-    parameters: [{$ref: '#/components/parameters/BankID'}]
-    get:
-      summary: Accessible immutable bank snapshot without key
-      responses: {'200': {description: Metadata and native exercise}, '404': {description: Source inaccessible}, '403': {description: Tutor required}}
   /exercise-bank/{bankID}/answer-key:
     parameters: [{$ref: '#/components/parameters/BankID'}]
     get:

@@ -27,19 +27,26 @@ type PDFPage struct {
 	CorrectedText *string    `json:"corrected_text"`
 	ReviewedAt    *time.Time `json:"reviewed_at"`
 }
+
+type PDFPageChange struct {
+	Page     PDFPage `json:"page"`
+	Revision int64   `json:"revision"`
+}
+
 type PDFImport struct {
-	LessonIDs    []string   `json:"lesson_ids"`
-	ID           string     `json:"id"`
-	Filename     string     `json:"filename"`
-	SHA256       string     `json:"sha256"`
-	Bytes        int64      `json:"source_bytes"`
-	RightsStatus string     `json:"rights_status"`
-	License      string     `json:"license"`
-	SourceLabel  string     `json:"source_label"`
-	Status       string     `json:"status"`
-	Warnings     []string   `json:"warnings"`
-	Failure      string     `json:"failure"`
-	CreatedAt    time.Time  `json:"created_at"`
-	Pages        []PDFPage  `json:"pages"`
-	Assets       []PDFAsset `json:"assets"`
+	LessonIDs         []string   `json:"lesson_ids"`
+	ID                string     `json:"id"`
+	Filename          string     `json:"filename"`
+	SHA256            string     `json:"sha256"`
+	Bytes             int64      `json:"source_bytes"`
+	RightsStatus      string     `json:"rights_status"`
+	License           string     `json:"license"`
+	SourceLabel       string     `json:"source_label"`
+	Status            string     `json:"status"`
+	OriginalAvailable bool       `json:"original_available"`
+	Warnings          []string   `json:"warnings"`
+	Failure           string     `json:"failure"`
+	CreatedAt         time.Time  `json:"created_at"`
+	Pages             []PDFPage  `json:"pages"`
+	Assets            []PDFAsset `json:"assets"`
 }

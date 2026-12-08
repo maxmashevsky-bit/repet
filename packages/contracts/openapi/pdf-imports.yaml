@@ -30,16 +30,16 @@ paths:
         '202': {description: 'Import metadata and ID; same request_id/content replays the original import'}
         '400': {description: Invalid body, filename or size}
         '409': {description: Nonce content conflict}
-        '422': {description: Imports disabled or author quota exhausted}
+        '422': {description: Imports disabled or attachment quota exhausted}
   /api/v1/pdf-imports/{pdfID}:
     parameters: [{$ref: '#/components/parameters/PDFID'}]
     get:
       summary: Owner-only processing state and immutable extraction plus separate corrections
-      responses: {'200': {description: 'status queued/extracting/needs_review/ocr_required/failed; pages, assets, warnings, lesson_ids'}, '404': {description: Unavailable import}}
+      responses: {'200': {description: 'Status, pages, assets, warnings, lesson_ids and original_available. New originals are available after successful isolated processing.'}, '404': {description: Unavailable import}}
   /api/v1/pdf-imports/{pdfID}/source:
     parameters: [{$ref: '#/components/parameters/PDFID'}]
     get:
-      summary: Owner-only original attachment; never inline PDF
+      summary: Owner-only download of an available original with attachment disposition
       responses:
         '200': {description: Exact original bytes, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
         '404': {description: Unavailable source}

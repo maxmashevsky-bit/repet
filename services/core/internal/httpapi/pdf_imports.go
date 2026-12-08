@@ -1,10 +1,11 @@
 package httpapi
 
 import (
-	"github.com/go-chi/chi/v5"
 	"io"
 	"net/http"
 	"strconv"
+
+	"github.com/go-chi/chi/v5"
 	"tutor-platform/services/core/internal/domain"
 )
 
@@ -21,8 +22,24 @@ func (s *Server) pdfRoutes(r chi.Router) {
 	r.Post("/api/v1/catalog/lessons/{lessonID}/pdf-review", s.pdfLessonReview)
 }
 
+func pdfView(r *http.Request, supported string) (bool, error) {
+	values, ok := r.URL.Query()["view"]
+	if !ok {
+		return false, nil
+	}
+	if len(values) != 1 || values[0] != supported {
+		return false, ErrBadRequest
+	}
+	return true, nil
+}
+
 func (s *Server) pdfFigure(w http.ResponseWriter, r *http.Request) {
 	u, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	assetOnly, err := pdfView(r, "asset")
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -38,7 +55,13 @@ func (s *Server) pdfFigure(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	out, err := s.store.CropPDFFigure(r.Context(), u, chi.URLParam(r, "pdfID"), in.Page, in.X, in.Y, in.Width, in.Height)
+	id := chi.URLParam(r, "pdfID")
+	if assetOnly {
+		out, err := s.store.CropPDFFigureAsset(r.Context(), u, id, in.Page, in.X, in.Y, in.Width, in.Height)
+		catalogRespond(w, 201, out, err)
+		return
+	}
+	out, err := s.store.CropPDFFigure(r.Context(), u, id, in.Page, in.X, in.Y, in.Width, in.Height)
 	catalogRespond(w, 201, out, err)
 }
 func (s *Server) pdfImport(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +81,20 @@ func (s *Server) pdfImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id := chi.URLParam(r, "pdfID"); id != "" {
+		if values, ok := r.URL.Query()["page"]; ok {
+			if len(values) != 1 {
+				WriteError(w, ErrBadRequest)
+				return
+			}
+			number, err := strconv.Atoi(values[0])
+			if err != nil {
+				WriteError(w, ErrBadRequest)
+				return
+			}
+			out, err := s.store.GetPDFPage(r.Context(), u, id, number)
+			catalogRespond(w, 200, out, err)
+			return
+		}
 		out, err := s.store.GetPDFImport(r.Context(), u, id)
 		catalogRespond(w, 200, out, err)
 		return
@@ -84,6 +121,10 @@ func (s *Server) pdfSource(w http.ResponseWriter, r *http.Request) {
 	defer body.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="source.pdf"`)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	_, _ = io.Copy(w, body)
 }
 func (s *Server) pdfAsset(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +161,17 @@ func (s *Server) pdfPage(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	out, err := s.store.ReviewPDFPage(r.Context(), u, chi.URLParam(r, "pdfID"), number, in.Text)
+	id := chi.URLParam(r, "pdfID")
+	if values, ok := r.URL.Query()["lesson_id"]; ok {
+		if len(values) != 1 {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		out, err := s.store.ReviewPDFLessonPage(r.Context(), u, id, values[0], number, in.Text)
+		catalogRespond(w, 200, out, err)
+		return
+	}
+	out, err := s.store.ReviewPDFPage(r.Context(), u, id, number, in.Text)
 	catalogRespond(w, 200, out, err)
 }
 func (s *Server) pdfLesson(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +198,11 @@ func (s *Server) pdfLessonReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "lessonID")
+	metadata, err := pdfView(r, "metadata")
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
 	if r.Method == http.MethodPost {
 		var in struct {
 			Revision  int64 `json:"revision"`
@@ -160,6 +216,11 @@ func (s *Server) pdfLessonReview(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, err)
 			return
 		}
+	}
+	if metadata {
+		out, err := s.store.PDFLessonMetadata(r.Context(), u, id)
+		catalogRespond(w, 200, out, err)
+		return
 	}
 	out, err := s.store.PDFLessonSource(r.Context(), u, id)
 	catalogRespond(w, 200, out, err)

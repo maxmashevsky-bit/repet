@@ -1,7 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -38,10 +41,12 @@ const catalogVersionJSON = `(to_jsonb(v)-'search_vector'-'sealed'-'course_id'-'l
  coalesce((select jsonb_agg(jsonb_build_object('id',e.exercise_key,'kind',e.kind,'prompt',e.prompt,
  'options',e.options,'difficulty',e.difficulty,'position',e.position,'config',e.config,'media',e.media,'hint_count',coalesce((select jsonb_array_length(k.hints) from exercise_answer_keys k where k.exercise_id=e.id),0)) order by e.position,e.exercise_key)
  from exercises e where e.version_id=v.id),'[]'::jsonb))`
-const catalogLessonJSON = `jsonb_build_object('id',l.id,'course_id',l.course_id,'author_id',l.author_id,
+const catalogLessonMetadataJSON = `jsonb_build_object('id',l.id,'course_id',l.course_id,'author_id',l.author_id,
+ 'draft_revision',case when ` + catalogOwner + ` then l.draft_revision else l.published_revision end,
  'author_name',u.display_name,'status',l.status,'has_unpublished_changes',
- (` + catalogOwner + ` and l.draft_revision is distinct from l.published_revision),'version',` + catalogVersionJSON + `,
+ (` + catalogOwner + ` and l.draft_revision is distinct from l.published_revision),
  'provenance',(select to_jsonb(p)-'lesson_id' from learning_lesson_provenance p where p.lesson_id=l.id))`
+const catalogLessonJSON = catalogLessonMetadataJSON + ` || jsonb_build_object('version',` + catalogVersionJSON + `)`
 const catalogCourseJSON = `(to_jsonb(c)-'organization_id') || jsonb_build_object('author_name',u.display_name)`
 
 type catalogQuerier interface {
@@ -64,6 +69,9 @@ func catalogError(err error) error {
 	}
 	var dbErr *pgconn.PgError
 	if errors.As(err, &dbErr) {
+		if dbErr.ConstraintName == "attachment_quota_limit" {
+			return apperr.ErrAttachmentQuota
+		}
 		if dbErr.ConstraintName == "study_answer_window" {
 			return apperr.ErrInvalidState
 		}
@@ -163,26 +171,9 @@ func validateCourse(in *domain.CourseInput) error {
 	return nil
 }
 
-func (s *Store) UpdateCourse(ctx context.Context, actor domain.User, id string, in domain.CourseInput) (domain.Course, error) {
-	if err := validateCourse(&in); err != nil {
-		return domain.Course{}, err
-	}
+func (s *Store) PublishCourse(ctx context.Context, actor domain.User, id string) (domain.Course, error) {
 	err := s.catalogWrite(ctx, actor, id, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update courses set title=$2,description=$3,track=$4,grade_min=$5,grade_max=$6,difficulty=$7,visibility=$8,updated_at=now() where id=$1`, id, in.Title, in.Description, in.Track, in.GradeMin, in.GradeMax, in.Difficulty, in.Visibility)
-		return err
-	})
-	if err != nil {
-		return domain.Course{}, err
-	}
-	return s.GetCourse(ctx, actor, id)
-}
-
-func (s *Store) SetCourseStatus(ctx context.Context, actor domain.User, id, status string) (domain.Course, error) {
-	if status != "published" && status != "archived" {
-		return domain.Course{}, apperr.ErrBadRequest
-	}
-	err := s.catalogWrite(ctx, actor, id, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update courses set status=$2,updated_at=now() where id=$1`, id, status)
+		_, err := tx.Exec(ctx, `update courses set status='published',updated_at=now() where id=$1`, id)
 		return err
 	})
 	if err != nil {
@@ -220,14 +211,12 @@ func validateTopic(in *domain.TopicInput) error {
 	return nil
 }
 
-func catalogParent(ctx context.Context, tx pgx.Tx, courseID, id string, parentID *string) error {
+func catalogParent(ctx context.Context, tx pgx.Tx, courseID string, parentID *string) error {
 	if parentID == nil {
 		return nil
 	}
 	var valid bool
-	err := tx.QueryRow(ctx, `with recursive ancestors as (select id,parent_id from topics where id=$1 and course_id=$2
- union all select t.id,t.parent_id from topics t join ancestors a on a.parent_id=t.id)
- select exists(select 1 from ancestors) and not exists(select 1 from ancestors where id=nullif($3,'')::uuid)`, *parentID, courseID, id).Scan(&valid)
+	err := tx.QueryRow(ctx, `select exists(select 1 from topics where id=$1 and course_id=$2)`, *parentID, courseID).Scan(&valid)
 	if err != nil {
 		return err
 	}
@@ -243,7 +232,7 @@ func (s *Store) CreateTopic(ctx context.Context, actor domain.User, courseID str
 	}
 	var id string
 	err := s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
-		if err := catalogParent(ctx, tx, courseID, "", in.ParentID); err != nil {
+		if err := catalogParent(ctx, tx, courseID, in.ParentID); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `insert into topics(course_id,parent_id,title,description,position) values($1,$2,$3,$4,$5) returning id::text`, courseID, in.ParentID, in.Title, in.Description, in.Position).Scan(&id)
@@ -263,55 +252,26 @@ func (s *Store) topicCourse(ctx context.Context, id string) (string, error) {
 	return courseID, catalogError(err)
 }
 
-func (s *Store) UpdateTopic(ctx context.Context, actor domain.User, id string, in domain.TopicInput) (domain.Topic, error) {
+func (s *Store) PublishTopic(ctx context.Context, actor domain.User, id string) (domain.Topic, error) {
 	if actor.Role != domain.RoleTutor {
 		return domain.Topic{}, apperr.ErrForbidden
-	}
-	if err := validateTopic(&in); err != nil {
-		return domain.Topic{}, err
 	}
 	courseID, err := s.topicCourse(ctx, id)
 	if err != nil {
 		return domain.Topic{}, err
 	}
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
-		if err := catalogParent(ctx, tx, courseID, id, in.ParentID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update topics set parent_id=$2,title=$3,description=$4,position=$5,updated_at=now() where id=$1`, id, in.ParentID, in.Title, in.Description, in.Position)
-		return err
-	})
-	if err != nil {
-		return domain.Topic{}, err
-	}
-	return s.GetTopic(ctx, actor, id)
-}
-
-func (s *Store) SetTopicStatus(ctx context.Context, actor domain.User, id, status string) (domain.Topic, error) {
-	if actor.Role != domain.RoleTutor {
-		return domain.Topic{}, apperr.ErrForbidden
-	}
-	if status != "published" && status != "archived" {
-		return domain.Topic{}, apperr.ErrBadRequest
-	}
-	courseID, err := s.topicCourse(ctx, id)
-	if err != nil {
-		return domain.Topic{}, err
-	}
-	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
-		if status == "published" {
-			var ready bool
-			err := tx.QueryRow(ctx, `with recursive ancestors as (
+		var ready bool
+		err := tx.QueryRow(ctx, `with recursive ancestors as (
  select parent_id from topics where id=$1 union all select t.parent_id from topics t join ancestors a on t.id=a.parent_id)
  select (select status='published' from courses where id=$2) and not exists(select 1 from topics where id in(select parent_id from ancestors) and status<>'published')`, id, courseID).Scan(&ready)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				return apperr.ErrInvalidState
-			}
+		if err != nil {
+			return err
 		}
-		_, err := tx.Exec(ctx, `update topics set status=$2,updated_at=now() where id=$1`, id, status)
+		if !ready {
+			return apperr.ErrInvalidState
+		}
+		_, err = tx.Exec(ctx, `update topics set status='published',updated_at=now() where id=$1`, id)
 		return err
 	})
 	if err != nil {
@@ -320,15 +280,39 @@ func (s *Store) SetTopicStatus(ctx context.Context, actor domain.User, id, statu
 	return s.GetTopic(ctx, actor, id)
 }
 
-const catalogTopicAccess = catalogCourseAccess + ` and (` + catalogOwner + ` or not exists(with recursive ancestors as (
+const catalogTopicVisible = `(` + catalogOwner + ` or not exists(with recursive ancestors as (
  select id,parent_id,status from topics where id=t.id union all select p.id,p.parent_id,p.status from topics p join ancestors a on p.id=a.parent_id)
  select 1 from ancestors where status<>'published'))`
+const catalogTopicAccess = catalogCourseAccess + ` and ` + catalogTopicVisible
 
 func (s *Store) GetTopic(ctx context.Context, actor domain.User, id string) (domain.Topic, error) {
 	if !platform.ValidUUID(id) {
 		return domain.Topic{}, apperr.ErrBadRequest
 	}
 	return catalogJSON[domain.Topic](ctx, s.db, `select to_jsonb(t) from topics t join courses c on c.id=t.course_id where `+catalogTopicAccess+` and t.id=$4`, append(catalogArgs(actor), id)...)
+}
+
+// CatalogStructure returns the fields used by course and topic selectors in one snapshot.
+func (s *Store) CatalogStructure(ctx context.Context, actor domain.User, authorID string) (json.RawMessage, error) {
+	if authorID != "" && !platform.ValidUUID(authorID) {
+		return nil, apperr.ErrBadRequest
+	}
+	return catalogStructure(ctx, s.db, actor, authorID)
+}
+
+func catalogStructure(ctx context.Context, q catalogQuerier, actor domain.User, authorID string) (json.RawMessage, error) {
+	return catalogJSON[json.RawMessage](ctx, q, `with visible_courses as materialized (
+		select c.id,c.author_id,c.title,c.track,c.grade_min,c.grade_max,c.difficulty,c.visibility,c.status,c.created_at
+		from courses c where `+catalogCourseAccess+` and ($4='' or c.author_id=nullif($4,'')::uuid)
+	), visible_topics as (
+		select t.id,t.course_id,t.parent_id,t.title,t.position,t.status
+		from topics t join visible_courses c on c.id=t.course_id where `+catalogTopicVisible+`
+	)
+	select jsonb_build_object(
+		'courses',coalesce((select jsonb_agg(to_jsonb(c)-'created_at' order by c.created_at desc,c.id) from visible_courses c),'[]'::jsonb),
+		'topics',coalesce((select jsonb_agg(to_jsonb(t) order by c.created_at desc,c.id,t.position,t.id)
+			from visible_topics t join visible_courses c on c.id=t.course_id),'[]'::jsonb)
+	)`, append(catalogArgs(actor), authorID)...)
 }
 
 func (s *Store) ListTopics(ctx context.Context, actor domain.User, courseID string, f domain.CatalogFilter) (domain.CatalogPage[domain.Topic], error) {
@@ -403,7 +387,10 @@ func (s *Store) learningCourse(ctx context.Context, actor domain.User, id string
 	return courseID, catalogError(err)
 }
 
-func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id string, in domain.LearningLessonInput) (domain.LearningLesson, error) {
+func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id string, in domain.LearningLessonInput, expectedRevision ...int) (domain.LearningLesson, error) {
+	if err := validateCatalogRevision(expectedRevision); err != nil {
+		return domain.LearningLesson{}, err
+	}
 	if err := validateLearningLesson(&in); err != nil {
 		return domain.LearningLesson{}, err
 	}
@@ -411,23 +398,48 @@ func (s *Store) UpdateLearningLesson(ctx context.Context, actor domain.User, id 
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
+	var result domain.LearningLesson
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		if _, err := advanceLearningDraft(ctx, tx, id, expectedRevision...); err != nil {
+			return err
+		}
 		example, _ := json.Marshal(in.Example)
 		_, err := tx.Exec(ctx, `update lesson_versions set topic_id=$2,title=$3,summary=$4,content=$5,track=$6,grade_min=$7,grade_max=$8,difficulty=$9,example=nullif($10::jsonb,'null'::jsonb) where lesson_id=$1 and number=0`, id, in.TopicID, in.Title, in.Summary, in.Content, in.Track, in.GradeMin, in.GradeMax, in.Difficulty, example)
 		if err != nil {
 			return err
 		}
-		return bumpLearningDraft(ctx, tx, id)
+		result, err = catalogJSON[domain.LearningLesson](ctx, tx, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4`, append(catalogArgs(actor), id)...)
+		return err
 	})
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
-	return s.GetLearningLesson(ctx, actor, id)
+	return result, nil
 }
 
-func bumpLearningDraft(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `update learning_lessons set draft_revision=draft_revision+1,updated_at=now() where id=$1`, id)
-	return err
+func validateCatalogRevision(expected []int) error {
+	if len(expected) > 1 || len(expected) == 1 && (expected[0] < 1 || expected[0] >= maxCatalogVersion) {
+		return apperr.ErrBadRequest
+	}
+	return nil
+}
+
+func catalogRevisionArg(expected []int) any {
+	if len(expected) == 1 {
+		return expected[0]
+	}
+	return nil
+}
+
+// All catalog mutations acquire the course lock before comparing the revision.
+func advanceLearningDraft(ctx context.Context, tx pgx.Tx, id string, expected ...int) (int, error) {
+	var revision int
+	err := tx.QueryRow(ctx, `update learning_lessons set draft_revision=draft_revision+1,updated_at=now()
+ where id=$1 and ($2::int is null or draft_revision=$2) returning draft_revision`, id, catalogRevisionArg(expected)).Scan(&revision)
+	if errors.Is(err, pgx.ErrNoRows) && len(expected) == 1 {
+		return 0, apperr.ErrConflict
+	}
+	return revision, err
 }
 
 func (s *Store) GetLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {
@@ -437,20 +449,143 @@ func (s *Store) GetLearningLesson(ctx context.Context, actor domain.User, id str
 	return catalogJSON[domain.LearningLesson](ctx, s.db, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4`, append(catalogArgs(actor), id)...)
 }
 
-func (s *Store) ListLearningLessons(ctx context.Context, actor domain.User, f domain.CatalogFilter) (domain.CatalogPage[domain.LearningLesson], error) {
-	if err := ValidateCatalogFilter(&f); err != nil {
-		return domain.CatalogPage[domain.LearningLesson]{}, err
+func (s *Store) GetLearningLessonEditor(ctx context.Context, actor domain.User, id string) (domain.LearningLessonEditor, error) {
+	var editor domain.LearningLessonEditor
+	if actor.Role != domain.RoleTutor {
+		return editor, apperr.ErrForbidden
 	}
-	return catalogJSON[domain.CatalogPage[domain.LearningLesson]](ctx, s.db, `with eligible as (select l.created_at,l.id,`+catalogLessonJSON+` item`+catalogLessonFrom+`
+	if !platform.ValidUUID(id) {
+		return editor, apperr.ErrBadRequest
+	}
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return editor, err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `select `+catalogLessonJSON+`,exists(select 1 from pdf_lesson_sources p where p.lesson_id=l.id)`+catalogLessonFrom+`
+		where c.organization_id=$1 and `+catalogOwner+` and l.id=$4 and l.author_id=$2 and v.number=0`, append(catalogArgs(actor), id)...).
+		Scan(&editor.Lesson, &editor.HasPDFSource)
+	if err != nil {
+		return editor, catalogError(err)
+	}
+	editor.Keys, err = lessonVersionKeys(ctx, tx, editor.Lesson.Version.ID)
+	if err != nil {
+		return editor, err
+	}
+	editor.Structure, err = catalogStructure(ctx, tx, actor, actor.ID)
+	if err != nil {
+		return editor, err
+	}
+	return editor, tx.Commit(ctx)
+}
+
+func (s *Store) GetLearningLessonReader(ctx context.Context, actor domain.User, id string) (domain.LearningLessonReader, error) {
+	var reader domain.LearningLessonReader
+	if !platform.ValidUUID(id) {
+		return reader, apperr.ErrBadRequest
+	}
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return reader, err
+	}
+	defer tx.Rollback(ctx)
+	var versionID string
+	var owner bool
+	err = tx.QueryRow(ctx, `select `+catalogLessonMetadataJSON+`,c.title,(`+catalogOwner+`),
+		(case when l.status='published' then l.published_version_id else v.id end)::text`+catalogLessonFrom+`
+		where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4`, append(catalogArgs(actor), id)...).
+		Scan(&reader.Lesson, &reader.CourseTitle, &owner, &versionID)
+	if err != nil {
+		return reader, catalogError(err)
+	}
+	if actor.Role == domain.RoleStudent {
+		runID, err := latestLearningRun(ctx, tx, actor, id)
+		if err == nil {
+			err = checkLearningRunAccess(ctx, tx, actor, id, runID)
+		}
+		if err == nil {
+			state, err := readLearningState(ctx, tx, actor, id, runID)
+			if err != nil {
+				return reader, err
+			}
+			reader.Lesson.Version = *state.Version
+			state.Version = nil
+			reader.Progress = &state
+		} else if !errors.Is(err, apperr.ErrNotFound) {
+			return reader, err
+		}
+	}
+	if reader.Progress == nil {
+		reader.Lesson.Version, err = catalogJSON[domain.LessonVersion](ctx, tx, `select `+catalogVersionJSON+`
+			from lesson_versions v where v.id=$1 and v.lesson_id=$2`, versionID, id)
+		if err != nil {
+			return reader, err
+		}
+	}
+	err = tx.QueryRow(ctx, `with recursive ancestors as (
+		select id,parent_id,title,status,0 as depth,array[id] as path from topics where id=$1 and course_id=$2
+		union all
+		select t.id,t.parent_id,t.title,t.status,a.depth+1,a.path||t.id from topics t
+		join ancestors a on t.id=a.parent_id where t.course_id=$2 and not (t.id=any(a.path))
+	) select coalesce(case when $3::boolean or bool_and(status='published')
+		then string_agg(title,' › ' order by depth desc) end,'') from ancestors`,
+		reader.Lesson.Version.TopicID, reader.Lesson.CourseID, owner).Scan(&reader.TopicTitle)
+	if err != nil {
+		return reader, err
+	}
+	return reader, tx.Commit(ctx)
+}
+
+const catalogLessonSearch = `v.search_vector @@ websearch_to_tsquery('russian',$4)
+ or strpos(lower(v.title||' '||v.summary||' '||v.content),lower($4))>0`
+
+// PostgreSQL clusters with the C locale lower ASCII only. Fold Cyrillic explicitly
+// so title search has the same Russian case and ё behavior across installations.
+const catalogTitleSearch = `strpos(
+ regexp_replace(translate(lower(v.title), 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё', 'абвгдеежзийклмнопрстуфхцчшщъыьэюяе'), '[[:space:]]+', ' ', 'g'),
+ regexp_replace(translate(lower($4), 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯё', 'абвгдеежзийклмнопрстуфхцчшщъыьэюяе'), '[[:space:]]+', ' ', 'g')
+ )>0`
+
+const catalogLessonCardJSON = `jsonb_build_object(
+ 'id',l.id,'course_id',c.id,'course_title',c.title,'topic_id',v.topic_id,'topic_title',t.title,'status',l.status,
+ 'title',v.title,'summary',v.summary,'track',v.track,'grade_min',v.grade_min,'grade_max',v.grade_max,
+ 'difficulty',v.difficulty,'exercise_count',(select count(*) from exercises e where e.version_id=v.id))`
+
+func (s *Store) ListLearningLessons(ctx context.Context, actor domain.User, f domain.CatalogFilter) (domain.CatalogPage[domain.LearningLesson], error) {
+	return listLearningLessonPage[domain.LearningLesson](ctx, s.db, actor, f, catalogLessonSearch, catalogLessonJSON, "")
+}
+
+func (s *Store) ListLearningLessonCards(ctx context.Context, actor domain.User, f domain.CatalogFilter) (domain.CatalogPage[domain.LearningLessonCard], error) {
+	return s.listLearningLessonCards(ctx, actor, f, catalogTitleSearch)
+}
+
+func (s *Store) SearchLearningLessonCards(ctx context.Context, actor domain.User, f domain.CatalogFilter) (domain.CatalogPage[domain.LearningLessonCard], error) {
+	return s.listLearningLessonCards(ctx, actor, f, catalogLessonSearch)
+}
+
+func (s *Store) listLearningLessonCards(ctx context.Context, actor domain.User, f domain.CatalogFilter, search string) (domain.CatalogPage[domain.LearningLessonCard], error) {
+	return listLearningLessonPage[domain.LearningLessonCard](ctx, s.db, actor, f, search, catalogLessonCardJSON, " join topics t on t.id=v.topic_id ")
+}
+
+func listLearningLessonPage[T any](ctx context.Context, db catalogQuerier, actor domain.User, f domain.CatalogFilter, search, projection, extraJoin string) (domain.CatalogPage[T], error) {
+	if err := ValidateCatalogFilter(&f); err != nil {
+		return domain.CatalogPage[T]{}, err
+	}
+	return catalogJSON[domain.CatalogPage[T]](ctx, db, `with eligible as materialized (
+ select l.created_at,l.id,v.id version_id`+catalogLessonFrom+`
  where `+catalogLessonAccess+` and `+catalogCurrentVersion+`
- and ($4='' or v.search_vector @@ websearch_to_tsquery('russian',$4) or strpos(lower(v.title||' '||v.summary||' '||v.content),lower($4))>0)
+ and ($4='' or (`+search+`))
  and ($5='' or v.track=$5) and ($6=0 or $6 between v.grade_min and v.grade_max) and ($7=0 or v.difficulty=$7)
  and ($8='' or l.author_id=nullif($8,'')::uuid) and ($9='' or c.id=nullif($9,'')::uuid)
  and ($10='' or v.topic_id in(with recursive descendants as(select id from topics where id=nullif($10,'')::uuid
  union all select t.id from topics t join descendants d on t.parent_id=d.id)select id from descendants))
- and ($11='' or l.status=$11))
- select jsonb_build_object('items',coalesce(jsonb_agg(item order by created_at desc,id),'[]'::jsonb),'total',(select count(*) from eligible),'limit',$12::int,'offset',$13::int)
- from(select * from eligible order by created_at desc,id limit $12 offset $13)page`, append(catalogArgs(actor), f.Query, f.Track, f.Grade, f.Difficulty, f.AuthorID, f.CourseID, f.TopicID, f.Status, f.Limit, f.Offset)...)
+ and ($11='' or l.status=$11)
+), page as (
+ select * from eligible order by created_at desc,id limit $12 offset $13
+)
+ select jsonb_build_object('items',coalesce(jsonb_agg(`+projection+` order by page.created_at desc,page.id),'[]'::jsonb),
+ 'total',(select count(*) from eligible),'limit',$12::int,'offset',$13::int)`+catalogLessonFrom+extraJoin+`
+ join page on page.id=l.id and page.version_id=v.id`, append(catalogArgs(actor), f.Query, f.Track, f.Grade, f.Difficulty, f.AuthorID, f.CourseID, f.TopicID, f.Status, f.Limit, f.Offset)...)
 }
 
 func validateExercise(in *domain.ExerciseInput) error {
@@ -498,9 +633,23 @@ func validateExercise(in *domain.ExerciseInput) error {
 	return exercise.ValidateExerciseKey(domain.Exercise{Kind: in.Kind, Options: in.Options, Config: in.Config}, in.AnswerKey.Answer)
 }
 
-func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, exerciseID string, in domain.ExerciseInput) (domain.Exercise, error) {
-	if err := validateExercise(&in); err != nil {
-		return domain.Exercise{}, err
+func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, exerciseID string, in domain.ExerciseInput, guards ...domain.CatalogExerciseWriteGuard) (domain.Exercise, error) {
+	if len(guards) > 1 {
+		return domain.Exercise{}, apperr.ErrBadRequest
+	}
+	var expected []int
+	var nonce, fingerprint string
+	if len(guards) == 1 {
+		expected = []int{guards[0].ExpectedRevision}
+		nonce = guards[0].RequestNonce
+		if validateCatalogRevision(expected) != nil || exerciseID == "" && !ValidCatalogRequestNonce(nonce) || exerciseID != "" && nonce != "" {
+			return domain.Exercise{}, apperr.ErrBadRequest
+		}
+		var err error
+		fingerprint, err = catalogExerciseFingerprint(in, guards[0].ExpectedRevision)
+		if err != nil {
+			return domain.Exercise{}, apperr.ErrBadRequest
+		}
 	}
 	courseID, err := s.learningCourse(ctx, actor, lessonID)
 	if err != nil {
@@ -511,6 +660,30 @@ func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, e
 	}
 	var result domain.Exercise
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		// Replay follows authorization and the course lock, but precedes CAS: a lost
+		// response leaves the client's expected revision behind the committed write.
+		if nonce != "" {
+			var previousFingerprint string
+			var response []byte
+			err := tx.QueryRow(ctx, `select payload_fingerprint,response from catalog_exercise_write_requests
+ where lesson_id=$1 and actor_id=$2 and organization_id=$3 and request_nonce=$4`, lessonID, actor.ID, actor.OrganizationID, nonce).Scan(&previousFingerprint, &response)
+			if err == nil {
+				if previousFingerprint != fingerprint {
+					return apperr.ErrConflict
+				}
+				return json.Unmarshal(response, &result)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if err := validateExercise(&in); err != nil {
+			return err
+		}
+		revision, err := advanceLearningDraft(ctx, tx, lessonID, expected...)
+		if err != nil {
+			return err
+		}
 		if err := s.validatePDFMedia(ctx, tx, actor, in.Media); err != nil {
 			return err
 		}
@@ -541,19 +714,77 @@ func (s *Store) SaveExercise(ctx context.Context, actor domain.User, lessonID, e
  on conflict(exercise_id) do update set answer=excluded.answer,explanation=excluded.explanation,hints=excluded.hints`, rowID, in.AnswerKey.Answer, in.AnswerKey.Explanation, hints); err != nil {
 			return err
 		}
-		result = domain.Exercise{ID: key, Kind: in.Kind, Prompt: in.Prompt, Options: in.Options, Difficulty: in.Difficulty, Position: in.Position, Config: in.Config, HintCount: len(in.AnswerKey.Hints), Media: in.Media}
-		return bumpLearningDraft(ctx, tx, lessonID)
+		result = domain.Exercise{DraftRevision: revision, ID: key, Kind: in.Kind, Prompt: in.Prompt, Options: in.Options, Difficulty: in.Difficulty, Position: in.Position, Config: in.Config, HintCount: len(in.AnswerKey.Hints), Media: in.Media}
+		if nonce != "" {
+			response, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `insert into catalog_exercise_write_requests(organization_id,actor_id,lesson_id,request_nonce,payload_fingerprint,response)
+ values($1,$2,$3,$4,$5,$6)`, actor.OrganizationID, actor.ID, lessonID, nonce, fingerprint, response)
+			return err
+		}
+		return nil
 	})
 	return result, err
 }
 
-func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {
+func ValidCatalogRequestNonce(nonce string) bool {
+	if len(nonce) < 8 || len(nonce) > 128 {
+		return false
+	}
+	for _, c := range nonce {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+func catalogExerciseFingerprint(in domain.ExerciseInput, expected int) (string, error) {
+	data, err := json.Marshal(struct {
+		ExpectedRevision int                  `json:"expected_revision"`
+		Input            domain.ExerciseInput `json:"input"`
+	}{expected, in})
+	if err != nil {
+		return "", err
+	}
+	// Canonical JSON makes object-key order and whitespace irrelevant, without
+	// rounding numeric configuration values through float64.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var canonical any
+	if err := decoder.Decode(&canonical); err != nil {
+		return "", err
+	}
+	data, err = json.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id string, expectedRevision ...int) (domain.LearningLesson, error) {
+	if err := validateCatalogRevision(expectedRevision); err != nil {
+		return domain.LearningLesson{}, err
+	}
 	var versionID string
 	courseID, err := s.learningCourse(ctx, actor, id)
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
+	var result domain.LearningLesson
 	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
+		if len(expectedRevision) == 1 {
+			var revision int
+			if err := tx.QueryRow(ctx, `select draft_revision from learning_lessons where id=$1`, id).Scan(&revision); err != nil {
+				return err
+			}
+			if revision != expectedRevision[0] {
+				return apperr.ErrConflict
+			}
+		}
 		var ready bool
 		err := tx.QueryRow(ctx, `select c.status='published' and `+catalogTopicPublished+`
  and (length(trim(v.content))>0 or exists(select 1 from exercises where version_id=v.id))
@@ -587,54 +818,21 @@ func (s *Store) PublishLearningLesson(ctx context.Context, actor domain.User, id
 		if _, err = tx.Exec(ctx, `update lesson_versions set sealed=true where id=$1`, versionID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update learning_lessons set published_version_id=$2,published_revision=draft_revision,status='published',updated_at=now() where id=$1`, id, versionID)
+		tag, err := tx.Exec(ctx, `update learning_lessons set published_version_id=$2,published_revision=draft_revision,status='published',updated_at=now()
+ where id=$1 and ($3::int is null or draft_revision=$3)`, id, versionID, catalogRevisionArg(expectedRevision))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return apperr.ErrConflict
+		}
+		result, err = catalogJSON[domain.LearningLesson](ctx, tx, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and l.id=$4 and v.id=$5`, append(catalogArgs(actor), id, versionID)...)
 		return err
 	})
 	if err != nil {
 		return domain.LearningLesson{}, err
 	}
-	return catalogJSON[domain.LearningLesson](ctx, s.db, `select `+catalogLessonJSON+catalogLessonFrom+`where `+catalogLessonAccess+` and l.id=$4 and v.id=$5`, append(catalogArgs(actor), id, versionID)...)
-}
-
-func (s *Store) ArchiveLearningLesson(ctx context.Context, actor domain.User, id string) (domain.LearningLesson, error) {
-	courseID, err := s.learningCourse(ctx, actor, id)
-	if err != nil {
-		return domain.LearningLesson{}, err
-	}
-	err = s.catalogWrite(ctx, actor, courseID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update learning_lessons set status='archived',updated_at=now() where id=$1`, id)
-		return err
-	})
-	if err != nil {
-		return domain.LearningLesson{}, err
-	}
-	return s.GetLearningLesson(ctx, actor, id)
-}
-
-func (s *Store) ListLearningExercises(ctx context.Context, actor domain.User, id string, f domain.CatalogFilter) (domain.CatalogPage[domain.Exercise], error) {
-	if !platform.ValidUUID(id) {
-		return domain.CatalogPage[domain.Exercise]{}, apperr.ErrBadRequest
-	}
-	if _, err := s.GetLearningLesson(ctx, actor, id); err != nil {
-		return domain.CatalogPage[domain.Exercise]{}, err
-	}
-	if err := ValidateCatalogFilter(&f); err != nil {
-		return domain.CatalogPage[domain.Exercise]{}, err
-	}
-	return catalogJSON[domain.CatalogPage[domain.Exercise]](ctx, s.db, `with eligible as (select e.position,e.exercise_key,
- jsonb_build_object('id',e.exercise_key,'kind',e.kind,'prompt',e.prompt,'options',e.options,'difficulty',e.difficulty,'position',e.position,'config',e.config,'media',e.media) item`+catalogLessonFrom+`
- join exercises e on e.version_id=v.id where `+catalogLessonAccess+` and `+catalogCurrentVersion+`
- and l.id=$4 and ($5='' or strpos(lower(e.prompt),lower($5))>0) and ($6=0 or e.difficulty=$6))
- select jsonb_build_object('items',coalesce(jsonb_agg(item order by position,exercise_key),'[]'::jsonb),'total',(select count(*) from eligible),'limit',$7::int,'offset',$8::int)
- from (select * from eligible order by position,exercise_key limit $7 offset $8)page`, append(catalogArgs(actor), id, f.Query, f.Difficulty, f.Limit, f.Offset)...)
-}
-
-func (s *Store) GetLearningExercise(ctx context.Context, actor domain.User, id, exerciseID string) (domain.Exercise, error) {
-	if !platform.ValidUUID(id) || !platform.ValidUUID(exerciseID) {
-		return domain.Exercise{}, apperr.ErrBadRequest
-	}
-	return catalogJSON[domain.Exercise](ctx, s.db, `select jsonb_build_object('id',e.exercise_key,'kind',e.kind,'prompt',e.prompt,'options',e.options,'difficulty',e.difficulty,'position',e.position,'config',e.config,'media',e.media)`+catalogLessonFrom+`
- join exercises e on e.version_id=v.id where `+catalogLessonAccess+` and `+catalogCurrentVersion+` and l.id=$4 and e.exercise_key=$5`, append(catalogArgs(actor), id, exerciseID)...)
+	return result, nil
 }
 
 func (s *Store) GetLearningVersion(ctx context.Context, actor domain.User, id string, number int) (domain.LearningLesson, error) {
@@ -667,9 +865,14 @@ func (s *Store) GetExerciseAnswerKeys(ctx context.Context, actor domain.User, id
 	if number < 0 || number > maxCatalogVersion {
 		return nil, apperr.ErrBadRequest
 	}
-	if _, err := s.GetLearningVersion(ctx, actor, id, number); err != nil {
-		return nil, err
+	var versionID string
+	if err := s.db.QueryRow(ctx, `select v.id::text`+catalogLessonFrom+`where `+catalogLessonAccess+` and l.id=$4 and v.number=$5`, append(catalogArgs(actor), id, number)...).Scan(&versionID); err != nil {
+		return nil, catalogError(err)
 	}
-	return catalogJSON[[]domain.ExerciseAnswerKey](ctx, s.db, `select coalesce(jsonb_agg(jsonb_build_object('exercise_id',e.exercise_key,'answer',k.answer,'explanation',k.explanation,'hints',k.hints) order by e.position,e.exercise_key),'[]'::jsonb)
- from lesson_versions v join exercises e on e.version_id=v.id join exercise_answer_keys k on k.exercise_id=e.id where v.lesson_id=$1 and v.number=$2`, id, number)
+	return lessonVersionKeys(ctx, s.db, versionID)
+}
+
+func lessonVersionKeys(ctx context.Context, q catalogQuerier, versionID string) ([]domain.ExerciseAnswerKey, error) {
+	return catalogJSON[[]domain.ExerciseAnswerKey](ctx, q, `select coalesce(jsonb_agg(jsonb_build_object('exercise_id',e.exercise_key,'answer',k.answer,'explanation',k.explanation,'hints',k.hints) order by e.position,e.exercise_key),'[]'::jsonb)
+		from exercises e join exercise_answer_keys k on k.exercise_id=e.id where e.version_id=$1`, versionID)
 }

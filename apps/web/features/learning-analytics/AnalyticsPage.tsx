@@ -2,14 +2,14 @@
 import { Select } from "../ui/Select";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { analyticsApi, type AnalyticsQuery, type AnalyticsReport, type AnalyticsRecommendation, type AnalyticsStudent } from "../../shared/api/analytics";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { analyticsApi, type AnalyticsExam, type AnalyticsQuery, type AnalyticsReport, type AnalyticsRecommendation, type AnalyticsStudent, type AnalyticsTopic } from "../../shared/api/analytics";
 import type { CatalogPage } from "../../shared/api/catalog";
 import { ApiError } from "../../shared/api/client";
 import { useWorkspace } from "../app-shell/AppShell";
 import { TaskSectionNav } from "../tasks/TaskSectionNav";
 import { Icon } from "../ui/Icon";
-import { analyticsRange, metricSample, parseAnalyticsReport, percentage } from "./model";
+import { analyticsRange, metricSample, parseAnalyticsExams, parseAnalyticsReport, parseAnalyticsTopics, percentage } from "./model";
 
 function AnalyticsError({ error, retry }: { error: unknown; retry?: () => void }) {
   const message = error instanceof ApiError && error.status === 404 ? "Результаты недоступны. Проверьте связь с учеником." : error instanceof ApiError && error.status === 400 ? "Проверьте даты: доступен период до 366 дней." : error instanceof Error ? error.message : "Не удалось загрузить успеваемость.";
@@ -33,15 +33,102 @@ function AnalyticsWorkspace({ studentID, tutor }: { studentID: string; tutor: bo
   const [state, setState] = useState<{ key: string; report?: AnalyticsReport; error?: unknown }>({ key: "" });
   const key = JSON.stringify([studentID, query, retry]);
   useEffect(() => { const c = new AbortController(); analyticsApi.report(studentID, query, c.signal).then(parseAnalyticsReport).then(report => { if (report.student.id !== studentID) throw new Error("Некорректный ученик в отчёте."); if (!c.signal.aborted) setState({ key, report }); }).catch((error: unknown) => { if (!c.signal.aborted) setState({ key, error }); }); return () => c.abort(); }, [studentID, query, key]);
-  function period(e: FormEvent<HTMLFormElement>) { e.preventDefault(); const f = new FormData(e.currentTarget); setQuery({ from: String(f.get("from")), to: String(f.get("to")), topic_offset: 0, exam_offset: 0 }); }
+  function applyPeriod(next: AnalyticsQuery) {
+    setQuery(next);
+    setRetry(n => n + 1);
+  }
+  function period(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    applyPeriod({ from: String(form.get("from")), to: String(form.get("to")), topic_offset: 0, exam_offset: 0 });
+  }
   const report = state.report;
-  return <><form className="analytics-filters" onSubmit={period}><label>Период<Select aria-label="Быстрый период" defaultValue="30" onChange={e => setQuery(analyticsRange(Number(e.target.value)))}><option value="30">30 дней</option><option value="90">90 дней</option><option value="365">Год</option></Select></label><label>С<input key={`from:${query.from}`} name="from" type="date" defaultValue={query.from} required /></label><label>По<input key={`to:${query.to}`} name="to" type="date" defaultValue={query.to} required /></label><button type="submit" className="secondary"><Icon name="calendar" size={17} />Показать</button></form>{state.key !== key ? <p role="status" aria-busy="true">Загружаем успеваемость…</p> : state.error ? <AnalyticsError error={state.error} retry={() => setRetry(n => n + 1)} /> : report ? <><h2 className="analytics-student-name">{report.student.display_name}</h2><Summary report={report} /><section className="analytics-section"><h2>Динамика решений</h2><DailyChart report={report} /></section><section className="analytics-section"><h2>Темы и освоение</h2>{!report.topics.items.length ? <p className="muted">За этот период ещё нет ответов.</p> : <><div className="analytics-topics">{report.topics.items.map(t => <article className="analytics-topic" key={t.key}><div><h3>{t.topic}</h3>{t.subtopic ? <p>{t.subtopic}</p> : null}<span className={`analytics-level level-${t.level}`}>{{ insufficient: "Мало данных", practice: "Нужно повторить", developing: "Закрепляем", secure: "Уверенный результат" }[t.level]}</span></div><div className="analytics-topic-score"><strong>{percentage(t.accuracy)}</strong><progress max={100} value={t.accuracy ?? 0} aria-label={`Верные ответы: ${t.topic}`} /><span>{metricSample(t)}</span></div><dl><div><dt>Отправок</dt><dd>{t.attempts}</dd></div><div><dt>Ошибок</dt><dd>{t.mistakes}</dd></div><div><dt>На проверке</dt><dd>{t.pending}</dd></div><div><dt>С подсказкой</dt><dd>{t.hinted}</dd></div></dl><p className="analytics-topic-change">{t.change === null ? "Недостаточно оценок для сравнения" : `${t.change > 0 ? "+" : ""}${t.change.toLocaleString("ru-RU")} п. п.`}<span>{t.previous_graded} / {t.recent_graded} оценённых попыток по половинам периода</span></p></article>)}</div><Pager page={report.topics} label="Страницы тем" change={topic_offset => setQuery(q => ({ ...q, topic_offset }))} /></>}</section><Recommendations report={report} tutor={tutor} /><section className="analytics-section"><h2>История пробников</h2>{!report.exams.items.length ? <p className="muted">За этот период пробников нет.</p> : <><div className="analytics-exams">{report.exams.items.map(exam => <article key={exam.id}><div><h3>{exam.title}</h3><p>{new Date(exam.started_at).toLocaleDateString("ru-RU", { timeZone: "UTC" })}</p></div><div><strong>{exam.completed_at ? `${exam.points} / ${exam.max_points}` : "В процессе"}</strong>{exam.pending ? <span>На проверке: {exam.pending}</span> : null}{!tutor ? <Link href={`/tasks/study/${exam.id}`}>{exam.completed_at ? "Результат" : "Продолжить"}<Icon name="arrow" size={16} /></Link> : null}</div></article>)}</div><Pager page={report.exams} label="Страницы пробников" change={exam_offset => setQuery(q => ({ ...q, exam_offset }))} /></>}</section><p className="analytics-updated muted">Обновлено {new Date(report.generated_at).toLocaleString("ru-RU", { timeZone: "UTC" })} UTC</p></> : null}</>;
+
+  function onAccessError(error: unknown) { setState({ key, error }); }
+
+  return <>
+    <form className="analytics-filters" onSubmit={period}><label>Период<Select aria-label="Быстрый период" defaultValue="30" onChange={e => applyPeriod(analyticsRange(Number(e.target.value)))}><option value="30">30 дней</option><option value="90">90 дней</option><option value="365">Год</option></Select></label><label>С<input key={`from:${query.from}`} name="from" type="date" defaultValue={query.from} required /></label><label>По<input key={`to:${query.to}`} name="to" type="date" defaultValue={query.to} required /></label><button type="submit" className="secondary"><Icon name="calendar" size={17} />Показать</button></form>
+    {state.key !== key ? <p role="status" aria-busy="true">Загружаем успеваемость…</p>
+      : state.error ? <AnalyticsError error={state.error} retry={() => setRetry(n => n + 1)} />
+      : report ? <>
+        <h2 className="analytics-student-name">{report.student.display_name}</h2>
+        <Summary report={report} />
+        <section className="analytics-section"><h2>Динамика решений</h2><DailyChart report={report} /></section>
+        <section className="analytics-section">
+          <h2>Темы и освоение</h2>
+          <AnalyticsPages initialPage={report.topics} label="Страницы тем" empty="За этот период ещё нет ответов."
+            load={(offset, signal) => analyticsApi.page(studentID, query, "topics", offset, signal).then(parseAnalyticsTopics)}
+            onAccessError={onAccessError} renderItems={items => <TopicCards items={items} />} />
+        </section>
+        <Recommendations report={report} tutor={tutor} />
+        <section className="analytics-section">
+          <h2>История пробников</h2>
+          <AnalyticsPages initialPage={report.exams} label="Страницы пробников" empty="За этот период пробников нет."
+            load={(offset, signal) => analyticsApi.page(studentID, query, "exams", offset, signal).then(parseAnalyticsExams)}
+            onAccessError={onAccessError} renderItems={items => <ExamCards items={items} tutor={tutor} />} />
+        </section>
+        <p className="analytics-updated muted">Обновлено {new Date(report.generated_at).toLocaleString("ru-RU", { timeZone: "UTC" })} UTC</p>
+      </> : null}
+  </>;
 }
+
+function AnalyticsPages<T>({ initialPage, label, empty, load, onAccessError, renderItems }: {
+  initialPage: CatalogPage<T>;
+  label: string;
+  empty: string;
+  load: (offset: number, signal: AbortSignal) => Promise<CatalogPage<T>>;
+  onAccessError: (error: unknown) => void;
+  renderItems: (items: T[]) => ReactNode;
+}) {
+  const [page, setPage] = useState(initialPage);
+  const [loading, setLoading] = useState(false);
+  const [failure, setFailure] = useState<{ offset: number; error: unknown }>();
+  const request = useRef<AbortController>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function change(offset: number) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setFailure(undefined);
+    try {
+      const next = await load(offset, controller.signal);
+      if (next.offset !== offset) throw new Error("Не удалось проверить страницу отчёта.");
+      if (!controller.signal.aborted) setPage(next);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) onAccessError(error);
+      else setFailure({ offset, error });
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  return <div aria-busy={loading}>
+    {page.items.length ? renderItems(page.items) : <p className="muted">{empty}</p>}
+    <Pager page={page} label={label} change={change} disabled={loading} />
+    {loading ? <p role="status">Загружаем страницу…</p> : null}
+    {failure ? <AnalyticsError error={failure.error} retry={() => void change(failure.offset)} /> : null}
+  </div>;
+}
+
+function TopicCards({ items }: { items: AnalyticsTopic[] }) {
+  return <div className="analytics-topics">{items.map(t => <article className="analytics-topic" key={t.key}><div><h3>{t.topic}</h3>{t.subtopic ? <p>{t.subtopic}</p> : null}<span className={`analytics-level level-${t.level}`}>{{ insufficient: "Мало данных", practice: "Нужно повторить", developing: "Закрепляем", secure: "Уверенный результат" }[t.level]}</span></div><div className="analytics-topic-score"><strong>{percentage(t.accuracy)}</strong>{t.accuracy !== null && <progress max={100} value={t.accuracy} aria-label={`Верные ответы: ${t.topic}`} />}<span>{metricSample(t)}</span></div><dl><div><dt>Отправок</dt><dd>{t.attempts}</dd></div><div><dt>Ошибок</dt><dd>{t.mistakes}</dd></div><div><dt>На проверке</dt><dd>{t.pending}</dd></div><div><dt>С подсказкой</dt><dd>{t.hinted}</dd></div></dl><p className="analytics-topic-change">{t.change === null ? "Недостаточно оценок для сравнения" : `${t.change > 0 ? "+" : ""}${t.change.toLocaleString("ru-RU")} п. п.`}<span>{t.previous_graded} / {t.recent_graded} оценённых попыток по половинам периода</span></p></article>)}</div>;
+}
+
+function ExamCards({ items, tutor }: { items: AnalyticsExam[]; tutor: boolean }) {
+  return <div className="analytics-exams">{items.map(exam => <article key={exam.id}><div><h3>{exam.title}</h3><p>{new Date(exam.started_at).toLocaleDateString("ru-RU", { timeZone: "UTC" })}</p></div><div><strong>{exam.completed_at ? `${exam.points} / ${exam.max_points}` : "В процессе"}</strong>{exam.pending ? <span>На проверке: {exam.pending}</span> : null}{!tutor ? <Link href={`/tasks/study/${exam.id}`}>{exam.completed_at ? "Результат" : "Продолжить"}<Icon name="arrow" size={16} /></Link> : null}</div></article>)}</div>;
+}
+
 function Summary({ report: r }: { report: AnalyticsReport }) {
-  return <><dl className="analytics-summary"><div><dt>Верно среди оценённых</dt><dd>{percentage(r.summary.accuracy)}</dd><span>{metricSample(r.summary)}</span></div><div><dt>Отправлено ответов</dt><dd>{r.summary.attempts}</dd><span>Ошибочных попыток: {r.summary.mistakes}</span></div><div><dt>Ожидают проверки</dt><dd>{r.summary.pending}</dd><span>Не включены в процент верных</span></div><div><dt>Ответы с подсказкой</dt><dd>{percentage(r.summary.hint_rate)}</dd><span>Раскрыто подсказок: {r.summary.hints}</span></div></dl><div className="analytics-homework"><h2>Домашние задания</h2><dl><div><dt>Всего назначено</dt><dd>{r.homework.total}</dd></div><div><dt>Выполнено</dt><dd>{r.homework.done}</dd></div><div><dt>Сдано на проверку</dt><dd>{r.homework.submitted}</dd></div><div><dt>Просрочено</dt><dd>{r.homework.overdue}</dd></div></dl></div></>;
+  return <><dl className="analytics-summary"><div><dt>Верно среди оценённых</dt><dd>{percentage(r.summary.accuracy)}</dd><dd className="metric-detail">{metricSample(r.summary)}</dd></div><div><dt>Отправлено ответов</dt><dd>{r.summary.attempts}</dd><dd className="metric-detail">Ошибочных попыток: {r.summary.mistakes}</dd></div><div><dt>Ожидают проверки</dt><dd>{r.summary.pending}</dd><dd className="metric-detail">Не включены в процент верных</dd></div><div><dt>Ответы с подсказкой</dt><dd>{percentage(r.summary.hint_rate)}</dd><dd className="metric-detail">Раскрыто подсказок: {r.summary.hints}</dd></div></dl><div className="analytics-homework"><h2>Домашние задания</h2><dl><div><dt>Всего назначено</dt><dd>{r.homework.total}</dd></div><div><dt>Выполнено</dt><dd>{r.homework.done}</dd></div><div><dt>Сдано на проверку</dt><dd>{r.homework.submitted}</dd></div><div><dt>Просрочено</dt><dd>{r.homework.overdue}</dd></div></dl></div></>;
 }
 export function DailyChart({ report }: { report: Pick<AnalyticsReport,"timeline"> }) {
   if (!report.timeline.length) return <p className="muted">График появится после первых решений.</p>;
+  if (!report.timeline.some(day => day.graded > 0)) return <p className="muted">За этот период проверенных ответов пока нет.</p>
   return <><div className="analytics-chart-wrap"><div className="analytics-chart-scale" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div><div className="analytics-chart" role="img" aria-label="Доля верных среди оценённых отправок по дням"><div className="analytics-chart-bars">{report.timeline.map(day => <div className="analytics-chart-day" key={day.day} title={`${day.day}: ${percentage(day.accuracy)}, ${day.graded} оценённых попыток`}><div><span style={{ height: `${day.accuracy ?? 0}%` }} /></div><time dateTime={day.day}>{day.day.slice(8)}.{day.day.slice(5, 7)}</time></div>)}</div></div></div><details className="analytics-chart-data"><summary>Данные по дням</summary><div className="analytics-table-scroll"><table><thead><tr><th>Дата, UTC</th><th>Отправок</th><th>Оценено</th><th>Верно</th><th>Доля верных</th></tr></thead><tbody>{report.timeline.map(d => <tr key={d.day}><th>{d.day}</th><td>{d.attempts}</td><td>{d.graded}</td><td>{d.correct}</td><td>{percentage(d.accuracy)}</td></tr>)}</tbody></table></div></details></>;
 }
 function Recommendations({ report, tutor }: { report: AnalyticsReport; tutor: boolean }) {
@@ -58,6 +145,6 @@ function RepeatForm({ studentID, recommendation: r, close }: { studentID: string
   }
   return <form className="analytics-repeat" onSubmit={submit}><header><h3>Повторение: {r.topic}</h3><button type="button" className="icon-button" aria-label="Закрыть повторение" title="Закрыть" onClick={close} disabled={busy}><Icon name="close" size={18} /></button></header>{created ? <p role="status">Повторение назначено. <Link href={`/tasks/${created}`}>Открыть задание</Link></p> : <><label>Срок сдачи<input name="due" type="datetime-local" required disabled={busy} /></label>{error ? <AnalyticsError error={error} /> : null}<button type="submit" disabled={busy}><Icon name="send" size={17} />{busy ? "Назначаем…" : "Назначить"}</button></>}</form>;
 }
-function Pager({ page, label, change }: { page: { offset: number; limit: number; total: number }; label: string; change: (offset: number) => void }) {
-  return page.total > page.limit || page.offset ? <nav className="material-pagination" aria-label={label}><button type="button" className="secondary" disabled={!page.offset} onClick={() => change(Math.max(0, page.offset - page.limit))}><Icon name="arrow" className="back" size={16} />Назад</button><span>{Math.floor(page.offset / page.limit) + 1} / {Math.max(1, Math.ceil(page.total / page.limit))}</span><button type="button" className="secondary" disabled={page.offset + page.limit >= page.total} onClick={() => change(page.offset + page.limit)}>Далее<Icon name="arrow" size={16} /></button></nav> : null;
+function Pager({ page, label, change, disabled = false }: { page: { offset: number; limit: number; total: number }; label: string; change: (offset: number) => void; disabled?: boolean }) {
+  return page.total > page.limit || page.offset ? <nav className="material-pagination" aria-label={label}><button type="button" className="secondary" disabled={disabled || !page.offset} onClick={() => change(Math.max(0, page.offset - page.limit))}><Icon name="arrow" className="back" size={16} />Назад</button><span>{Math.floor(page.offset / page.limit) + 1} / {Math.max(1, Math.ceil(page.total / page.limit))}</span><button type="button" className="secondary" disabled={disabled || page.offset + page.limit >= page.total} onClick={() => change(page.offset + page.limit)}>Далее<Icon name="arrow" size={16} /></button></nav> : null;
 }

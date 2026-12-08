@@ -1,0 +1,46 @@
+services:
+  api:
+    environment:
+      BOT_INTERNAL_ADDR: :8082
+      TUTOR_APPLICATION_OWNER_EMAIL: ${TUTOR_APPLICATION_OWNER_EMAIL:?Set the verified tutor email}
+      TELEGRAM_BRIDGE_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:?Set the tutor's private Telegram chat ID}
+      TELEGRAM_BRIDGE_SECRET_FILE: /run/secrets/telegram_bridge_secret
+      TUTOR_APPLICATION_TELEGRAM_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:?Set the tutor's private Telegram chat ID}
+      TUTOR_APPLICATION_TELEGRAM_TOKEN: ""
+      TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_bot_token
+      TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE: ""
+      TELEGRAM_APPLICATION_ACTIONS: "true"
+    secrets: [telegram_bridge_secret, telegram_bot_token]
+    networks:
+      bot-private: {aliases: [bot-api]}
+
+  telegram-bot:
+    image: repet-server-telegram-bot:${REPET_VERSION:-local}
+    build: {context: ., dockerfile: Dockerfile, target: telegram-bot}
+    environment:
+      APP_PUBLIC_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}
+      BOT_INTERNAL_URL: http://bot-api:8082
+      TELEGRAM_BRIDGE_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:?Set the tutor's private Telegram chat ID}
+      TELEGRAM_BRIDGE_SECRET_FILE: /run/secrets/telegram_bridge_secret
+      TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_bot_token
+    secrets: [telegram_bridge_secret, telegram_bot_token]
+    networks: [bot-private, bot-egress]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    cap_drop: [ALL]
+    mem_limit: 64m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+networks:
+  bot-private: {internal: true}
+  bot-egress: {}
+
+secrets:
+  telegram_bridge_secret: {file: "${SECRETS_DIR:-./secrets}/telegram_bridge_secret"}
+  telegram_bot_token: {file: "${SECRETS_DIR:-./secrets}/telegram_bot_token"}

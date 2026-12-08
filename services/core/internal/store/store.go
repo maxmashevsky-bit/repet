@@ -22,9 +22,13 @@ import (
 const DefaultOrganizationID = "00000000-0000-4000-8000-000000000001"
 
 type Store struct {
-	db      *pgxpool.Pool
-	objects objectstorage.ObjectStorage
-	pdf     PDFExtractor
+	db               *pgxpool.Pool
+	objects          objectstorage.ObjectStorage
+	pdf              PDFExtractor
+	background       [len(backgroundJobNames)]jobCounters
+	learningTelegram learningTelegramCounters
+	pdfWake          chan struct{}
+	applicationWake  chan struct{}
 }
 
 type PDFExtractor interface {
@@ -32,11 +36,21 @@ type PDFExtractor interface {
 }
 
 func NewWithPDF(db *pgxpool.Pool, objects objectstorage.ObjectStorage, extractor PDFExtractor) *Store {
-	return &Store{db: db, objects: objects, pdf: extractor}
+	s := New(db)
+	s.objects = objects
+	s.pdf = extractor
+	return s
 }
 
 func New(db *pgxpool.Pool) *Store {
-	return &Store{db: db}
+	return &Store{db: db, pdfWake: make(chan struct{}, 1), applicationWake: make(chan struct{}, 1)}
+}
+
+func wakeWorker(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Store) Ping(ctx context.Context) error {
@@ -85,6 +99,20 @@ func (s *Store) GetUser(ctx context.Context, userID string) (domain.User, error)
 }
 
 func (s *Store) CreateInvitation(ctx context.Context, actor domain.User, studentEmail, studentName string) (domain.Invitation, string, error) {
+	return s.createStudentInvitation(ctx, actor, studentEmail, studentName, "", "")
+}
+
+func (s *Store) CreateReplayableInvitation(ctx context.Context, actor domain.User, studentEmail, studentName, id, token string) (domain.Invitation, string, error) {
+	if actor.Role != domain.RoleTutor {
+		return domain.Invitation{}, "", apperr.ErrForbidden
+	}
+	if !platform.ValidUUID(id) || len(token) < 32 || len(token) > 128 {
+		return domain.Invitation{}, "", apperr.ErrBadRequest
+	}
+	return s.createStudentInvitation(ctx, actor, studentEmail, studentName, id, token)
+}
+
+func (s *Store) createStudentInvitation(ctx context.Context, actor domain.User, studentEmail, studentName, id, token string) (domain.Invitation, string, error) {
 	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleAdmin {
 		return domain.Invitation{}, "", apperr.ErrForbidden
 	}
@@ -92,13 +120,16 @@ func (s *Store) CreateInvitation(ctx context.Context, actor domain.User, student
 	if !validEmail(studentEmail) || len(studentName) > 120 {
 		return domain.Invitation{}, "", apperr.ErrBadRequest
 	}
-	id, err := platform.NewUUID()
-	if err != nil {
-		return domain.Invitation{}, "", err
-	}
-	token, err := platform.RandomToken(32)
-	if err != nil {
-		return domain.Invitation{}, "", err
+	var err error
+	if id == "" {
+		id, err = platform.NewUUID()
+		if err != nil {
+			return domain.Invitation{}, "", err
+		}
+		token, err = platform.RandomToken(32)
+		if err != nil {
+			return domain.Invitation{}, "", err
+		}
 	}
 	inv := domain.Invitation{
 		ID:           id,
@@ -108,11 +139,26 @@ func (s *Store) CreateInvitation(ctx context.Context, actor domain.User, student
 		Status:       "pending",
 		ExpiresAt:    time.Now().UTC().Add(7 * 24 * time.Hour),
 	}
+	tokenHash := platform.TokenHash(token)
 	err = s.db.QueryRow(ctx, `
 		insert into invitations (id, organization_id, tutor_id, student_email, student_name, token_hash, status, expires_at)
 		values ($1, $2, $3, $4, $5, $6, 'pending', $7)
+		on conflict (id) do nothing
 		returning created_at
-	`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, platform.TokenHash(token), inv.ExpiresAt).Scan(&inv.CreatedAt)
+	`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, tokenHash, inv.ExpiresAt).Scan(&inv.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = s.db.QueryRow(ctx, `
+			select status, expires_at, created_at from invitations
+			where id=$1 and organization_id=$2 and tutor_id=$3 and student_email=$4 and student_name=$5 and token_hash=$6
+		`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, tokenHash).Scan(&inv.Status, &inv.ExpiresAt, &inv.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Invitation{}, "", apperr.ErrConflict
+		}
+		if err != nil {
+			return domain.Invitation{}, "", err
+		}
+		return inv, token, nil
+	}
 	if err != nil {
 		return domain.Invitation{}, "", err
 	}
@@ -135,13 +181,13 @@ func (s *Store) AcceptInvitation(ctx context.Context, actor domain.User, token s
 	defer tx.Rollback(ctx)
 
 	var invitationID, orgID, tutorID, studentEmail, status string
-	var expiresAt time.Time
+	var expiresAt, issuedAt time.Time
 	err = tx.QueryRow(ctx, `
-		select id::text, organization_id::text, tutor_id::text, student_email, status, expires_at
+		select id::text, organization_id::text, tutor_id::text, student_email, status, expires_at, created_at
 		from invitations
 		where token_hash=$1
 		for update
-	`, hash).Scan(&invitationID, &orgID, &tutorID, &studentEmail, &status, &expiresAt)
+	`, hash).Scan(&invitationID, &orgID, &tutorID, &studentEmail, &status, &expiresAt, &issuedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Relation{}, apperr.ErrNotFound
@@ -163,8 +209,12 @@ func (s *Store) AcceptInvitation(ctx context.Context, actor domain.User, token s
 		insert into relations (id, organization_id, tutor_id, student_id, invitation_id, status)
 		values ($1, $2, $3, $4, $5, 'active')
 		on conflict (organization_id, tutor_id, student_id) do update set status='active'
+		where relations.status <> 'blocked' and (relations.ended_at is null or relations.ended_at < $6)
 		returning id::text, created_at
-	`, rel.ID, actor.OrganizationID, tutorID, actor.ID, invitationID).Scan(&rel.ID, &rel.CreatedAt)
+	`, rel.ID, actor.OrganizationID, tutorID, actor.ID, invitationID, issuedAt).Scan(&rel.ID, &rel.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Relation{}, apperr.ErrInvalidState
+	}
 	if err != nil {
 		return domain.Relation{}, err
 	}
@@ -193,14 +243,19 @@ func (s *Store) AcceptInvitation(ctx context.Context, actor domain.User, token s
 	return rel, nil
 }
 
+const relationListAccess = `r.organization_id=$1 and ($2='admin' or r.tutor_id=$3 or r.student_id=$3)`
+
 func (s *Store) ListRelations(ctx context.Context, actor domain.User) ([]domain.Relation, error) {
+	return listRelations(ctx, s.db, actor)
+}
+
+func listRelations(ctx context.Context, q rowsQuerier, actor domain.User) ([]domain.Relation, error) {
 	query := `
-		select id::text, tutor_id::text, student_id::text, status, created_at
-		from relations
-		where organization_id=$1 and ($2='admin' or tutor_id=$3 or student_id=$3)
-		order by created_at desc
+		select r.id::text, r.tutor_id::text, r.student_id::text, r.status, r.created_at
+		from relations r where ` + relationListAccess + `
+		order by r.created_at desc,r.id desc
 	`
-	rows, err := s.db.Query(ctx, query, actor.OrganizationID, string(actor.Role), actor.ID)
+	rows, err := q.Query(ctx, query, actor.OrganizationID, string(actor.Role), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -272,21 +327,17 @@ func (s *Store) CreateLesson(ctx context.Context, actor domain.User, relationID,
 }
 
 func (s *Store) ListLessons(ctx context.Context, actor domain.User) ([]domain.Lesson, error) {
-	return s.ListLessonsPage(ctx, actor, 0)
-}
-
-func (s *Store) ListLessonsPage(ctx context.Context, actor domain.User, offset int) ([]domain.Lesson, error) {
-	if offset < 0 || offset > 100000 {
-		return nil, apperr.ErrBadRequest
-	}
 	rows, err := s.db.Query(ctx, `
 		select id::text, relation_id::text, tutor_id::text, student_id::text, title, starts_at, ends_at, status, created_at
 		from lessons
 		where organization_id=$1 and ($2='admin' or tutor_id=$3 or student_id=$3)
-		order by starts_at desc, id desc
+		order by
+		  case when starts_at between now()-interval '7 days' and now()+interval '7 days' then 0
+		       when ends_at>=now() then 1 else 2 end,
+		  case when ends_at>=now() then starts_at end asc,
+		  starts_at desc, id desc
 		limit 100
-		offset $4
-	`, actor.OrganizationID, string(actor.Role), actor.ID, offset)
+	`, actor.OrganizationID, string(actor.Role), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -300,25 +351,6 @@ func (s *Store) ListLessonsPage(ctx context.Context, actor domain.User, offset i
 		out = append(out, lesson)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) GetLessonForActor(ctx context.Context, actor domain.User, lessonID string) (domain.Lesson, error) {
-	if !platform.ValidUUID(lessonID) {
-		return domain.Lesson{}, apperr.ErrBadRequest
-	}
-	row := s.db.QueryRow(ctx, `
-		select id::text, relation_id::text, tutor_id::text, student_id::text, title, starts_at, ends_at, status, created_at
-		from lessons
-		where id=$1 and organization_id=$2 and ($3='admin' or tutor_id=$4 or student_id=$4)
-	`, lessonID, actor.OrganizationID, string(actor.Role), actor.ID)
-	var lesson domain.Lesson
-	if err := row.Scan(&lesson.ID, &lesson.RelationID, &lesson.TutorID, &lesson.StudentID, &lesson.Title, &lesson.StartsAt, &lesson.EndsAt, &lesson.Status, &lesson.CreatedAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.Lesson{}, apperr.ErrNotFound
-		}
-		return domain.Lesson{}, err
-	}
-	return lesson, nil
 }
 
 func (s *Store) GetRelationForActor(ctx context.Context, actor domain.User, relationID string) (domain.Relation, error) {
@@ -341,6 +373,10 @@ func (s *Store) GetRelationForActor(ctx context.Context, actor domain.User, rela
 }
 
 func (s *Store) Audit(ctx context.Context, actor domain.User, action, resourceType, resourceID string, metadata map[string]any) error {
+	return insertAudit(ctx, s.db, actor, action, resourceType, resourceID, metadata)
+}
+
+func insertAudit(ctx context.Context, db sessionWriter, actor domain.User, action, resourceType, resourceID string, metadata map[string]any) error {
 	id, err := platform.NewUUID()
 	if err != nil {
 		return err
@@ -352,7 +388,7 @@ func (s *Store) Audit(ctx context.Context, actor domain.User, action, resourceTy
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(ctx, `
+	_, err = db.Exec(ctx, `
 		insert into audit_events (id, organization_id, actor_id, action, resource_type, resource_id, metadata)
 		values ($1, $2, $3, $4, $5, $6, $7)
 	`, id, actor.OrganizationID, actor.ID, action, resourceType, nullableUUID(resourceID), data)

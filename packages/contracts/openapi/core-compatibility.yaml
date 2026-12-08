@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Repet Core API
   version: 0.3.0
-  description: In production, unverified accounts may only read /me, verify/resend email or log out. Other authenticated endpoints return 403 email_unverified.
+  description: Production workspace access requires verified email. Privileged accounts with MFA must use an MFA-verified session. When enforcement requires enrollment, a setup session provides account status, email verification, enrollment and logout.
 servers:
   - url: /api/v1
 security:
@@ -24,6 +24,8 @@ paths:
     $ref: './chat-attachments.yaml#/paths/~1messages~1conversations~1{conversationID}~1assignments~1{assignmentID}'
   /family/links:
     $ref: './family.yaml#/paths/~1family~1links'
+  /family/billing/reauthenticate:
+    $ref: './family.yaml#/paths/~1family~1billing~1reauthenticate'
   /family/invitations:
     $ref: './family.yaml#/paths/~1family~1invitations'
   /family/invitations/preview:
@@ -62,8 +64,6 @@ paths:
     $ref: './learning-analytics.yaml#/paths/~1learning-analytics~1{studentID}~1repeat'
   /exam-specifications:
     $ref: './study.yaml#/paths/~1exam-specifications'
-  /exam-specifications/{specID}:
-    $ref: './study.yaml#/paths/~1exam-specifications~1{specID}'
   /exam-specifications/{specID}/publish:
     $ref: './study.yaml#/paths/~1exam-specifications~1{specID}~1publish'
   /exam-specifications/{specID}/archive:
@@ -78,8 +78,6 @@ paths:
     $ref: './exercise-bank.yaml#/paths/~1exercise-bank'
   /exercise-bank/facets:
     $ref: './exercise-bank.yaml#/paths/~1exercise-bank~1facets'
-  /exercise-bank/{bankID}:
-    $ref: './exercise-bank.yaml#/paths/~1exercise-bank~1{bankID}'
   /exercise-bank/{bankID}/answer-key:
     $ref: './exercise-bank.yaml#/paths/~1exercise-bank~1{bankID}~1answer-key'
   /bank-collections:
@@ -118,20 +116,16 @@ paths:
     $ref: './learning-progress.yaml#/paths/~1catalog~1lessons~1{learningLessonID}~1learning-attempts~1{learningID}~1exercises~1{exerciseID}~1hints'
   /catalog/courses:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1courses'
+  /catalog/structure:
+    $ref: './learning-catalog.yaml#/paths/~1catalog~1structure'
   /catalog/courses/{courseID}:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1courses~1{courseID}'
   /catalog/courses/{courseID}/publish:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1courses~1{courseID}~1publish'
-  /catalog/courses/{courseID}/archive:
-    $ref: './learning-catalog.yaml#/paths/~1catalog~1courses~1{courseID}~1archive'
   /catalog/courses/{courseID}/topics:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1courses~1{courseID}~1topics'
-  /catalog/topics/{topicID}:
-    $ref: './learning-catalog.yaml#/paths/~1catalog~1topics~1{topicID}'
   /catalog/topics/{topicID}/publish:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1topics~1{topicID}~1publish'
-  /catalog/topics/{topicID}/archive:
-    $ref: './learning-catalog.yaml#/paths/~1catalog~1topics~1{topicID}~1archive'
   /catalog/courses/{courseID}/lessons:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1courses~1{courseID}~1lessons'
   /catalog/lessons:
@@ -140,8 +134,6 @@ paths:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1lessons~1{learningLessonID}'
   /catalog/lessons/{learningLessonID}/publish:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1lessons~1{learningLessonID}~1publish'
-  /catalog/lessons/{learningLessonID}/archive:
-    $ref: './learning-catalog.yaml#/paths/~1catalog~1lessons~1{learningLessonID}~1archive'
   /catalog/lessons/{learningLessonID}/versions:
     $ref: './learning-catalog.yaml#/paths/~1catalog~1lessons~1{learningLessonID}~1versions'
   /catalog/lessons/{learningLessonID}/versions/{number}:
@@ -161,13 +153,141 @@ paths:
   /auth/register:
     post:
       security: []
-      summary: Register a tutor or student and set a session cookie. Production requires email confirmation before workspace access.
+      summary: Register a student, set a session cookie and queue email confirmation when required.
       requestBody:
         $ref: '#/components/requestBodies/Register'
       responses:
         '201': { description: Registered, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/tutor-invitations/accept:
+    post:
+      summary: Accept an operator-issued invitation with the matching verified email. A role change rotates the current session and revokes all older sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+      responses:
+        '200': { description: Tutor access active, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidState' }
+  /internal/telegram/planner:
+    servers: &private-bot-servers
+      - url: http://127.0.0.1:8082/api/v1
+        description: Private bot listener configured by the operator
+    get:
+      summary: Read the configured tutor's student card names and identifiers
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      responses:
+        '200':
+          description: Student cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [students]
+                properties:
+                  students:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+                        relation_id: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: Integration disabled}
+  /internal/telegram/applications:
+    servers: *private-bot-servers
+    get:
+      summary: Read the configured tutor's applications and current statuses
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      parameters:
+        - {in: query, name: offset, schema: {type: integer, minimum: 0, maximum: 100000, default: 0}}
+      responses:
+        '200':
+          description: Applications in reverse chronological order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applications, new_count, next_offset]
+                properties:
+                  applications: {type: array, maxItems: 25, items: {$ref: '#/components/schemas/TelegramApplication'}}
+                  new_count: {type: integer, minimum: 0}
+                  next_offset: {type: [integer, 'null']}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: Integration disabled}
+  /internal/telegram/applications/{applicationID}:
+    servers: *private-bot-servers
+    patch:
+      summary: Change an application status in the shared inbox
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      parameters:
+        - {in: path, name: applicationID, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties: {status: {$ref: '#/components/schemas/TelegramApplication/properties/status'}}
+      responses:
+        '200': {description: Updated application, content: {application/json: {schema: {$ref: '#/components/schemas/TelegramApplication'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /tutor-applications:
+    post:
+      summary: Email a tutoring application to the server-configured recipient.
+      description: Requires an allowed application Origin. The request does not create an account or store the application in the application database.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, contact, goal, consent]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+                contact: {type: string, maxLength: 120, description: Phone number, email address or Telegram handle}
+                goal: {type: string, enum: [school, oge, ege, other]}
+                grade: {type: string, maxLength: 40}
+                note: {type: string, maxLength: 500}
+                consent: {type: boolean, const: true}
+      responses:
+        '201':
+          description: SMTP accepted the application.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: sent}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: The application inbox is disabled or SMTP could not accept the message.}
   /auth/login:
     post:
       security: []
@@ -175,15 +295,72 @@ paths:
         $ref: '#/components/requestBodies/Login'
       responses:
         '200': { description: Logged in, content: { application/json: { schema: { $ref: '#/components/schemas/UserEnvelope' } } } }
-        '401': { $ref: '#/components/responses/Unauthorized' }
+        '401': { description: Invalid credentials or mfa_required after a correct password for an account with MFA }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/logout:
     post:
       responses:
         '200': { description: Session revoked and cookie cleared }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/mfa/enroll:
+    post:
+      summary: Confirm the password and start TOTP setup for the current tutor or administrator session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, format: password}
+      responses:
+        '200':
+          description: TOTP setup key for the current session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [setup_key]
+                properties:
+                  setup_key: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /auth/mfa/confirm:
+    post:
+      summary: Finish TOTP setup, rotate the current session and issue single-use recovery codes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string}
+      responses:
+        '200':
+          description: One-time display of recovery codes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_codes]
+                properties:
+                  recovery_codes: {type: array, items: {type: string}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/InvalidState'}
+        '429': {$ref: '#/components/responses/RateLimited'}
   /auth/verification-email:
     post:
-      summary: Send a one-hour verification link to the authenticated user's stored email. One request per minute.
+      summary: Queue an email confirmation link for the signed-in account. The link is valid for an hour after issuance.
       requestBody:
         required: true
         content:
@@ -191,7 +368,7 @@ paths:
             schema: {type: object, additionalProperties: false}
       responses:
         '200':
-          description: sent means SMTP accepted the message; verified means no message was sent because the account is already confirmed.
+          description: queued confirms acceptance for delivery. verified means the account is already confirmed.
           content:
             application/json:
               schema:
@@ -199,11 +376,12 @@ paths:
                 additionalProperties: false
                 required: [status]
                 properties:
-                  status: {type: string, enum: [sent, verified]}
+                  status: {type: string, enum: [queued, verified]}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/Conflict'}
-        '500': {description: Mail delivery failed; never returns a token}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {description: Failed to accept the request for delivery}
   /auth/verify-email:
     post:
       summary: Confirm a token bound to the authenticated account and its current email. Replays before expiry are idempotent.
@@ -227,8 +405,9 @@ paths:
       requestBody:
         $ref: '#/components/requestBodies/ForgotPassword'
       responses:
-        '200': { description: Generic acknowledgement, even for an unknown email }
+        '200': { description: Generic acknowledgement for known and unknown email addresses and for requests within the cooldown. Email delivery runs asynchronously. }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/reset-password:
     post:
       security: []
@@ -238,15 +417,13 @@ paths:
         '200': { description: Password changed and sessions revoked }
         '400': { $ref: '#/components/responses/BadRequest' }
         '422': { $ref: '#/components/responses/InvalidState' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /me:
     get:
       responses:
         '200': { description: Current user, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /profile:
-    get:
-      responses:
-        '200': { description: Current profile, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
     post:
       requestBody:
         $ref: '#/components/requestBodies/Profile'
@@ -255,8 +432,20 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
   /dashboard:
     get:
+      parameters:
+        - name: include
+          in: query
+          style: form
+          explode: false
+          description: Select sections. The user field is always returned. Request summaries explicitly.
+          schema: { type: array, minItems: 1, items: { type: string, enum: [relations, lessons, assignments, assignment_summary, conversations, notifications, notification_summary] } }
+        - name: roster_version
+          in: query
+          description: Tutor-only conditional refresh. Requires both relations and conversations in include. Pass an empty value to get both arrays and their current version. Subsequent requests with that version omit both arrays until the roster changes.
+          schema: { type: string, pattern: '^(.{32})?$' }
       responses:
         '200': { description: Current user's dashboard, content: { application/json: { schema: { $ref: '#/components/schemas/Dashboard' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /invitations:
     post:
       requestBody:
@@ -277,12 +466,38 @@ paths:
     get:
       responses:
         '200': { description: Visible relations }
-  /lessons:
+  /relations/{relationID}/end:
+    parameters:
+      - { name: relationID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      summary: End a teaching relationship as its tutor or student. Repeating the request is idempotent.
+      responses:
+        '204': { description: Relationship ended }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidState' }
+  /calendar/lessons:
     get:
       parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
       responses:
-        '200': { description: Visible lessons, up to 100 }
+        '200':
+          description: Visible lessons starting in the half-open interval, at most 93 days
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lessons, has_more, next_offset]
+                properties:
+                  lessons: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/Lesson' } }
+                  has_more: { type: boolean }
+                  next_offset: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /lessons:
     post:
       requestBody:
         $ref: '#/components/requestBodies/Lesson'
@@ -290,13 +505,6 @@ paths:
         '201': { description: Scheduled lesson, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
-  /lessons/{lessonID}:
-    parameters:
-      - { name: lessonID, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      responses:
-        '200': { description: Visible lesson, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
-        '404': { $ref: '#/components/responses/NotFound' }
   /messages/conversations:
     get:
       responses:
@@ -305,10 +513,30 @@ paths:
     parameters:
       - { name: conversationID, in: path, required: true, schema: { type: string, format: uuid } }
     get:
+      description: Choose at most one of offset, after_sequence and before_sequence. Messages in a page are returned in ascending sequence order.
       parameters:
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
+        - { name: after_sequence, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: Read the next 80 messages after the cursor and refresh recent lesson and assignment references. }
+        - { name: before_sequence, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Read up to 80 preceding messages. }
       responses:
-        '200': { description: 'Up to80 messages ordered by server sequence, from the requested newest-first page; active participant required' }
+        '200':
+          description: Active participant's messages and optional reference updates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages: { type: array, maxItems: 80, items: { $ref: '#/components/schemas/Message' } }
+                  references:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, attachment]
+                      properties:
+                        id: { type: string, format: uuid }
+                        attachment: { type: object }
+
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
     post:
@@ -341,37 +569,125 @@ paths:
   /assignments:
     get:
       parameters:
+        - { name: view, in: query, description: Request compact cards without conditions or submission details, schema: { type: string, enum: [cards] } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
+        - { name: filter, in: query, schema: { type: string, enum: ['', open, assigned, submitted, review, done] } }
+        - { name: q, in: query, description: Case-insensitive title substring, schema: { type: string, maxLength: 400 } }
       responses:
-        '200': { description: Visible assignments, up to 100 }
+        '200':
+          description: Visible assignments after filtering and pagination
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assignments, has_more, next_offset]
+                properties:
+                  assignments:
+                    type: array
+                    maxItems: 100
+                    items:
+                      anyOf:
+                        - $ref: '#/components/schemas/Assignment'
+                        - $ref: '#/components/schemas/AssignmentCard'
+                  has_more: { type: boolean }
+                  next_offset: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
     post:
+      summary: Publish a text assignment. Multipart uploads use a separate request budget and attachment storage quotas.
       requestBody:
         $ref: '#/components/requestBodies/Assignment'
       responses:
         '201': { description: Published assignment, content: { application/json: { schema: { $ref: '#/components/schemas/Assignment' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: 'Assignment unavailable or attachment_quota_exceeded' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: PDF validation is temporarily unavailable (attachment_validation_unavailable) }
   /assignments/{assignmentID}/submit:
     parameters:
       - { name: assignmentID, in: path, required: true, schema: { type: string, format: uuid } }
     post:
+      summary: Submit or resubmit an assigned answer as the student in an active teaching relationship.
       requestBody:
         $ref: '#/components/requestBodies/Submission'
       responses:
         '200': { description: Submitted assignment, content: { application/json: { schema: { $ref: '#/components/schemas/Assignment' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '422': { $ref: '#/components/responses/InvalidState' }
+        '409': { description: The assignment's current submission revision differs from the submitted precondition }
+        '422': { description: 'Assignment unavailable or attachment_quota_exceeded. Replacement is atomic.' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: PDF validation is temporarily unavailable (attachment_validation_unavailable) }
+  /assignments/{assignmentID}/files/{fileID}:
+    parameters:
+      - { name: assignmentID, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: fileID, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: Download an assignment file as its tutor or student while the relationship is active and the assignment is available.
+      responses:
+        '200':
+          description: Stored attachment bytes. New PNG and JPEG uploads are reconstructed before storage.
+          headers:
+            Content-Disposition: { schema: { type: string }, description: Attachment filename }
+          content:
+            application/pdf: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /assignments/{assignmentID}/grade:
     parameters:
       - { name: assignmentID, in: path, required: true, schema: { type: string, format: uuid } }
     post:
+      summary: Grade or request revisions in an active teaching relationship. Organization administrators may grade ordinary text assignments.
       requestBody:
         $ref: '#/components/requestBodies/Grade'
       responses:
         '200': { description: Graded assignment, content: { application/json: { schema: { $ref: '#/components/schemas/Assignment' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Submission changed since the answer was read; reload and review the current answer before grading }
         '422': { $ref: '#/components/responses/InvalidState' }
+  /account/export-profile:
+    get:
+      summary: Download the signed-in account's own permitted data.
+      responses:
+        '200':
+          description: Version 2 account data export served as a download. File links recheck access and active receipt reauthentication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, profile, consents, messages, chat_attachments, assignment_history, assignment_attachments, learning_history, receipts_available, receipts]
+                properties:
+                  format: {type: integer, const: 2}
+                  profile: {type: object}
+                  consents: {type: array, items: {type: object}}
+                  messages: {type: array, items: {type: object}}
+                  chat_attachments: {type: array, items: {type: object}}
+                  assignment_history: {type: array, items: {type: object}}
+                  assignment_attachments: {type: array, items: {type: object}}
+                  learning_history: {type: array, items: {type: object}, description: Own attempts with current access to the underlying learning resource}
+                  receipts_available: {type: boolean, description: The current session has a recent billing reauthentication}
+                  receipts: {type: array, items: {type: object}}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /account/deletion-request:
+    get:
+      summary: Read the current account's deletion request.
+      responses:
+        '200': {description: Nullable requested_at timestamp}
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      summary: Record an idempotent operator review request for the current account.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [confirm], properties: {confirm: {type: boolean, const: true}}}}}
+      responses:
+        '200': {description: Accepted or previously submitted request with requested_at}
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /notifications:
     get:
       parameters:
@@ -391,6 +707,8 @@ paths:
         '200': { description: Current user's notifications marked read }
 components:
   securitySchemes:
+    telegramBackend: {type: http, scheme: bearer, description: Dedicated bot-backend credential}
+    telegramPrivateChat: {type: apiKey, in: header, name: X-Telegram-Private-Chat-Id, description: Sender's private chat ID validated by the trusted bot backend}
     session: { type: apiKey, in: cookie, name: repet_session }
   responses:
     BadRequest: { description: Invalid request }
@@ -399,6 +717,12 @@ components:
     NotFound: { description: Resource not found or inaccessible }
     Conflict: { description: Resource conflict }
     InvalidState: { description: Invalid resource state }
+    RateLimited:
+      description: Shared authentication quota or bounded work capacity exceeded
+      headers:
+        Retry-After:
+          description: Minimum seconds before retrying
+          schema: { type: integer, minimum: 1 }
   requestBodies:
     Register:
       required: true
@@ -407,12 +731,11 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [display_name, email, password, role, accept_terms]
+            required: [display_name, email, password, accept_terms]
             properties:
               display_name: { type: string, minLength: 1, maxLength: 120 }
               email: { type: string, format: email, maxLength: 254 }
               password: { type: string, minLength: 8, maxLength: 72 }
-              role: { type: string, enum: [tutor, student] }
               accept_terms: { type: boolean, const: true }
     Login:
       required: true
@@ -425,6 +748,7 @@ components:
             properties:
               email: { type: string, format: email }
               password: { type: string }
+              mfa_code: { type: string, description: Authenticator code or one-time recovery code }
     ForgotPassword:
       required: true
       content:
@@ -511,6 +835,17 @@ components:
               body: { type: string }
               due_at: { type: string, format: date-time }
               max_score: { type: integer, minimum: 1, maximum: 1000 }
+        multipart/form-data:
+          schema:
+            type: object
+            required: [payload, files]
+            properties:
+              payload:
+                type: string
+                description: JSON assignment request as a form field. The body may be empty when files are attached.
+                contentMediaType: application/json
+                contentSchema: { $ref: '#/components/requestBodies/Assignment/content/application~1json/schema' }
+              files: { $ref: '#/components/schemas/AssignmentUploadFiles' }
     Submission:
       required: true
       content:
@@ -518,9 +853,21 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [answer]
+            required: [answer, expected_submission_revision]
             properties:
-              answer: { type: string, minLength: 1, maxLength: 8000 }
+              answer: { type: string, maxLength: 8000, description: May be empty if the previous answer already has files. }
+              expected_submission_revision: { type: integer, format: int64, minimum: 0, description: Revision of the assignment snapshot being answered (0 before the first submission) }
+        multipart/form-data:
+          schema:
+            type: object
+            required: [payload, files]
+            properties:
+              payload:
+                type: string
+                description: JSON submission request as a form field. The answer may be empty when files are attached.
+                contentMediaType: application/json
+                contentSchema: { $ref: '#/components/requestBodies/Submission/content/application~1json/schema' }
+              files: { $ref: '#/components/schemas/AssignmentUploadFiles', description: New files replace the previous submission files. }
     Grade:
       required: true
       content:
@@ -528,18 +875,31 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [score, feedback, revision]
+            required: [score, feedback, revision, expected_submission_revision]
             properties:
               score: { type: integer, minimum: 0 }
               feedback: { type: string, maxLength: 4000 }
               revision: { type: boolean }
+              expected_submission_revision: { type: integer, format: int64, minimum: 1 }
   schemas:
+    TelegramApplication:
+      type: object
+      additionalProperties: false
+      required: [id, name, contact, goal, grade, status]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        contact: {type: string}
+        goal: {type: string, enum: [school, oge, ege, other]}
+        grade: {type: string}
+        status: {type: string, enum: [new, contacted, booked]}
     UserEnvelope:
       type: object
       required: [user]
       properties:
         user: { $ref: '#/components/schemas/User' }
-        verification_email_sent: {type: boolean, description: Registration only; false means SMTP delivery did not succeed. Never grants access.}
+        verification_email_sent: {type: boolean, deprecated: true, description: Compatibility alias for verification_email_queued}
+        verification_email_queued: {type: boolean, description: Registration accepted an email verification request for delivery}
     User:
       type: object
       required: [id, organization_id, email, display_name, role, timezone, locale, created_at]
@@ -553,6 +913,9 @@ components:
         locale: { type: string }
         email_verified: {type: boolean, readOnly: true}
         email_verification_required: {type: boolean, readOnly: true}
+        mfa_enabled: {type: boolean, readOnly: true}
+        mfa_available: {type: boolean, readOnly: true}
+        mfa_setup_required: {type: boolean, readOnly: true}
         created_at: { type: string, format: date-time }
     Relation:
       type: object
@@ -589,10 +952,12 @@ components:
         created_at: { type: string, format: date-time }
     Assignment:
       type: object
-      required: [id, tutor_id, student_id, student_name, title, subject, topic, body, status, due_at, max_score, feedback, answer, created_at, kind]
+      required: [id, tutor_id, student_id, student_name, title, subject, topic, body, status, due_at, max_score, feedback, answer, submission_revision, created_at, kind]
       properties:
         kind: { type: string, enum: [text, material] }
+        read_only: { type: boolean, readOnly: true, description: A historical text assignment with an inactive teaching relationship }
         material: { $ref: './material-assignments.yaml#/components/schemas/Material' }
+        files: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/AssignmentFile' }, description: Attachment metadata on the assignment detail and mutation responses when accessible. }
         id: { type: string, format: uuid }
         tutor_id: { type: string, format: uuid }
         student_id: { type: string, format: uuid }
@@ -607,14 +972,76 @@ components:
         score: { type: integer }
         feedback: { type: string }
         answer: { type: string }
+        submission_revision: { type: integer, format: int64, minimum: 0, description: Monotonic answer revision; zero before the first submission }
         created_at: { type: string, format: date-time }
+    AssignmentCard:
+      type: object
+      required: [id, kind, title, student_name, topic, status, due_at, submission_revision]
+      properties:
+        id: { $ref: '#/components/schemas/Assignment/properties/id' }
+        kind: { $ref: '#/components/schemas/Assignment/properties/kind' }
+        title: { $ref: '#/components/schemas/Assignment/properties/title' }
+        student_name: { $ref: '#/components/schemas/Assignment/properties/student_name' }
+        topic: { $ref: '#/components/schemas/Assignment/properties/topic' }
+        status: { $ref: '#/components/schemas/Assignment/properties/status' }
+        due_at: { $ref: '#/components/schemas/Assignment/properties/due_at' }
+        submission_revision: { $ref: '#/components/schemas/Assignment/properties/submission_revision' }
+        has_html: { type: boolean, default: false }
+      additionalProperties: false
+    AssignmentUploadFiles:
+      type: array
+      minItems: 1
+      maxItems: 5
+      description: JPEG, PNG or PDF files with a matching extension and a combined size of at most 5 MiB.
+      items: { type: string, format: binary }
+    AssignmentFile:
+      type: object
+      required: [id, filename, content_type, size, sha256, purpose]
+      properties:
+        id: { type: string, format: uuid }
+        filename: { type: string, minLength: 1, maxLength: 120 }
+        content_type: { type: string, enum: [application/pdf, image/jpeg, image/png] }
+        size: { type: integer, minimum: 1, maximum: 5242880 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        source_sha256: { type: string, pattern: '^[a-f0-9]{64}$', description: Available only to the submitting student when normalization changed the uploaded bytes }
+        purpose: { type: string, enum: [condition, submission] }
     Dashboard:
       type: object
-      required: [user, relations, lessons, assignments, conversations, notifications]
+      required: [user]
       properties:
         user: { $ref: '#/components/schemas/User' }
         relations: { type: array, items: { $ref: '#/components/schemas/Relation' } }
         lessons: { type: array, items: { $ref: '#/components/schemas/Lesson' } }
         assignments: { type: array, items: { $ref: '#/components/schemas/Assignment' } }
+        assignment_summary: { $ref: '#/components/schemas/DashboardAssignments' }
         conversations: { type: array, items: { type: object } }
         notifications: { type: array, items: { type: object } }
+        notification_summary: { $ref: '#/components/schemas/NotificationSummary' }
+        roster_version: { type: string, pattern: '^[a-f0-9]{32}$' }
+    NotificationSummary:
+      type: object
+      required: [unread, version]
+      properties:
+        unread: { type: integer, minimum: 0, description: Total unread notifications for the current user. }
+        version: { type: string, pattern: '^[a-f0-9]{32}$', description: Version of the latest 30 notification entries and their read states. }
+    DashboardAssignments:
+      type: object
+      required: [review, review_total]
+      properties:
+        open: { $ref: '#/components/schemas/DashboardAssignment' }
+        checked: { $ref: '#/components/schemas/DashboardAssignment' }
+        review: { type: array, maxItems: 3, items: { $ref: '#/components/schemas/DashboardAssignment' } }
+        review_total: { type: integer, minimum: 0 }
+    DashboardAssignment:
+      type: object
+      required: [id, title, status, due_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        student_name: { type: string }
+        topic: { type: string }
+        status: { type: string, enum: [assigned, revision, submitted, done] }
+        due_at: { type: string, format: date-time }
+        max_score: { type: integer }
+        score: { type: integer }
+        started: { type: boolean }

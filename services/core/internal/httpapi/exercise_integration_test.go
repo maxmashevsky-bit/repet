@@ -84,10 +84,15 @@ func TestExerciseEnginePostgres(t *testing.T) {
 	}
 	register := func(role string) (domain.User, *http.Cookie) {
 		t.Helper()
+		email := newID() + "@example.test"
+		name := "engine-" + role
+		if role == "tutor" {
+			return fixtureTutor(t, st, email, name, "password123")
+		}
 		var result struct {
 			User domain.User `json:"user"`
 		}
-		decode(call("POST", "/api/v1/auth/register", map[string]any{"display_name": "engine-" + role, "email": newID() + "@example.test", "password": "password123", "role": role, "accept_terms": true}, nil, 201), &result)
+		decode(call("POST", "/api/v1/auth/register", map[string]any{"display_name": name, "email": email, "password": "password123", "accept_terms": true}, nil, 201), &result)
 		// Registration creates the cookie; use an independent login to obtain it without a shared jar.
 		body, _ := json.Marshal(map[string]string{"email": result.User.Email, "password": "password123"})
 		res, err := client.Post(server.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(body))
@@ -133,11 +138,12 @@ func TestExerciseEnginePostgres(t *testing.T) {
 			options = []string{"a", "b", "c"}
 		}
 		ex := domain.ExerciseInput{Kind: kind, Prompt: "Prompt " + kind, Options: options, Difficulty: 2, Position: i, AnswerKey: domain.AnswerKeyInput{Answer: keys[i], Explanation: "PRIVATE_KEY_EXPLANATION"}}
-		decode(call("POST", lp+"/exercises", ex, tc, 201), &exercises[i])
+		decode(call("POST", lp+"/exercises", fixtureExerciseWrite(ex, lesson.DraftRevision, newID()), tc, 201), &exercises[i])
+		lesson.DraftRevision = exercises[i].DraftRevision
 	}
 	call("POST", base+"/courses/"+course.ID+"/publish", map[string]any{}, tc, 200)
 	call("POST", base+"/topics/"+topic.ID+"/publish", map[string]any{}, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	if len(lesson.Version.Exercises) != 5 {
 		t.Fatal("five types not published")
 	}
@@ -187,6 +193,16 @@ func TestExerciseEnginePostgres(t *testing.T) {
 	if page.Total != 6 || len(page.Items) != 2 {
 		t.Fatal("pagination", page)
 	}
+	decode(call("GET", lp+"/attempts?kind=long_text&limit=1", nil, tc, 200), &page)
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != attempts[4].ID {
+		t.Fatalf("wrong written review page: %+v", page)
+	}
+	decode(call("GET", lp+"/attempts?kind=long_text&limit=1&offset=1", nil, tc, 200), &page)
+	if page.Total != 1 || len(page.Items) != 0 {
+		t.Fatalf("wrong empty written review page: %+v", page)
+	}
+	call("GET", lp+"/attempts?kind=unknown", nil, tc, 400)
+	call("GET", lp+"/attempts?kind=long_text", nil, outsider, 404)
 	call("GET", lp+"/attempts", nil, outsider, 404)
 	call("GET", lp+"/attempts", nil, otherTutor, 404)
 	decode(call("GET", lp+"/attempts?offset=999", nil, sc, 200), &page)
@@ -241,15 +257,16 @@ func TestExerciseEnginePostgres(t *testing.T) {
 		t.Fatal("no concurrent result")
 	}
 	oldVersion := lesson.Version.ID
-	call("PUT", lp+"/exercises/"+exercises[2].ID, domain.ExerciseInput{Kind: "numeric", Prompt: "New numeric prompt", Difficulty: 2, Position: 2, AnswerKey: domain.AnswerKeyInput{Answer: "2/3"}}, tc, 200)
+	var editedExercise domain.Exercise
+	decode(call("PUT", lp+"/exercises/"+exercises[2].ID, fixtureExerciseWrite(domain.ExerciseInput{Kind: "numeric", Prompt: "New numeric prompt", Difficulty: 2, Position: 2, AnswerKey: domain.AnswerKeyInput{Answer: "2/3"}}, lesson.DraftRevision, ""), tc, 200), &editedExercise)
 	var unchanged domain.ExerciseAttempt
 	decode(call("POST", lp+"/exercises/"+exercises[2].ID+"/attempts", domain.ExerciseAttemptInput{VersionID: oldVersion, RequestID: newID(), Answer: value(".5")}, sc, 201), &unchanged)
 	if unchanged.Status != "correct" {
 		t.Fatal("draft key changed published checking")
 	}
 	input.Content = "New content"
-	call("PUT", lp, input, tc, 200)
-	decode(call("POST", lp+"/publish", map[string]any{}, tc, 200), &lesson)
+	decode(call("PUT", lp, fixtureLessonEdit(input, editedExercise.DraftRevision), tc, 200), &lesson)
+	decode(call("POST", lp+"/publish", fixtureCatalogRevision(lesson.DraftRevision), tc, 200), &lesson)
 	call("POST", lp+"/exercises/"+exercises[2].ID+"/attempts", domain.ExerciseAttemptInput{VersionID: oldVersion, RequestID: newID(), Answer: value(".5")}, sc, 409)
 	call("POST", lp+"/exercises/"+exercises[2].ID+"/attempts", domain.ExerciseAttemptInput{VersionID: oldVersion, RequestID: requestID, Answer: value(".5")}, sc, 201)
 	var newAttempt domain.ExerciseAttempt
@@ -281,16 +298,18 @@ func TestExerciseEnginePostgres(t *testing.T) {
 	if page.Total != 0 || len(page.Items) != 0 {
 		t.Fatal("another student's attempts leaked")
 	}
-	publicInput := course.CourseInput
-	publicInput.Visibility = "organization"
-	call("PUT", base+"/courses/"+course.ID, publicInput, tc, 200)
+	if _, err := pool.Exec(ctx, `update courses set visibility='organization' where id=$1`, course.ID); err != nil {
+		t.Fatal(err)
+	}
 	call("GET", lp, nil, otherTutor, 200)
 	call("GET", lp+"/attempts", nil, otherTutor, 403)
-	call("POST", base+"/topics/"+topic.ID+"/archive", map[string]any{}, tc, 200)
+	if _, err := pool.Exec(t.Context(), `update topics set status='archived' where id=$1`, topic.ID); err != nil {
+		t.Fatal(err)
+	}
 	call("GET", lp+"/attempts", nil, sc, 404)
 	call("POST", lp+"/exercises/"+exercises[2].ID+"/attempts", domain.ExerciseAttemptInput{VersionID: oldVersion, RequestID: requestID, Answer: value(".5")}, sc, 404)
 	testVisualHTTP(t, call, decode, tc, sc)
-	testLearningHTTP(t, call, decode, tc, sc, peerCookie, otherTutor)
+	testLearningHTTP(t, pool, call, decode, tc, sc, peerCookie, otherTutor)
 	testPlayerHTTP(t, call, decode, tc, sc, peerCookie)
 	testMaterialAssignmentsHTTP(t, call, decode, tc, sc, outsider, otherTutor, tutor, student, pool)
 }

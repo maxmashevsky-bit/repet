@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +167,7 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 	if sent.ID != again.ID || sent.Attachment == nil || sent.Attachment.File == nil || sent.Attachment.File.ID != file.ID {
 		t.Fatal("attachment replay", sent, again)
 	}
+	fileMessage := sent
 	call(ts, "POST", base, domain.MessageInput{Body: "changed", FileID: file.ID}, messageNonce, 409, nil)
 	call(ts, "POST", base, input, id(), 404, nil)
 	call(ss, "POST", base, input, id(), 404, nil)
@@ -196,18 +199,6 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 	if _, err = objects.Open(t.Context(), objectKey); !os.IsNotExist(err) {
 		t.Fatal("expired object not cleaned", err)
 	}
-	// The per-owner quota is checked under an advisory lock, independent of dialog.
-	if _, err = pool.Exec(t.Context(), `update chat_files set size_bytes=4194304 where owner_id=$1`, tutor.ID); err != nil {
-		t.Fatal(err)
-	}
-	for i := 0; i < 11; i++ {
-		upload("quota.txt", []byte("quota"), id(), 201)
-	}
-	if _, err = pool.Exec(t.Context(), `update chat_files set size_bytes=4194304 where owner_id=$1`, tutor.ID); err != nil {
-		t.Fatal(err)
-	}
-	upload("blocked.txt", []byte("quota"), id(), 422)
-
 	assignment, err := st.CreateAssignment(t.Context(), tutor, student.ID, "Дроби", "Математика", "Дроби", "Решите 1/2 + 1/2", time.Now().Add(24*time.Hour), 10)
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +212,8 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 	if _, err = st.SendChatMessage(t.Context(), tutor, conv, domain.MessageInput{AssignmentID: assignment.ID}, assignmentNonce); err != nil {
 		t.Fatal("send assignment", err)
 	}
-	call(ts, "POST", base, domain.MessageInput{AssignmentID: assignment.ID}, assignmentNonce, 201, &sent)
+	var assignmentMessage domain.Message
+	call(ts, "POST", base, domain.MessageInput{AssignmentID: assignment.ID}, assignmentNonce, 201, &assignmentMessage)
 	preview, _ := call(ss, "GET", base+"/assignments/"+assignment.ID, nil, "", 200, nil)
 	if !bytes.Contains(preview, []byte("1/2")) || bytes.Contains(preview, []byte("answer")) || bytes.Contains(preview, []byte("feedback")) {
 		t.Fatal("unsafe assignment preview", string(preview))
@@ -245,14 +237,14 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, e = st.SetCourseStatus(t.Context(), author, course.ID, "published"); e != nil {
+		if _, e = st.PublishCourse(t.Context(), author, course.ID); e != nil {
 			t.Fatal(e)
 		}
 		topic, e := st.CreateTopic(t.Context(), author, course.ID, domain.TopicInput{Title: "Fractions"})
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, e = st.SetTopicStatus(t.Context(), author, topic.ID, "published"); e != nil {
+		if _, e = st.PublishTopic(t.Context(), author, topic.ID); e != nil {
 			t.Fatal(e)
 		}
 		l, e := st.CreateLearningLesson(t.Context(), author, course.ID, domain.LearningLessonInput{Title: "Published fractions " + id(), Content: "Learn fractions", TopicID: topic.ID, Track: "school", GradeMin: 5, GradeMax: 6, Difficulty: 1})
@@ -267,7 +259,9 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 	}
 	material, private := lesson(tutor), lesson(other)
 	call(ts, "POST", base, domain.MessageInput{LessonID: private.ID}, id(), 404, nil)
-	call(ts, "POST", base, domain.MessageInput{LessonID: material.ID}, id(), 201, &sent)
+	var lessonMessage, textMessage domain.Message
+	call(ts, "POST", base, domain.MessageInput{LessonID: material.ID}, id(), 201, &lessonMessage)
+	call(ts, "POST", base, domain.MessageInput{Body: "Следующий урок"}, id(), 201, &textMessage)
 	call(ss, "GET", base+"/references?kind=lesson&q="+url.QueryEscape(material.Version.Title), nil, "", 200, &references)
 	if len(references.Items) != 1 || references.Items[0].ID != material.ID {
 		t.Fatal("private lesson leak", references)
@@ -278,19 +272,36 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 	if _, err = st.UpdateLearningLesson(t.Context(), tutor, material.ID, draft); err != nil {
 		t.Fatal(err)
 	}
+	messages.Items = nil
 	list, _ = call(ss, "GET", base, nil, "", 200, &messages)
 	if bytes.Contains(list, []byte("Secret draft")) {
 		t.Fatal("draft leaked")
 	}
-	if _, err = st.ArchiveLearningLesson(t.Context(), tutor, material.ID); err != nil {
+	wantMessages := []domain.Message{fileMessage, assignmentMessage, lessonMessage, textMessage}
+	if len(messages.Items) != len(wantMessages) {
+		t.Fatalf("mixed message list: got %d messages, want %d", len(messages.Items), len(wantMessages))
+	}
+	for i, want := range wantMessages {
+		got := messages.Items[i]
+		if got.ID != want.ID || got.Body != want.Body || got.Sequence != want.Sequence || !reflect.DeepEqual(got.Attachment, want.Attachment) {
+			t.Fatalf("message %d: got %+v, want %+v", i, got, want)
+		}
+	}
+	if _, err = pool.Exec(t.Context(), `update learning_lessons set status='archived' where id=$1`, material.ID); err != nil {
 		t.Fatal(err)
+	}
+	var updates domain.ConversationMessages
+	call(ss, "GET", base+"?after_sequence="+strconv.FormatInt(textMessage.Sequence, 10), nil, "", 200, &updates)
+	if len(updates.Messages) != 0 || len(updates.References) != 2 ||
+		updates.References[1].ID != lessonMessage.ID ||
+		!reflect.DeepEqual(updates.References[1].Attachment, &domain.ChatAttachment{Kind: "lesson"}) {
+		t.Fatalf("incremental responses must refresh archived references without message bodies: %+v", updates)
 	}
 	messages.Items = nil
 	call(ss, "GET", base, nil, "", 200, &messages)
-	for _, m := range messages.Items {
-		if m.ID == sent.ID && (m.Attachment == nil || m.Attachment.Available || m.Attachment.ID != "" || m.Attachment.Title != "") {
-			t.Fatal("archived reference remains available", m)
-		}
+	if len(messages.Items) != len(wantMessages) || messages.Items[2].ID != lessonMessage.ID ||
+		!reflect.DeepEqual(messages.Items[2].Attachment, &domain.ChatAttachment{Kind: "lesson"}) {
+		t.Fatal("archived lesson reference remains available", messages)
 	}
 	if _, err = st.SubmitAssignment(t.Context(), student, assignment.ID, "1"); err != nil {
 		t.Fatal(err)
@@ -317,9 +328,35 @@ func TestChatAttachmentsPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(ss, "GET", base+"/assignments/"+assignment.ID, nil, "", 404, nil)
-	if _, err = pool.Exec(t.Context(), `update relations set status='ended' where tutor_id=$1 and student_id=$2`, tutor.ID, student.ID); err != nil {
+	messages.Items = nil
+	call(ss, "GET", base, nil, "", 200, &messages)
+	if len(messages.Items) != len(wantMessages) || messages.Items[1].ID != assignmentMessage.ID ||
+		!reflect.DeepEqual(messages.Items[1].Attachment, &domain.ChatAttachment{Kind: "assignment"}) {
+		t.Fatal("archived assignment reference remains available", messages)
+	}
+	// The per-owner quota is checked under an advisory lock, independent of dialog.
+	if _, err = pool.Exec(t.Context(), `update chat_files set size_bytes=4194304 where owner_id=$1`, tutor.ID); err != nil {
 		t.Fatal(err)
 	}
+	var stagedFile domain.ChatFile
+	var stagedRequestID string
+	for i := 0; i < 11; i++ {
+		stagedRequestID = id()
+		stagedFile = upload("quota.txt", []byte("quota"), stagedRequestID, 201)
+	}
+	if _, err = pool.Exec(t.Context(), `update chat_files set size_bytes=4194304 where owner_id=$1`, tutor.ID); err != nil {
+		t.Fatal(err)
+	}
+	upload("blocked.txt", []byte("quota"), id(), 422)
+	var relationID string
+	if err = pool.QueryRow(t.Context(), `select id::text from relations where tutor_id=$1 and student_id=$2`, tutor.ID, student.ID).Scan(&relationID); err != nil {
+		t.Fatal(err)
+	}
+	call(ts, "POST", "/api/v1/relations/"+relationID+"/end", nil, "", 204, nil)
 	call(ss, "GET", base+"/files/"+file.ID, nil, "", 404, nil)
+	call(ss, "GET", base, nil, "", 404, nil)
 	call(ts, "GET", base+"/references?kind=lesson", nil, "", 404, nil)
+	upload("unavailable.txt", []byte("attachment"), id(), 404)
+	upload("quota.txt", []byte("quota"), stagedRequestID, 404)
+	call(ts, "DELETE", base+"/files/"+stagedFile.ID, nil, "", 404, nil)
 }

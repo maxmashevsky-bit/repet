@@ -25,8 +25,19 @@ func (s *Server) submitExerciseAnswer(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	out, err := s.store.SubmitExerciseAnswer(r.Context(), u, chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "exerciseID"), in)
-	catalogRespond(w, http.StatusCreated, out, err)
+	lessonID, exerciseID := chi.URLParam(r, "learningLessonID"), chi.URLParam(r, "exerciseID")
+	withProgress := r.URL.Query().Get("view") == "progress"
+	if withProgress && in.LearningAttemptID == "" {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	out, err := s.store.SubmitExerciseAnswer(r.Context(), u, lessonID, exerciseID, in)
+	if err != nil || !withProgress {
+		catalogRespond(w, http.StatusCreated, out, err)
+		return
+	}
+	progress, err := s.store.GetLearningProgress(r.Context(), u, lessonID, in.LearningAttemptID)
+	catalogRespond(w, http.StatusCreated, domain.ExerciseSubmission{Attempt: out, Progress: progress}, err)
 }
 
 func (s *Server) exerciseAttempts(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +46,7 @@ func (s *Server) exerciseAttempts(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	f, err := catalogFilter(r, "versions")
+	f, err := catalogFilter(r, "attempts")
 	if err != nil {
 		WriteError(w, err)
 		return

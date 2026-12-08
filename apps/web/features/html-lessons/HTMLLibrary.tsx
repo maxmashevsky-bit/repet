@@ -5,7 +5,7 @@ import { Select } from "../ui/Select";
 import Link from "next/link";
 import {useEffect,useState} from "react";
 import {htmlApi,type HTMLLesson} from "../../shared/api/html-lessons";
-import {loadLibraryStructure,type Course,type Topic,type CatalogPage,type CatalogQuery} from "../../shared/api/catalog";
+import {loadLibraryStructure,type CatalogCourseOption,type CatalogTopicOption,type CatalogPage,type CatalogQuery} from "../../shared/api/catalog";
 import {useWorkspace} from "../app-shell/AppShell";
 import {TaskSectionNav} from "../tasks/TaskSectionNav";
 import {Icon} from "../ui/Icon";
@@ -14,7 +14,7 @@ import {LessonCover,LibraryError,LibraryLoading,classLabel,statusLabels,trackLab
 export function HTMLLibrary(){
  const {dashboard}=useWorkspace(),teacher=dashboard.user.role==="tutor";
  const [filter,setFilter]=useState<CatalogQuery>({}),[page,setPage]=useState(0),[retry,setRetry]=useState(0);
- const [structure,setStructure]=useState<{courses:Course[];topics:Topic[];error?:unknown}>({courses:[],topics:[]});
+ const [structure,setStructure]=useState<{courses:CatalogCourseOption[];topics:CatalogTopicOption[];error?:unknown}>({courses:[],topics:[]});
  const key=JSON.stringify({...filter,page,retry});
  const [result,setResult]=useState<{key:string;data?:CatalogPage<HTMLLesson>;error?:unknown}>({key:""});
  useEffect(()=>{const c=new AbortController();loadLibraryStructure(c.signal).then(setStructure).catch(error=>{if(!c.signal.aborted)setStructure({courses:[],topics:[],error});});return()=>c.abort();},[retry]);

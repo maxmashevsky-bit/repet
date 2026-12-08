@@ -1,0 +1,22 @@
+services:
+  api:
+    environment:
+      LEARNING_TELEGRAM_USE_BRIDGE: "true"
+      LEARNING_TELEGRAM_BOT_USERNAME: ${LEARNING_TELEGRAM_BOT_USERNAME:?Set the existing BotFather username}
+      LEARNING_TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
+      LEARNING_TELEGRAM_LINK_SECRET_FILE: /run/secrets/learning_telegram_link_secret
+      LEARNING_TELEGRAM_HOMEWORK_LEAD: ${LEARNING_TELEGRAM_HOMEWORK_LEAD:-24h}
+      LEARNING_TELEGRAM_LESSON_LEAD: ${LEARNING_TELEGRAM_LESSON_LEAD:-30m}
+    secrets: [learning_telegram_link_secret]
+
+  telegram-bot:
+    environment:
+      APP_ENV: production
+      LEARNING_TELEGRAM_USE_BRIDGE: "true"
+      LEARNING_TELEGRAM_BOT_USERNAME: ${LEARNING_TELEGRAM_BOT_USERNAME:?Set the existing BotFather username}
+      LEARNING_TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
+      LEARNING_TELEGRAM_LINK_SECRET_FILE: /run/secrets/learning_telegram_link_secret
+    secrets: [learning_telegram_link_secret]
+
+secrets:
+  learning_telegram_link_secret: {file: "${SECRETS_DIR:-./secrets}/learning_telegram_link_secret"}

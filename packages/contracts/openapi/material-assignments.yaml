@@ -23,13 +23,17 @@ paths:
     parameters: [{ $ref: '#/components/parameters/ID' }]
     post:
       summary: Assigned student starts/resumes one dedicated run, independent of free practice. Teacher fixes mode and selection; nonce-safe.
+      parameters: [{ $ref: './learning-progress.yaml#/components/parameters/ProgressView' }]
       requestBody: { $ref: './learning-progress.yaml#/components/requestBodies/Action' }
-      responses: { '201': { $ref: './learning-progress.yaml#/components/responses/State' }, default: { $ref: './learning-catalog.yaml#/components/responses/Error' } }
+      responses: { '201': { $ref: './learning-progress.yaml#/components/responses/StateOrProgress' }, default: { $ref: './learning-catalog.yaml#/components/responses/Error' } }
   /assignments/{assignmentID}/learning-results:
     parameters: [{ $ref: '#/components/parameters/ID' }]
     get:
       summary: Assignment tutor/student gets selected snapshot, current state, paginated answer history and exercise counts for this assignment. Unfinished exams hide correctness and mistakes, including from other material authors.
-      parameters: [{ $ref: './learning-catalog.yaml#/components/parameters/Limit' }, { $ref: './learning-catalog.yaml#/components/parameters/Offset' }]
+      parameters:
+        - { $ref: './learning-catalog.yaml#/components/parameters/Limit' }
+        - { $ref: './learning-catalog.yaml#/components/parameters/Offset' }
+        - { name: view, in: query, schema: { type: string, enum: [progress] }, description: Include the lesson snapshot once at the top level. }
       responses:
         '200': { description: Assigned results, content: { application/json: { schema: { $ref: '#/components/schemas/Results' } } } }
         default: { $ref: './learning-catalog.yaml#/components/responses/Error' }
@@ -46,10 +50,6 @@ paths:
       responses: { '201': { $ref: '#/components/responses/Set' }, default: { $ref: './learning-catalog.yaml#/components/responses/Error' } }
   /exercise-sets/{setID}:
     parameters: [{ name: setID, in: path, required: true, schema: { type: string, format: uuid } }]
-    put:
-      summary: Owner edits a set; issued assignments retain their snapshot.
-      requestBody: { $ref: '#/components/requestBodies/Set' }
-      responses: { '200': { $ref: '#/components/responses/Set' }, default: { $ref: './learning-catalog.yaml#/components/responses/Error' } }
     delete:
       summary: Owner deletes a set without deleting issued work.
       responses: { '204': { description: Removed }, default: { $ref: './learning-catalog.yaml#/components/responses/Error' } }
@@ -119,7 +119,7 @@ components:
       properties:
         assignment: { $ref: './core-compatibility.yaml#/components/schemas/Assignment' }
         version: { $ref: './learning-catalog.yaml#/components/schemas/Version' }
-        state: { oneOf: [{ $ref: './learning-progress.yaml#/components/schemas/State' }, { type: 'null' }] }
+        state: { oneOf: [{ $ref: './learning-progress.yaml#/components/schemas/State' }, { $ref: './learning-progress.yaml#/components/schemas/Progress' }, { type: 'null' }] }
         history: { $ref: './learning-catalog.yaml#/components/schemas/AttemptPage' }
         exercise_stats:
           type: array

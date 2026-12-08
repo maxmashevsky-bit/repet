@@ -1,8 +1,8 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,36 +12,68 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"go.opentelemetry.io/otel/trace"
 
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
+	"tutor-platform/services/core/internal/identity"
 	"tutor-platform/services/core/internal/platform"
 	"tutor-platform/services/core/internal/store"
 )
 
 type Server struct {
-	cfg      config.Config
-	log      *slog.Logger
-	store    *store.Store
-	provider auth.IdentityProvider
+	cfg        config.Config
+	log        *slog.Logger
+	store      *store.Store
+	provider   auth.IdentityProvider
+	authWork   map[string]chan struct{}
+	authLimits authRequestLimiter
+	loginUser  identity.Login
+	telemetry  apiTelemetry
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
-	s := &Server{cfg: cfg, log: log, store: st, provider: provider}
+	return NewTracedServer(cfg, log, st, provider, nil)
+}
+
+func NewTracedServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, tracer trace.Tracer) http.Handler {
+	return newServerWithTracer(cfg, log, st, provider, st, tracer)
+}
+
+func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter, tracer trace.Tracer) http.Handler {
+	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authWork: newAuthWork(), authLimits: limits}
+	failureLimit := 0
+	if cfg.AuthRateLimitsEnabled {
+		failureLimit = cfg.RateLimit(config.RateLoginFailures)
+	}
+	s.loginUser = identity.NewLogin(st, log, failureLimit)
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
-	r.Use(RequestLog(log))
-	r.Use(middleware.Recoverer)
+	r.Use(requestID)
+	r.Use(trustedProxyIP(cfg.TrustedProxyCIDRs))
+	r.Use(requestLog(log, s.telemetry.observeHTTP, tracer))
 	r.Use(SecurityHeaders)
+	r.Use(recoverRequest(log))
 	r.Use(CORS(cfg.CORSAllowedOrigins))
+	r.Use(protectBrowserWrites(cfg.CORSAllowedOrigins))
 	r.Use(middleware.Timeout(30 * time.Second))
-	r.Use(middleware.AllowContentType("application/json"))
+	r.Use(func(next http.Handler) http.Handler {
+		jsonOnly := middleware.AllowContentType("application/json")(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if multipartAssignment(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			jsonOnly.ServeHTTP(w, r)
+		})
+	})
 	r.Use(middleware.SetHeader("Cache-Control", "no-store"))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			limit := cfg.RequestBodyLimitByte
+			if multipartAssignment(r) {
+				limit = store.AssignmentFilesMaxBytes + (128 << 10)
+			}
 			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/pdf-imports" {
 				limit = 7 << 20
 			}
@@ -56,13 +88,15 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 	r.Get("/healthz", s.health)
 	r.Get("/readyz", s.ready)
 	r.Get("/metrics", s.metrics)
-	r.Post("/api/v1/auth/register", s.register)
-	r.Post("/api/v1/auth/login", s.login)
-	r.Post("/api/v1/auth/forgot-password", s.forgotPassword)
+	r.Post("/api/v1/auth/register", s.registerAccount)
+	r.Post("/api/v1/auth/login", s.loginAccount)
+	r.Post("/api/v1/auth/forgot-password", s.requestPasswordReset)
 	r.Post("/api/v1/auth/reset-password", s.resetPassword)
+	r.Post("/api/v1/tutor-applications", s.sendTutorApplication)
 
 	r.Group(func(api chi.Router) {
 		api.Use(s.authenticate)
+		api.Use(s.limitAuthenticated)
 		s.catalogRoutes(api)
 		s.bankRoutes(api)
 		s.studyRoutes(api)
@@ -72,24 +106,35 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 		s.familyRoutes(api)
 		s.htmlLessonRoutes(api)
 		s.pdfRoutes(api)
+		s.calendarRoutes(api)
+		s.learningTelegramRoutes(api)
+		s.learningVKRoutes(api)
 		api.Get("/api/v1/tutor-planner", s.tutorPlan)
 		api.Put("/api/v1/tutor-planner", s.tutorPlan)
 		api.Post("/api/v1/tutor-planner/calendar", s.publishPlanCalendar)
 		api.Get("/api/v1/me", s.me)
 		api.Post("/api/v1/auth/logout", s.logout)
+		api.Get("/api/v1/auth/sessions", s.accountSessions)
+		api.Delete("/api/v1/auth/sessions/others", s.revokeAccountSessions)
+		api.Delete("/api/v1/auth/sessions/{sessionID}", s.revokeAccountSessions)
 		api.Post("/api/v1/auth/verification-email", s.verificationEmail)
 		api.Post("/api/v1/auth/verify-email", s.verifyEmail)
+		s.mfaRoutes(api)
+		api.Get("/api/v1/account/export-profile", s.exportAccountProfile)
+		api.Get("/api/v1/account/deletion-request", s.accountDeletionRequest)
+		api.Post("/api/v1/account/deletion-request", s.accountDeletionRequest)
+		api.Post("/api/v1/auth/tutor-invitations/accept", s.acceptTutorInvitation)
 		api.Get("/api/v1/dashboard", s.dashboard)
-		api.Get("/api/v1/profile", s.me)
+		api.Get("/api/v1/tutor-applications", s.listTutorApplications)
+		api.Patch("/api/v1/tutor-applications/{applicationID}", s.updateTutorApplicationStatus)
 		api.Post("/api/v1/profile", s.updateProfile)
 		api.Get("/api/v1/teaching-preferences", s.teachingPreferences)
 		api.Put("/api/v1/teaching-preferences", s.teachingPreferences)
 		api.Post("/api/v1/invitations", s.createInvitation)
 		api.Post("/api/v1/invitations/{token}/accept", s.acceptInvitation)
 		api.Get("/api/v1/relations", s.listRelations)
+		api.Post("/api/v1/relations/{relationID}/end", s.endRelation)
 		api.Post("/api/v1/lessons", s.createLesson)
-		api.Get("/api/v1/lessons", s.listLessons)
-		api.Get("/api/v1/lessons/{lessonID}", s.getLesson)
 		api.Get("/api/v1/messages/conversations", s.listConversations)
 		api.Get("/api/v1/messages/conversations/{conversationID}", s.listMessages)
 		api.Post("/api/v1/messages/conversations/{conversationID}", s.sendMessage)
@@ -103,6 +148,7 @@ func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider au
 		api.Post("/api/v1/assignments", s.createAssignment)
 		s.materialAssignmentRoutes(api)
 		api.Post("/api/v1/assignments/{assignmentID}/submit", s.submitAssignment)
+		api.Get("/api/v1/assignments/{assignmentID}/files/{fileID}", s.downloadAssignmentFile)
 		api.Post("/api/v1/assignments/{assignmentID}/grade", s.gradeAssignment)
 		api.Get("/api/v1/notifications", s.listNotifications)
 		api.Post("/api/v1/notifications/{notificationID}/read", s.markNotificationRead)
@@ -123,60 +169,6 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	_, _ = w.Write([]byte("# HELP repet_core_up Process liveness.\n# TYPE repet_core_up gauge\nrepet_core_up 1\n"))
-}
-
-func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		DisplayName string      `json:"display_name"`
-		Email       string      `json:"email"`
-		Password    string      `json:"password"`
-		Role        domain.Role `json:"role"`
-		AcceptTerms bool        `json:"accept_terms"`
-	}
-	if err := decodeJSON(r, &req); err != nil || !req.AcceptTerms {
-		WriteError(w, ErrBadRequest)
-		return
-	}
-	user, token, err := s.store.RegisterUser(r.Context(), req.Email, req.DisplayName, req.Password, req.Role, r.UserAgent(), r.RemoteAddr)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	s.setSessionCookie(w, token)
-	user.EmailVerificationRequired = s.cfg.RequireEmailVerification
-	sent := false
-	if s.cfg.RequireEmailVerification {
-		sent = s.deliverVerification(r, user) == nil
-	}
-	WriteJSON(w, http.StatusCreated, map[string]any{"user": user, "verification_email_sent": sent})
-}
-
-func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		WriteError(w, ErrBadRequest)
-		return
-	}
-	user, token, err := s.store.LoginUser(r.Context(), req.Email, req.Password, r.UserAgent(), r.RemoteAddr)
-	if err != nil {
-		if errors.Is(err, ErrUnauthorized) {
-			WriteError(w, ErrUnauthorized)
-		} else {
-			WriteError(w, err)
-		}
-		return
-	}
-	s.setSessionCookie(w, token)
-	user.EmailVerificationRequired = s.cfg.RequireEmailVerification
-	WriteJSON(w, http.StatusOK, map[string]domain.User{"user": user})
-}
-
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(store.SessionCookieName); err == nil {
 		if err := s.store.RevokeSession(r.Context(), cookie.Value); err != nil {
@@ -184,7 +176,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Validate rejects insecure cookies in production. Local HTTP uses the configured value.
 		Name:     store.SessionCookieName,
 		Value:    "",
 		Path:     "/",
@@ -196,38 +188,20 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email string `json:"email"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		WriteError(w, ErrBadRequest)
-		return
-	}
-	token, email, err := s.store.IssuePasswordReset(r.Context(), req.Email)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	if token != "" {
-		if err := sendResetEmail(r.Context(), s.cfg, email, token); err != nil {
-			s.log.Error("password reset email failed", "error", err)
-			WriteError(w, ErrInternal)
-			return
-		}
-	}
-	WriteJSON(w, http.StatusOK, map[string]string{"status": "if_account_exists_email_will_be_sent"})
-}
-
 func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token    string `json:"token"`
-		Password string `json:"password"`
+		Password string `json:"password"` // #nosec G117 -- This struct only decodes password reset input.
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		WriteError(w, ErrBadRequest)
 		return
 	}
+	release, allowed := s.beginAuth(w, r, "reset-password", req.Token)
+	if !allowed {
+		return
+	}
+	defer release()
 	if err := s.store.ResetPassword(r.Context(), req.Token, req.Password); err != nil {
 		WriteError(w, err)
 		return
@@ -273,42 +247,118 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	relations, err := s.store.ListRelations(r.Context(), user)
-	if err != nil {
-		WriteError(w, err)
-		return
+	query := r.URL.Query()
+	include := make(map[string]bool)
+	if values, ok := query["include"]; ok {
+		if len(values) != 1 {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		for _, field := range strings.Split(values[0], ",") {
+			switch field {
+			case "relations", "lessons", "assignments", "assignment_summary", "conversations", "conversation_list_version", "notifications", "notification_summary":
+				include[field] = true
+			default:
+				WriteError(w, ErrBadRequest)
+				return
+			}
+		}
 	}
-	lessons, err := s.store.ListLessons(r.Context(), user)
-	if err != nil {
-		WriteError(w, err)
-		return
+	response := dashboardResponse{User: user}
+	rosterVersions, conditionalRoster := query["roster_version"]
+	if include["conversation_list_version"] {
+		if conditionalRoster || !include["conversations"] || !include["notification_summary"] {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		chat, err := s.store.ChatUpdates(r.Context(), user, "", "", store.MessagePageQuery{})
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.ConversationListVersion = chat.ListVersion
+		response.Conversations = chat.Conversations
+		response.NotificationSummary = &chat.NotificationSummary
 	}
-	assignments, err := s.store.ListAssignments(r.Context(), user)
-	if err != nil {
-		WriteError(w, err)
-		return
+	if conditionalRoster {
+		if len(rosterVersions) != 1 || len(rosterVersions[0]) != 0 && len(rosterVersions[0]) != 32 ||
+			!include["relations"] || !include["conversations"] {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		roster, err := s.store.DashboardRosterUpdates(r.Context(), user, rosterVersions[0])
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.RosterVersion = roster.Version
+		response.Relations = roster.Relations
+		response.Conversations = roster.Conversations
 	}
-	conversations, err := s.store.ListConversations(r.Context(), user)
-	if err != nil {
-		WriteError(w, err)
-		return
+	if !conditionalRoster && (len(include) == 0 || include["relations"]) {
+		items, err := s.store.ListRelations(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.Relations = &items
 	}
-	notifications, err := s.store.ListNotifications(r.Context(), user)
-	if err != nil {
-		WriteError(w, err)
-		return
+	if len(include) == 0 || include["lessons"] {
+		items, err := s.store.ListLessons(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.Lessons = &items
 	}
-	WriteJSON(w, http.StatusOK, dashboardResponse{
-		User:          user,
-		Relations:     relations,
-		Lessons:       lessons,
-		Assignments:   assignments,
-		Conversations: conversations,
-		Notifications: notifications,
-	})
+	if len(include) == 0 || include["assignments"] {
+		items, err := s.store.ListAssignments(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.Assignments = &items
+	}
+	if include["assignment_summary"] {
+		summary, err := s.store.DashboardAssignments(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.AssignmentSummary = &summary
+	}
+	if !conditionalRoster && response.Conversations == nil && (len(include) == 0 || include["conversations"]) {
+		items, err := s.store.ListConversations(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.Conversations = &items
+	}
+	if len(include) == 0 || include["notifications"] {
+		items, err := s.store.ListNotifications(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.Notifications = &items
+	}
+	if include["notification_summary"] && response.NotificationSummary == nil {
+		summary, err := s.store.NotificationSummary(r.Context(), user)
+		if err != nil {
+			WriteError(w, err)
+			return
+		}
+		response.NotificationSummary = &summary
+	}
+	WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
+	s.createStudentInvitation(w, r, "")
+}
+
+func (s *Server) createStudentInvitation(w http.ResponseWriter, r *http.Request, requestID string) {
 	user, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)
@@ -322,7 +372,14 @@ func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	inv, token, err := s.store.CreateInvitation(r.Context(), user, req.StudentEmail, req.StudentName)
+	var inv domain.Invitation
+	var token string
+	if requestID == "" {
+		inv, token, err = s.store.CreateInvitation(r.Context(), user, req.StudentEmail, req.StudentName)
+	} else {
+		token = s.telegramInvitationToken(user, requestID)
+		inv, token, err = s.store.CreateReplayableInvitation(r.Context(), user, req.StudentEmail, req.StudentName, requestID, token)
+	}
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -386,43 +443,47 @@ func (s *Server) createLesson(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, lesson)
 }
 
-func (s *Server) listLessons(w http.ResponseWriter, r *http.Request) {
-	user, err := s.currentUser(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	offset, err := pageOffset(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	lessons, err := s.store.ListLessonsPage(r.Context(), user, offset)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"lessons": lessons})
-}
-
-func (s *Server) getLesson(w http.ResponseWriter, r *http.Request) {
-	user, err := s.currentUser(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	lesson, err := s.store.GetLessonForActor(r.Context(), user, chi.URLParam(r, "lessonID"))
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, lesson)
-}
-
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request) {
 	user, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)
+		return
+	}
+	query := r.URL.Query()
+	if versions, conditional := query["list_version"]; conditional {
+		if len(versions) != 1 || len(versions[0]) != 0 && len(versions[0]) != 32 {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		var conversationID string
+		var page store.MessagePageQuery
+		for field, values := range query {
+			switch field {
+			case "list_version":
+			case "conversation_id":
+				if len(values) != 1 || !platform.ValidUUID(values[0]) {
+					WriteError(w, ErrBadRequest)
+					return
+				}
+				conversationID = values[0]
+			case "after_sequence":
+				if len(values) != 1 {
+					WriteError(w, ErrBadRequest)
+					return
+				}
+				sequence, err := strconv.ParseInt(values[0], 10, 64)
+				if err != nil || sequence < 0 || !query.Has("conversation_id") {
+					WriteError(w, ErrBadRequest)
+					return
+				}
+				page.AfterSequence = &sequence
+			default:
+				WriteError(w, ErrBadRequest)
+				return
+			}
+		}
+		updates, err := s.store.ChatUpdates(r.Context(), user, versions[0], conversationID, page)
+		catalogRespond(w, http.StatusOK, updates, err)
 		return
 	}
 	items, err := s.store.ListConversations(r.Context(), user)
@@ -439,17 +500,49 @@ func (s *Server) listMessages(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	offset, err := pageOffset(r)
+	page, err := messagePageQuery(r)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	items, err := s.store.ListMessages(r.Context(), user, chi.URLParam(r, "conversationID"), offset)
+	items, err := s.store.ListConversationMessages(r.Context(), user, chi.URLParam(r, "conversationID"), page)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string][]domain.Message{"messages": items})
+	WriteJSON(w, http.StatusOK, items)
+}
+
+func messagePageQuery(r *http.Request) (store.MessagePageQuery, error) {
+	query := r.URL.Query()
+	var page store.MessagePageQuery
+	if len(query) > 1 {
+		return page, ErrBadRequest
+	}
+	for field, values := range query {
+		if len(values) != 1 || values[0] == "" {
+			return page, ErrBadRequest
+		}
+		switch field {
+		case "offset":
+			offset, err := pageOffset(r)
+			page.Offset = offset
+			return page, err
+		case "after_sequence", "before_sequence":
+			sequence, err := strconv.ParseInt(values[0], 10, 64)
+			if err != nil || sequence < 0 || field == "before_sequence" && sequence == 0 {
+				return page, ErrBadRequest
+			}
+			if field == "after_sequence" {
+				page.AfterSequence = &sequence
+			} else {
+				page.BeforeSequence = &sequence
+			}
+		default:
+			return page, ErrBadRequest
+		}
+	}
+	return page, nil
 }
 
 func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
@@ -490,12 +583,28 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	items, err := s.store.ListAssignmentsPage(r.Context(), user, offset)
+	query := r.URL.Query()
+	for key, values := range query {
+		if (key != "filter" && key != "q" && key != "offset" && key != "view") || len(values) != 1 {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+	}
+	if query.Has("view") {
+		if query.Get("view") != "cards" {
+			WriteError(w, ErrBadRequest)
+			return
+		}
+		page, err := s.store.SearchAssignmentCards(r.Context(), user, offset, query.Get("filter"), query.Get("q"))
+		catalogRespond(w, http.StatusOK, page, err)
+		return
+	}
+	page, err := s.store.SearchAssignments(r.Context(), user, offset, query.Get("filter"), query.Get("q"))
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string][]domain.Assignment{"assignments": items})
+	WriteJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) createAssignment(w http.ResponseWriter, r *http.Request) {
@@ -513,11 +622,12 @@ func (s *Server) createAssignment(w http.ResponseWriter, r *http.Request) {
 		DueAt     time.Time `json:"due_at"`
 		MaxScore  int       `json:"max_score"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	files, err := decodeAssignmentRequest(r, &req)
+	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	item, err := s.store.CreateAssignment(r.Context(), user, req.StudentID, req.Title, req.Subject, req.Topic, req.Body, req.DueAt, req.MaxScore)
+	item, err := s.store.CreateAssignment(r.Context(), user, req.StudentID, req.Title, req.Subject, req.Topic, req.Body, req.DueAt, req.MaxScore, files...)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -532,13 +642,19 @@ func (s *Server) submitAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Answer string `json:"answer"`
+		Answer                     string `json:"answer"`
+		ExpectedSubmissionRevision *int64 `json:"expected_submission_revision"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
+	files, err := decodeAssignmentRequest(r, &req)
+	if err != nil {
 		WriteError(w, err)
 		return
 	}
-	item, err := s.store.SubmitAssignment(r.Context(), user, chi.URLParam(r, "assignmentID"), req.Answer)
+	if req.ExpectedSubmissionRevision == nil {
+		WriteError(w, ErrBadRequest)
+		return
+	}
+	item, err := s.store.SubmitAssignmentAtRevision(r.Context(), user, chi.URLParam(r, "assignmentID"), req.Answer, *req.ExpectedSubmissionRevision, files...)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -553,19 +669,20 @@ func (s *Server) gradeAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Score    *int   `json:"score"`
-		Feedback string `json:"feedback"`
-		Revision bool   `json:"revision"`
+		Score                      *int   `json:"score"`
+		Feedback                   string `json:"feedback"`
+		Revision                   bool   `json:"revision"`
+		ExpectedSubmissionRevision *int64 `json:"expected_submission_revision"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		WriteError(w, err)
 		return
 	}
-	if req.Score == nil {
+	if req.Score == nil || req.ExpectedSubmissionRevision == nil || *req.ExpectedSubmissionRevision <= 0 {
 		WriteError(w, ErrBadRequest)
 		return
 	}
-	item, err := s.store.GradeAssignment(r.Context(), user, chi.URLParam(r, "assignmentID"), *req.Score, req.Feedback, req.Revision)
+	item, err := s.store.GradeAssignmentAtRevision(r.Context(), user, chi.URLParam(r, "assignmentID"), *req.Score, req.Feedback, req.Revision, *req.ExpectedSubmissionRevision)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -618,22 +735,27 @@ func (s *Server) markAllNotificationsRead(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+type sessionUserKey struct{}
+
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie(store.SessionCookieName); err == nil {
 			user, err := s.store.UserBySessionToken(r.Context(), cookie.Value)
 			if err == nil {
-				if !s.verificationAllowed(w, r, user) {
+				if !s.verificationAllowed(w, r, user) || !s.mfaAllowed(w, r, &user) {
 					return
 				}
-				p := auth.Principal{UserID: user.ID, Email: user.Email, DisplayName: user.DisplayName, Role: user.Role}
-				next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionUserKey{}, user)))
 				return
 			}
 		}
 		p, err := s.provider.Authenticate(r)
 		if err != nil {
 			s.log.Info("authentication failed", "request_id", middleware.GetReqID(r.Context()))
+			WriteError(w, ErrUnauthorized)
+			return
+		}
+		if s.cfg.RequirePrivilegedMFA && p.Role.Privileged() {
 			WriteError(w, ErrUnauthorized)
 			return
 		}
@@ -652,17 +774,20 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 }
 
 func (s *Server) currentUser(r *http.Request) (domain.User, error) {
+	if user, ok := r.Context().Value(sessionUserKey{}).(domain.User); ok {
+		return user, nil
+	}
 	principal, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		return domain.User{}, ErrUnauthorized
 	}
 	user, err := s.store.EnsureUser(r.Context(), principal)
-	user.EmailVerificationRequired = s.cfg.RequireEmailVerification
+	s.setAuthFlags(&user)
 	return user, err
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Validate rejects insecure cookies in production. Local HTTP uses the configured value.
 		Name:     store.SessionCookieName,
 		Value:    token,
 		Path:     "/",
@@ -674,12 +799,16 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 }
 
 type dashboardResponse struct {
-	User          domain.User           `json:"user"`
-	Relations     []domain.Relation     `json:"relations"`
-	Lessons       []domain.Lesson       `json:"lessons"`
-	Assignments   []domain.Assignment   `json:"assignments"`
-	Conversations []domain.Conversation `json:"conversations"`
-	Notifications []domain.Notification `json:"notifications"`
+	ConversationListVersion string                       `json:"conversation_list_version,omitempty"`
+	NotificationSummary     *domain.NotificationSummary  `json:"notification_summary,omitempty"`
+	RosterVersion           string                       `json:"roster_version,omitempty"`
+	AssignmentSummary       *domain.DashboardAssignments `json:"assignment_summary,omitempty"`
+	User                    domain.User                  `json:"user"`
+	Relations               *[]domain.Relation           `json:"relations,omitempty"`
+	Lessons                 *[]domain.Lesson             `json:"lessons,omitempty"`
+	Assignments             *[]domain.Assignment         `json:"assignments,omitempty"`
+	Conversations           *[]domain.Conversation       `json:"conversations,omitempty"`
+	Notifications           *[]domain.Notification       `json:"notifications,omitempty"`
 }
 
 func decodeJSON(r *http.Request, target any) error {

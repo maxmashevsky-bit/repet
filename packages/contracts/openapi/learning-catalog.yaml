@@ -7,6 +7,18 @@ servers:
 security:
   - session: []
 paths:
+  /catalog/structure:
+    get:
+      summary: Get visible courses and topics for catalog selectors in one response.
+      parameters:
+        - { $ref: '#/components/parameters/AuthorID' }
+      responses:
+        '200':
+          description: Course and topic selector fields
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Structure' }
+        default: { $ref: '#/components/responses/Error' }
   /catalog/courses:
     get:
       summary: Search visible courses; authors also see their own drafts and archives.
@@ -36,27 +48,12 @@ paths:
       responses:
         '200': { description: Visible course, content: { application/json: { schema: { $ref: '#/components/schemas/Course' } } } }
         default: { $ref: '#/components/responses/Error' }
-    put:
-      summary: Author replaces course fields; does not change status or published lesson snapshots.
-      requestBody:
-        required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/CourseInput' } } }
-      responses:
-        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Course' } } } }
-        default: { $ref: '#/components/responses/Error' }
   /catalog/courses/{courseID}/publish:
     parameters: [{ $ref: '#/components/parameters/CourseID' }]
     post:
       requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
       responses:
         '200': { description: Published, content: { application/json: { schema: { $ref: '#/components/schemas/Course' } } } }
-        default: { $ref: '#/components/responses/Error' }
-  /catalog/courses/{courseID}/archive:
-    parameters: [{ $ref: '#/components/parameters/CourseID' }]
-    post:
-      requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
-      responses:
-        '200': { description: Archived and hidden from non-authors, content: { application/json: { schema: { $ref: '#/components/schemas/Course' } } } }
         default: { $ref: '#/components/responses/Error' }
   /catalog/courses/{courseID}/topics:
     parameters: [{ $ref: '#/components/parameters/CourseID' }]
@@ -76,20 +73,6 @@ paths:
       responses:
         '201': { description: Draft topic, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
         default: { $ref: '#/components/responses/Error' }
-  /catalog/topics/{topicID}:
-    parameters: [{ $ref: '#/components/parameters/TopicID' }]
-    get:
-      responses:
-        '200': { description: Visible topic, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
-        default: { $ref: '#/components/responses/Error' }
-    put:
-      summary: Author replaces topic fields; parent must be in the same course, without cycles.
-      requestBody:
-        required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/TopicInput' } } }
-      responses:
-        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
-        default: { $ref: '#/components/responses/Error' }
   /catalog/topics/{topicID}/publish:
     parameters: [{ $ref: '#/components/parameters/TopicID' }]
     post:
@@ -97,13 +80,6 @@ paths:
       requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
       responses:
         '200': { description: Published, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
-        default: { $ref: '#/components/responses/Error' }
-  /catalog/topics/{topicID}/archive:
-    parameters: [{ $ref: '#/components/parameters/TopicID' }]
-    post:
-      requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
-      responses:
-        '200': { description: Archived branch, content: { application/json: { schema: { $ref: '#/components/schemas/Topic' } } } }
         default: { $ref: '#/components/responses/Error' }
   /catalog/courses/{courseID}/lessons:
     parameters: [{ $ref: '#/components/parameters/CourseID' }]
@@ -117,7 +93,10 @@ paths:
   /catalog/lessons:
     get:
       summary: Search visible lesson content; topic filter includes descendants, no private answer keys.
+      description: With view=cards, q searches titles by default. Use search=content to match lesson text while returning the same card summaries. The default response includes complete visible lesson versions.
       parameters:
+        - { name: view, in: query, schema: { type: string, enum: [cards] } }
+        - { name: search, in: query, description: Match lesson content. Requires view=cards., schema: { type: string, enum: [content] } }
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Offset' }
         - { $ref: '#/components/parameters/Query' }
@@ -129,38 +108,48 @@ paths:
         - { name: course_id, in: query, schema: { type: string, format: uuid } }
         - { name: topic_id, in: query, schema: { type: string, format: uuid } }
       responses:
-        '200': { description: Page, content: { application/json: { schema: { $ref: '#/components/schemas/LessonPage' } } } }
+        '200': { description: Page, content: { application/json: { schema: { anyOf: [{ $ref: '#/components/schemas/LessonPage' }, { $ref: '#/components/schemas/LessonCardPage' }] } } } }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
     get:
       summary: Author sees working draft number 0; other authorized readers see current published snapshot.
+      parameters:
+        - name: view
+          in: query
+          schema: { type: string, enum: [reader, editor] }
+          description: Reader includes course title, topic path and own progress. The author-only editor response includes the draft, answer keys, catalog selectors and whether a PDF source is attached.
       responses:
-        '200': { description: Lesson without answer keys, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
+        '200':
+          description: Lesson, reader or author-only editor response
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Lesson'
+                  - $ref: '#/components/schemas/LessonReader'
+                  - $ref: '#/components/schemas/LessonEditor'
         default: { $ref: '#/components/responses/Error' }
     put:
       summary: Edit draft only; public snapshot remains unchanged until explicit publication.
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/LessonInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/LessonUpdateInput' } } }
       responses:
         '200': { description: Updated draft, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/publish:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
     post:
       summary: Atomically snapshot draft and exercises/keys, seal them and switch publication pointer.
       description: Requires published ancestors and content or exercises. Repeating unchanged publication returns 422.
-      requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { allOf: [{ $ref: '#/components/schemas/DraftGuard' }], unevaluatedProperties: false } } }
       responses:
         '200': { description: New immutable published snapshot without keys, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
-        default: { $ref: '#/components/responses/Error' }
-  /catalog/lessons/{learningLessonID}/archive:
-    parameters: [{ $ref: '#/components/parameters/LessonID' }]
-    post:
-      requestBody: { $ref: '#/components/requestBodies/EmptyAction' }
-      responses:
-        '200': { description: Archived; author retains access, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/versions:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
@@ -181,36 +170,30 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/exercises:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
-    get:
-      parameters:
-        - { $ref: '#/components/parameters/Limit' }
-        - { $ref: '#/components/parameters/Offset' }
-        - { $ref: '#/components/parameters/Query' }
-        - { $ref: '#/components/parameters/Difficulty' }
-      responses:
-        '200': { description: Public exercise fields at visible version, content: { application/json: { schema: { $ref: '#/components/schemas/ExercisePage' } } } }
-        default: { $ref: '#/components/responses/Error' }
     post:
+      description: Supply a nonce in Idempotency-Key or request_nonce. If both are sent, they must match. An exact retry returns the original result even when its revision is no longer current.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { $ref: '#/components/schemas/ExerciseRequestNonce' }
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseCreateInput' } } }
       responses:
-        '201': { description: Draft exercise without echoed key, content: { application/json: { schema: { $ref: '#/components/schemas/Exercise' } } } }
+        '201': { description: Created exercise or original receipt on replay, content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseWriteResult' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/exercises/{exerciseID}:
     parameters:
       - { $ref: '#/components/parameters/LessonID' }
       - { name: exerciseID, in: path, required: true, schema: { type: string, format: uuid } }
-    get:
-      responses:
-        '200': { description: Exercise without key, content: { application/json: { schema: { $ref: '#/components/schemas/Exercise' } } } }
-        default: { $ref: '#/components/responses/Error' }
     put:
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseInput' } } }
+        content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseUpdateInput' } } }
       responses:
-        '200': { description: Updated draft exercise without key, content: { application/json: { schema: { $ref: '#/components/schemas/Exercise' } } } }
+        '200': { description: Updated draft exercise without key, content: { application/json: { schema: { $ref: '#/components/schemas/ExerciseWriteResult' } } } }
+        '409': { $ref: '#/components/responses/DraftConflict' }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/answer-keys:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
@@ -228,11 +211,13 @@ paths:
       - { name: exerciseID, in: path, required: true, schema: { type: string, format: uuid } }
     post:
       summary: Student submits against the visible published version; keys stay private. Identical request_id replay returns the same attempt; changed payload or stale version returns 409.
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [progress] }, description: Include current progress with the submitted attempt. Requires learning_attempt_id in the request. }
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/AttemptInput' } } }
       responses:
-        '201': { description: Created or replayed attempt, content: { application/json: { schema: { $ref: '#/components/schemas/Attempt' } } } }
+        '201': { description: Created or replayed attempt, content: { application/json: { schema: { oneOf: [{ $ref: '#/components/schemas/Attempt' }, { $ref: '#/components/schemas/AttemptWithProgress' }] } } } }
         default: { $ref: '#/components/responses/Error' }
   /catalog/lessons/{learningLessonID}/attempts:
     parameters: [{ $ref: '#/components/parameters/LessonID' }]
@@ -241,6 +226,7 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Offset' }
+        - { name: kind, in: query, schema: { type: string, enum: [long_text] }, description: Restrict the page and total to written answers. }
       responses:
         '200': { description: Attempt history without keys, content: { application/json: { schema: { $ref: '#/components/schemas/AttemptPage' } } } }
         default: { $ref: '#/components/responses/Error' }
@@ -284,6 +270,9 @@ components:
       required: false
       content: { application/json: { schema: { type: object, additionalProperties: false } } }
   responses:
+    DraftConflict:
+      $ref: '#/components/responses/Error'
+      description: The draft revision is stale or a create nonce was reused with a different payload or revision.
     Error:
       description: 400 invalid input, 401 no session, 403 role forbidden, 404 missing/inaccessible, 409 conflict, 422 invalid publication state, or 500 internal error.
       content:
@@ -297,6 +286,36 @@ components:
                 required: [code, message]
                 properties: { code: { type: string }, message: { type: string } }
   schemas:
+    Structure:
+      type: object
+      required: [courses, topics]
+      properties:
+        courses: { type: array, items: { $ref: '#/components/schemas/CourseOption' } }
+        topics: { type: array, items: { $ref: '#/components/schemas/TopicOption' } }
+    LessonReader:
+      type: object
+      required: [lesson, course_title]
+      properties:
+        lesson: { $ref: '#/components/schemas/Lesson' }
+        course_title: { type: string }
+        topic_title: { type: string, description: Breadcrumb of the visible topic and its ancestors. }
+        progress: { $ref: './learning-progress.yaml#/components/schemas/Progress' }
+      additionalProperties: false
+    LessonEditor:
+      type: object
+      required: [lesson, keys, structure, has_pdf_source]
+      properties:
+        lesson: { $ref: '#/components/schemas/Lesson' }
+        keys: { type: array, items: { $ref: '#/components/schemas/AnswerKey' } }
+        structure: { $ref: '#/components/schemas/Structure' }
+        has_pdf_source: { type: boolean }
+      additionalProperties: false
+    AttemptWithProgress:
+      type: object
+      required: [attempt, progress]
+      properties:
+        attempt: { $ref: '#/components/schemas/Attempt' }
+        progress: { $ref: './learning-progress.yaml#/components/schemas/Progress' }
     CourseFields:
       type: object
       required: [title, track, grade_min, grade_max, difficulty]
@@ -311,6 +330,15 @@ components:
     CourseInput:
       allOf: [{ $ref: '#/components/schemas/CourseFields' }]
       unevaluatedProperties: false
+    CourseOption:
+      allOf:
+        - { $ref: '#/components/schemas/CourseFields' }
+        - type: object
+          required: [id, author_id, visibility, status]
+          properties:
+            id: { type: string, format: uuid }
+            author_id: { type: string, format: uuid }
+            status: { type: string, enum: [draft, published, archived] }
     Course:
       allOf:
         - { $ref: '#/components/schemas/CourseFields' }
@@ -334,6 +362,15 @@ components:
     TopicInput:
       allOf: [{ $ref: '#/components/schemas/TopicFields' }]
       unevaluatedProperties: false
+    TopicOption:
+      allOf:
+        - { $ref: '#/components/schemas/TopicFields' }
+        - type: object
+          required: [id, course_id, parent_id, position, status]
+          properties:
+            id: { type: string, format: uuid }
+            course_id: { type: string, format: uuid }
+            status: { type: string, enum: [draft, published, archived] }
     Topic:
       allOf:
         - { $ref: '#/components/schemas/TopicFields' }
@@ -381,6 +418,16 @@ components:
     LessonInput:
       allOf: [{ $ref: '#/components/schemas/LessonFields' }]
       unevaluatedProperties: false
+    DraftGuard:
+      type: object
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, minimum: 1, maximum: 2147483646, description: Draft revision the author edited or intends to publish. }
+    LessonUpdateInput:
+      allOf:
+        - { $ref: '#/components/schemas/LessonFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
+      unevaluatedProperties: false
     ExerciseFields:
       type: object
       required: [kind, prompt, difficulty]
@@ -392,7 +439,7 @@ components:
         position: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
         config: { type: object, description: Public objects only; strict per-kind schema and cross-field constraints are enforced by the exercise engine. }
         media: { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/properties/media' }
-    ExerciseInput:
+    ExerciseAuthorFields:
       allOf:
         - { $ref: '#/components/schemas/ExerciseFields' }
         - { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/definitions/variants' }
@@ -410,9 +457,37 @@ components:
           else:
             required: [answer_key]
             properties: { answer_key: { required: [answer], properties: { answer: { minLength: 1 } } } }
+    ExerciseRequestNonce:
+      type: string
+      minLength: 8
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_.:-]+$'
+    ExerciseCreateInput:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseAuthorFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
+        - type: object
+          properties:
+            request_nonce: { $ref: '#/components/schemas/ExerciseRequestNonce' }
+      unevaluatedProperties: false
+    ExerciseUpdateInput:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseAuthorFields' }
+        - { $ref: '#/components/schemas/DraftGuard' }
       unevaluatedProperties: false
     Exercise:
       $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json'
+    ExerciseWriteResult:
+      allOf:
+        - { $ref: '#/components/schemas/ExerciseFields' }
+        - { $ref: '../../../apps/web/features/exercise-engine/exercise.schema.json#/definitions/variants' }
+        - type: object
+          required: [id, options, position, draft_revision]
+          properties:
+            id: { type: string, format: uuid }
+            hint_count: { type: integer, minimum: 0, maximum: 5 }
+            draft_revision: { type: integer, minimum: 1, description: Revision committed by this write; a replay returns the same revision. }
+      unevaluatedProperties: false
     AnswerKey:
       type: object
       required: [exercise_id, answer, explanation]
@@ -434,13 +509,14 @@ components:
             published_at: { type: [string, 'null'], format: date-time }
     Lesson:
       type: object
-      required: [id, course_id, author_id, author_name, status, has_unpublished_changes, version]
+      required: [id, course_id, author_id, author_name, status, draft_revision, has_unpublished_changes, version]
       properties:
         id: { type: string, format: uuid }
         course_id: { type: string, format: uuid }
         author_id: { type: string, format: uuid }
         author_name: { type: string }
         status: { type: string, enum: [draft, published, archived] }
+        draft_revision: { type: integer, minimum: 1, description: Working draft revision for the author; published revision for other readers. }
         has_unpublished_changes: { type: boolean }
         version: { $ref: '#/components/schemas/Version' }
       additionalProperties: false
@@ -455,6 +531,26 @@ components:
       allOf: [{ $ref: '#/components/schemas/Page' }, { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Course' } } } }]
     TopicPage:
       allOf: [{ $ref: '#/components/schemas/Page' }, { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Topic' } } } }]
+    LessonCard:
+      type: object
+      required: [id, course_id, course_title, topic_id, topic_title, status, title, summary, track, grade_min, grade_max, difficulty, exercise_count]
+      properties:
+        id: { type: string, format: uuid }
+        course_id: { type: string, format: uuid }
+        course_title: { type: string }
+        topic_id: { type: string, format: uuid }
+        topic_title: { type: string }
+        status: { type: string, enum: [draft, published, archived] }
+        title: { type: string }
+        summary: { type: string }
+        track: { type: string, enum: [school, olympiad, oge, ege] }
+        grade_min: { type: integer }
+        grade_max: { type: integer }
+        difficulty: { type: integer }
+        exercise_count: { type: integer, minimum: 0 }
+      additionalProperties: false
+    LessonCardPage:
+      allOf: [{ $ref: '#/components/schemas/Page' }, { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/LessonCard' } } } }]
     LessonPage:
       allOf: [{ $ref: '#/components/schemas/Page' }, { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Lesson' } } } }]
     ExerciseAnswer:

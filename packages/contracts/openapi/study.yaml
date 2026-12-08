@@ -12,10 +12,6 @@ paths:
       summary: Tutor creates an immutable version; parent_id creates a new family version
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SpecificationInput'}}}}
       responses: {'201': {description: Created or idempotent replay}, '400': {description: Invalid input or server-owned fields}, '404': {description: Foreign collection or parent}, '409': {description: Request ID reused with different payload}}
-  /exam-specifications/{specID}:
-    parameters: [{$ref: '#/components/parameters/SpecID'}]
-    get:
-      responses: {'200': {description: Immutable configuration, content: {application/json: {schema: {$ref: '#/components/schemas/Specification'}}}}, '404': {description: Unavailable configuration}}
   /exam-specifications/{specID}/publish:
     parameters: [{$ref: '#/components/parameters/SpecID'}]
     post:
@@ -31,15 +27,15 @@ paths:
     get:
       summary: Own student history; overdue exams finalized by the server
       parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Offset'}]
-      responses: {'200': {description: 'items with id/title/attempt/deadline_at/seed, total, limit, offset'}, '403': {description: Student required}}
+      responses: {'200': {description: 'Items with id/title/attempt/deadline_at/seed, total, limit and offset. Seed is empty for exams.'}, '403': {description: Student required}}
     post:
-      summary: Start a reproducible practice or exam, or repeat mistakes from a completed session
+      summary: Start a reproducible practice or a server-selected exam, or repeat mistakes from a completed practice session.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Start'}}}}
       responses: {'201': {description: Created or replay, content: {application/json: {schema: {$ref: '#/components/schemas/Session'}}}}, '409': {description: Active session in same source or conflicting request ID}, '422': {description: Insufficient tasks or missing manual reviewer relationship}}
   /study-sessions/{sessionID}:
     parameters: [{name: sessionID, in: path, required: true, schema: {type: string, format: uuid}}]
     get:
-      summary: Own pinned state and authoritative database time; answers checked but concealed until submission
+      summary: Own pinned state and authoritative database time. Exam feedback becomes available after completion.
       responses: {'200': {description: Current state, content: {application/json: {schema: {$ref: '#/components/schemas/Session'}}}}, '404': {description: Foreign session or revoked access}}
   /study-reviews:
     get:
@@ -96,7 +92,7 @@ components:
         request_id: {type: string, format: uuid}
         specification_id: {type: string, format: uuid}
         mode: {enum: [practice, exam]}
-        seed: {type: string, maxLength: 64, pattern: '^[A-Za-z0-9-]*$', description: Empty generates a server seed; same seed and specification reproduce selection/order}
+        seed: {type: string, maxLength: 64, pattern: '^[A-Za-z0-9-]*$', description: A practice code reproduces selection and order. Exams ignore client codes and pin an independently generated variant.}
         topic: {type: string, maxLength: 400, description: Practice only}
         count: {type: integer, minimum: 0, maximum: 100, description: Practice 1-100; exam zero}
         repeat_session_id: {type: string, description: Own completed session in same specification; practice only}
@@ -106,7 +102,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         specification: {$ref: '#/components/schemas/Specification'}
-        seed: {type: string}
+        seed: {type: string, description: Reproducible practice code or an empty string for exams}
         deadline_at: {type: [string, 'null'], format: date-time}
         server_time: {type: string, format: date-time}
         points: {type: integer, minimum: 0, description: Zero during active exam; raw configured points, not an official exam score}

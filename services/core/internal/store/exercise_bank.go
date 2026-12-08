@@ -62,9 +62,16 @@ func (s *Store) ListBankExercises(ctx context.Context, actor domain.User, f doma
 	if err := ValidateBankFilter(&f); err != nil {
 		return out, err
 	}
-	return catalogJSON[domain.CatalogPage[domain.BankExercise]](ctx, s.db, `with eligible as (select b.id,b.created_at,`+bankJSON+` item`+bankFrom+`where `+bankAccess+bankWhere+`)
- select jsonb_build_object('items',coalesce(jsonb_agg(item order by created_at desc,id),'[]'::jsonb),'total',(select count(*) from eligible),'limit',$12::int,'offset',$13::int)
- from(select * from eligible order by created_at desc,id limit $12 offset $13) page`, append(bankArgs(actor, f), f.Limit, f.Offset)...)
+	return catalogJSON[domain.CatalogPage[domain.BankExercise]](ctx, s.db, `with eligible as materialized (
+ select b.id,b.created_at`+bankFrom+`where `+bankAccess+bankWhere+`
+), page as (
+ select * from eligible order by created_at desc,id limit $12 offset $13
+)
+select jsonb_build_object('items',coalesce(jsonb_agg(`+bankJSON+` order by page.created_at desc,page.id),'[]'::jsonb),
+ 'total',(select count(*) from eligible),'limit',$12::int,'offset',$13::int)
+from page join bank_exercises b on b.id=page.id join exercises e on e.id=b.exercise_id
+join lesson_versions v on v.id=e.version_id join learning_lessons l on l.id=v.lesson_id
+join users u on u.id=b.author_id`, append(bankArgs(actor, f), f.Limit, f.Offset)...)
 }
 func (s *Store) BankFacets(ctx context.Context, actor domain.User, f domain.BankFilter) (domain.BankFacets, error) {
 	if actor.Role != domain.RoleTutor {
@@ -326,7 +333,8 @@ func (s *Store) AssignBankCollection(ctx context.Context, actor domain.User, id 
 			return nil, apperr.ErrBadRequest
 		}
 		var count int
-		if err = tx.QueryRow(ctx, `select count(*) from relations where organization_id=$1 and tutor_id=$2 and student_id=any($3::uuid[]) and status='active'`, actor.OrganizationID, actor.ID, in.StudentIDs).Scan(&count); err != nil {
+		if err = tx.QueryRow(ctx, `select count(*) from (select id from relations where organization_id=$1 and tutor_id=$2
+			and student_id=any($3::uuid[]) and status='active' order by id for share) active`, actor.OrganizationID, actor.ID, in.StudentIDs).Scan(&count); err != nil {
 			return nil, err
 		}
 		if count != len(in.StudentIDs) {

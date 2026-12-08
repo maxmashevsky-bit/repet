@@ -21,9 +21,9 @@ const assignmentMaterialJSON = `case when ma.assignment_id is null then null els
  'lesson_id',ma.lesson_id,'version_id',ma.version_id,'exercise_ids',ma.exercise_keys,
  'calendar_lesson_id',ma.calendar_lesson_id,'repeat_of',ma.repeat_of,'mode',ma.mode,
  'attempt',(select ` + learningJSON + ` from learning_attempts la where la.assignment_id=a.id)) end`
-const materialAccess = `a.organization_id=$2 and a.kind='material' and a.status<>'archived'
- and (($3='student' and a.student_id=$4) or ($3='tutor' and a.tutor_id=$4))
- and exists(select 1 from relations rel where rel.tutor_id=a.tutor_id and rel.student_id=a.student_id and rel.organization_id=a.organization_id and rel.status='active')`
+const materialParticipantAccess = `a.organization_id=$2 and a.kind='material' and a.status<>'archived'
+ and (($3='student' and a.student_id=$4 and ` + assignmentVisibleToStudent + `) or ($3='tutor' and a.tutor_id=$4))`
+const materialAccess = materialParticipantAccess + ` and exists(select 1 from relations rel where ` + assignmentTeachingRelation + `)`
 
 func (s *Store) GetAssignment(ctx context.Context, actor domain.User, id string) (domain.Assignment, error) {
 	item, err := s.getAssignmentForActor(ctx, actor, id)
@@ -33,26 +33,61 @@ func (s *Store) GetAssignment(ctx context.Context, actor domain.User, id string)
 	return item, err
 }
 func (s *Store) materialAccess(ctx context.Context, actor domain.User, id string) error {
+	return checkMaterialAccess(ctx, s.db, actor, id)
+}
+
+func checkMaterialAccess(ctx context.Context, q catalogQuerier, actor domain.User, id string) error {
 	if !platform.ValidUUID(id) {
 		return apperr.ErrBadRequest
 	}
 	var found bool
-	err := s.db.QueryRow(ctx, `select true from assignments a where a.id=$1 and `+materialAccess, id, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&found)
+	err := q.QueryRow(ctx, `select true from assignments a where a.id=$1 and `+materialAccess, id, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&found)
 	return catalogError(err)
 }
+
+func lockMaterialAccess(ctx context.Context, q catalogQuerier, actor domain.User, id string) error {
+	var found bool
+	err := q.QueryRow(ctx, `select true from assignments a join relations rel on `+assignmentTeachingRelation+
+		` where a.id=$1 and `+materialParticipantAccess+` for share of rel`, id, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&found)
+	return catalogError(err)
+}
+func latestLearningRun(ctx context.Context, q catalogQuerier, actor domain.User, lessonID string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `select id::text from learning_attempts where student_id=$1 and lesson_id=$2 and assignment_id is null order by number desc limit 1`, actor.ID, lessonID).Scan(&id)
+	return id, catalogError(err)
+}
+
 func (s *Store) learningRunAccess(ctx context.Context, actor domain.User, lessonID, id string) error {
+	_, err := resolveLearningRun(ctx, s.db, actor, lessonID, id)
+	return err
+}
+
+func resolveLearningRun(ctx context.Context, q catalogQuerier, actor domain.User, lessonID, id string) (string, error) {
+	if id == "current" {
+		if err := checkLearningAccess(ctx, q, actor, lessonID); err != nil {
+			return "", err
+		}
+		var err error
+		id, err = latestLearningRun(ctx, q, actor, lessonID)
+		if err != nil {
+			return "", err
+		}
+	}
+	return id, checkLearningRunAccess(ctx, q, actor, lessonID, id)
+}
+
+func checkLearningRunAccess(ctx context.Context, q catalogQuerier, actor domain.User, lessonID, id string) error {
+	return checkRunAccess(ctx, q, actor, lessonID, id, checkMaterialAccess)
+}
+
+func lockLearningRunAccess(ctx context.Context, tx pgx.Tx, actor domain.User, lessonID, id string) error {
+	return checkRunAccess(ctx, tx, actor, lessonID, id, lockMaterialAccess)
+}
+
+func checkRunAccess(ctx context.Context, q catalogQuerier, actor domain.User, lessonID, id string,
+	checkAssignment func(context.Context, catalogQuerier, domain.User, string) error) error {
 	if actor.Role != domain.RoleStudent {
 		return apperr.ErrForbidden
-	}
-	if id == "current" {
-		if err := s.learningAccess(ctx, actor, lessonID); err != nil {
-			return err
-		}
-		var latest string
-		if err := s.db.QueryRow(ctx, `select id::text from learning_attempts where student_id=$1 and lesson_id=$2 and assignment_id is null order by number desc limit 1`, actor.ID, lessonID).Scan(&latest); err != nil {
-			return catalogError(err)
-		}
-		return s.learningRunAccess(ctx, actor, lessonID, latest)
 	}
 	if !platform.ValidUUID(id) || !platform.ValidUUID(lessonID) {
 		return apperr.ErrBadRequest
@@ -60,22 +95,22 @@ func (s *Store) learningRunAccess(ctx context.Context, actor domain.User, lesson
 	var assignmentID *string
 	var studyID *string
 	var sourceID *string
-	err := s.db.QueryRow(ctx, `select la.assignment_id::text,ss.id::text,rs.source_run_id::text from learning_attempts la left join study_sessions ss on ss.learning_attempt_id=la.id left join learning_review_sessions rs on rs.learning_attempt_id=la.id where la.id=$1 and la.lesson_id=$2 and la.student_id=$3`, id, lessonID, actor.ID).Scan(&assignmentID, &studyID, &sourceID)
+	err := q.QueryRow(ctx, `select la.assignment_id::text,ss.id::text,rs.source_run_id::text from learning_attempts la left join study_sessions ss on ss.learning_attempt_id=la.id left join learning_review_sessions rs on rs.learning_attempt_id=la.id where la.id=$1 and la.lesson_id=$2 and la.student_id=$3`, id, lessonID, actor.ID).Scan(&assignmentID, &studyID, &sourceID)
 	if err != nil {
 		return catalogError(err)
 	}
 	if assignmentID != nil {
-		return s.materialAccess(ctx, actor, *assignmentID)
+		return checkAssignment(ctx, q, actor, *assignmentID)
 	}
 	if sourceID != nil {
-		return s.learningRunAccess(ctx, actor, lessonID, *sourceID)
+		return checkRunAccess(ctx, q, actor, lessonID, *sourceID, checkAssignment)
 	}
 	if studyID != nil {
 		var found bool
-		err := s.db.QueryRow(ctx, `select true`+studySessionFrom+`where `+studySessionAccess+` and ss.id=$4`, append(catalogArgs(actor), *studyID)...).Scan(&found)
+		err := q.QueryRow(ctx, `select true`+studySessionFrom+`where `+studySessionAccess+` and ss.id=$4`, append(catalogArgs(actor), *studyID)...).Scan(&found)
 		return catalogError(err)
 	}
-	return s.learningAccess(ctx, actor, lessonID)
+	return checkLearningAccess(ctx, q, actor, lessonID)
 }
 func materialVersion(ctx context.Context, q catalogQuerier, versionID string, ids []string) (domain.LessonVersion, error) {
 	v, err := catalogJSON[domain.LessonVersion](ctx, q, `select `+catalogVersionJSON+` from lesson_versions v where v.id=$1 and v.sealed`, versionID)
@@ -225,10 +260,17 @@ func (s *Store) insertMaterialAssignment(ctx context.Context, actor domain.User,
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	var relation string
-	err = tx.QueryRow(ctx, `select id::text from relations where organization_id=$1 and tutor_id=$2 and student_id=$3 and status='active' for share`, actor.OrganizationID, actor.ID, in.StudentID).Scan(&relation)
-	if err != nil {
+	if err = lockActiveTeachingRelation(ctx, tx, actor.OrganizationID, actor.ID, in.StudentID); err != nil {
+		return out, err
+	}
+	var lessonID string
+	var protectedAssessment bool
+	if err = tx.QueryRow(ctx, `select v.lesson_id::text, exists(select 1 from html_conversions h where h.learning_lesson_id=v.lesson_id and h.protected_assessment)
+		from lesson_versions v where v.id=$1 and v.sealed`, v.ID).Scan(&lessonID, &protectedAssessment); err != nil {
 		return out, catalogError(err)
+	}
+	if protectedAssessment && in.Mode != "exam" {
+		return out, apperr.ErrInvalidState
 	}
 	if in.CalendarLessonID != "" {
 		var calendar string
@@ -247,10 +289,6 @@ func (s *Store) insertMaterialAssignment(ctx context.Context, actor domain.User,
 	if err != nil {
 		return out, err
 	}
-	var lessonID string
-	if err = tx.QueryRow(ctx, `select lesson_id::text from lesson_versions where id=$1 and sealed`, v.ID).Scan(&lessonID); err != nil {
-		return out, catalogError(err)
-	}
 	_, err = tx.Exec(ctx, `insert into material_assignments(assignment_id,lesson_id,version_id,exercise_keys,calendar_lesson_id,repeat_of,mode,request_id,request_owner,payload) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, lessonID, v.ID, ids, nullableUUID(in.CalendarLessonID), nullableUUID(parent), in.Mode, in.RequestID, actor.ID, payload)
 	if err != nil {
 		return out, catalogError(err)
@@ -258,10 +296,12 @@ func (s *Store) insertMaterialAssignment(ctx context.Context, actor domain.User,
 	if err = insertNotification(ctx, tx, actor.OrganizationID, in.StudentID, "Новое интерактивное задание", title, "/tasks/"+id, "material:"+id); err != nil {
 		return out, err
 	}
+	if err = insertAudit(ctx, tx, actor, "assignment.material_created", "assignment", id, nil); err != nil {
+		return out, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	s.recordAudit(ctx, actor, "assignment.material_created", "assignment", id, nil)
 	return s.GetAssignment(ctx, actor, id)
 }
 func (s *Store) RepeatMaterialAssignment(ctx context.Context, actor domain.User, id string, in domain.MaterialRepeatInput) (domain.Assignment, error) {
@@ -312,6 +352,9 @@ func (s *Store) StartMaterialAssignment(ctx context.Context, actor domain.User, 
 	if err = lockLearning(ctx, tx, actor.ID); err != nil {
 		return out, err
 	}
+	if err = lockMaterialAccess(ctx, tx, actor, id); err != nil {
+		return out, err
+	}
 	payload, _ := json.Marshal(map[string]string{"assignment_id": id})
 	runID, err := learningReplay(ctx, tx, actor.ID, in.RequestID, "start", payload)
 	if err != nil {
@@ -328,6 +371,9 @@ func (s *Store) StartMaterialAssignment(ctx context.Context, actor domain.User, 
 				return out, apperr.ErrInvalidState
 			}
 			err = tx.QueryRow(ctx, `insert into learning_attempts(lesson_id,version_id,student_id,number,mode,assignment_id) values($1,$2,$3,(select coalesce(max(number),0)+1 from learning_attempts where student_id=$3 and lesson_id=$1),$4,$5) returning id::text`, item.Material.LessonID, item.Material.VersionID, actor.ID, item.Material.Mode, id).Scan(&runID)
+			if err == nil {
+				err = insertAudit(ctx, tx, actor, "assignment.material_started", "learning_attempt", runID, nil)
+			}
 		}
 		if err != nil {
 			return out, err
@@ -339,7 +385,7 @@ func (s *Store) StartMaterialAssignment(ctx context.Context, actor domain.User, 
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return s.GetLearningState(ctx, actor, item.Material.LessonID, runID)
+	return s.getLearningSnapshot(ctx, actor, item.Material.LessonID, runID, in.ProgressOnly)
 }
 func (s *Store) MaterialResults(ctx context.Context, actor domain.User, id string, f domain.CatalogFilter) (domain.MaterialResults, error) {
 	var out domain.MaterialResults
@@ -369,16 +415,17 @@ func (s *Store) MaterialResults(ctx context.Context, actor domain.User, id strin
 		student := actor
 		student.ID = item.StudentID
 		student.Role = domain.RoleStudent
-		state, err := readLearningState(ctx, tx, student, item.Material.LessonID, item.Material.Attempt.ID)
+		state, err := readLearningSnapshot(ctx, tx, student, item.Material.LessonID, item.Material.Attempt.ID, true)
 		if err != nil {
 			return out, err
 		}
+		state.Version = &out.Version
 		out.State = &state
 		out.Stats, err = catalogJSON[[]domain.AssignmentExerciseStat](ctx, tx, `select coalesce(jsonb_agg(item),'[]'::jsonb) from(select jsonb_build_object('exercise_id',e.exercise_key,'attempts',count(*),'mistakes',case when la.mode='exam' and la.completed_at is null then 0 else count(*) filter(where ea.status='incorrect') end) item from exercise_attempts ea join exercises e on e.id=ea.exercise_id join learning_attempts la on la.id=ea.learning_attempt_id where la.id=$1 group by e.exercise_key,la.mode,la.completed_at) stats`, state.Attempt.ID)
 		if err != nil {
 			return out, err
 		}
-		out.History, err = catalogJSON[domain.CatalogPage[domain.ExerciseAttempt]](ctx, tx, `with available as(select `+attemptJSON+` item,a.created_at,a.id`+attemptFrom+` where a.learning_attempt_id=$1),page as(select item from available order by created_at desc,id desc limit $2 offset $3) select jsonb_build_object('items',coalesce((select jsonb_agg(item) from page),'[]'::jsonb),'total',(select count(*) from available),'limit',$2::int,'offset',$3::int)`, state.Attempt.ID, f.Limit, f.Offset)
+		out.History, err = learningAnswersPage(ctx, tx, state.Attempt.ID, item.StudentID, f)
 		if err != nil {
 			return out, err
 		}
@@ -437,7 +484,7 @@ func (s *Store) ListExerciseSets(ctx context.Context, actor domain.User, f domai
 	}
 	return catalogJSON[domain.CatalogPage[domain.ExerciseSet]](ctx, s.db, `with available as(select `+setJSON+` item,s.created_at,s.id from exercise_sets s where s.organization_id=$1 and s.tutor_id=$2),page as(select item from available order by created_at desc,id desc limit $3 offset $4) select jsonb_build_object('items',coalesce((select jsonb_agg(item) from page),'[]'::jsonb),'total',(select count(*) from available),'limit',$3::int,'offset',$4::int)`, actor.OrganizationID, actor.ID, f.Limit, f.Offset)
 }
-func (s *Store) SaveExerciseSet(ctx context.Context, actor domain.User, id string, in domain.ExerciseSetInput) (domain.ExerciseSet, error) {
+func (s *Store) CreateExerciseSet(ctx context.Context, actor domain.User, in domain.ExerciseSetInput) (domain.ExerciseSet, error) {
 	var out domain.ExerciseSet
 	if actor.Role != domain.RoleTutor {
 		return out, apperr.ErrForbidden
@@ -445,20 +492,12 @@ func (s *Store) SaveExerciseSet(ctx context.Context, actor domain.User, id strin
 	if strings.TrimSpace(in.Title) == "" || len(in.Title) > 180 {
 		return out, apperr.ErrBadRequest
 	}
-	if id != "" {
-		if _, err := s.getExerciseSet(ctx, actor, id); err != nil {
-			return out, err
-		}
-	}
 	v, ids, err := s.assignmentSource(ctx, actor, in.LessonID, "", in.ExerciseIDs)
 	if err != nil {
 		return out, err
 	}
-	if id == "" {
-		err = s.db.QueryRow(ctx, `insert into exercise_sets(organization_id,tutor_id,title,lesson_id,version_id,exercise_keys) values($1,$2,$3,$4,$5,$6) returning id::text`, actor.OrganizationID, actor.ID, strings.TrimSpace(in.Title), in.LessonID, v.ID, ids).Scan(&id)
-	} else {
-		_, err = s.db.Exec(ctx, `update exercise_sets set title=$1,lesson_id=$2,version_id=$3,exercise_keys=$4 where id=$5 and organization_id=$6 and tutor_id=$7`, strings.TrimSpace(in.Title), in.LessonID, v.ID, ids, id, actor.OrganizationID, actor.ID)
-	}
+	var id string
+	err = s.db.QueryRow(ctx, `insert into exercise_sets(organization_id,tutor_id,title,lesson_id,version_id,exercise_keys) values($1,$2,$3,$4,$5,$6) returning id::text`, actor.OrganizationID, actor.ID, strings.TrimSpace(in.Title), in.LessonID, v.ID, ids).Scan(&id)
 	if err != nil {
 		return out, err
 	}

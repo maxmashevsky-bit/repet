@@ -12,5 +12,9 @@ export type AnalyticsQuery = { from: string; to: string; topic_offset: number; e
 export const analyticsApi = {
   students: (offset = 0, signal?: AbortSignal) => request<CatalogPage<AnalyticsStudent>>(`/api/v1/learning-analytics/students?limit=20&offset=${offset}`, { signal }),
   report: (studentID: string, query: AnalyticsQuery, signal?: AbortSignal) => request<unknown>(`/api/v1/learning-analytics/${encodeURIComponent(studentID)}?${new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]))}`, { signal }),
+  page: (studentID: string, { from, to }: AnalyticsQuery, section: "topics" | "exams", offset: number, signal: AbortSignal) => {
+    const query = new URLSearchParams({ from, to, section, [section === "topics" ? "topic_offset" : "exam_offset"]: String(offset) });
+    return request<unknown>(`/api/v1/learning-analytics/${encodeURIComponent(studentID)}?${query}`, { signal });
+  },
   repeat: (studentID: string, input: { request_id: string; run_id: string; topic_key: string; due_at: string }) => request<Assignment>(`/api/v1/learning-analytics/${encodeURIComponent(studentID)}/repeat`, { method: "POST", body: JSON.stringify(input) })
 };

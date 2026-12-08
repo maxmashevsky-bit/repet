@@ -33,7 +33,8 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	if err := store.Migrate(t.Context(), pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), store.New(pool), auth.DevProvider{Enabled: false}))
+	st := store.New(pool)
+	server := httptest.NewServer(NewServer(config.Config{CORSAllowedOrigins: []string{"http://example.test"}, RequestBodyLimitByte: 1 << 20}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{Enabled: false}))
 	defer server.Close()
 	client := server.Client()
 	unique, err := platform.NewUUID()
@@ -89,8 +90,18 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	}
 	register := func(prefix string, role domain.Role) (domain.User, *http.Cookie) {
 		t.Helper()
-		status, payload, cookie := post("/api/v1/auth/register", map[string]any{"display_name": prefix, "email": prefix + unique + "@example.test", "password": "password123", "role": role, "accept_terms": true}, nil)
-		if status != http.StatusCreated || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+		email := prefix + unique + "@example.test"
+		path, want := "/api/v1/auth/register", http.StatusCreated
+		body := map[string]any{"email": email, "password": "password123"}
+		if role == domain.RoleTutor {
+			fixtureTutor(t, st, email, prefix, "password123")
+			path, want = "/api/v1/auth/login", http.StatusOK
+		} else {
+			body["display_name"] = prefix
+			body["accept_terms"] = true
+		}
+		status, payload, cookie := post(path, body, nil)
+		if status != want || cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 			t.Fatalf("register %s: %d %s", prefix, status, payload)
 		}
 		var envelope struct {
@@ -126,6 +137,27 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	tutor, tutorCookie := register("tutor", domain.RoleTutor)
 	student, studentCookie := register("student", domain.RoleStudent)
 	_, otherCookie := register("other", domain.RoleStudent)
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/dashboard?include=notifications", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(tutorCookie)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var summary map[string]json.RawMessage
+	if err := json.NewDecoder(res.Body).Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK || len(summary) != 2 || summary["user"] == nil || summary["notifications"] == nil {
+		t.Fatalf("partial dashboard: %d %v", res.StatusCode, summary)
+	}
+	if status := get("/api/v1/dashboard?include=notifications,unknown", tutorCookie); status != http.StatusBadRequest {
+		t.Fatalf("unknown dashboard section status %d", status)
+	}
 	if status := get("/api/v1/dashboard", nil); status != http.StatusUnauthorized {
 		t.Fatalf("anonymous dashboard status %d", status)
 	}
@@ -165,13 +197,10 @@ func TestHTTPAuthorizationPostgres(t *testing.T) {
 	if err := json.Unmarshal(payload, &lesson); err != nil {
 		t.Fatal(err)
 	}
-	if status := get("/api/v1/lessons/"+lesson.ID, studentCookie); status != http.StatusOK {
-		t.Fatalf("student lesson status %d", status)
+	if status := get("/api/v1/lessons/"+lesson.ID+"/workflow", tutorCookie); status != http.StatusOK {
+		t.Fatalf("tutor lesson workflow status %d", status)
 	}
-	if status := get("/api/v1/lessons/"+lesson.ID, otherCookie); status != http.StatusNotFound {
-		t.Fatalf("foreign lesson status %d", status)
-	}
-	if status := get("/api/v1/lessons/not-a-uuid", tutorCookie); status != http.StatusBadRequest {
+	if status := get("/api/v1/lessons/not-a-uuid/workflow", tutorCookie); status != http.StatusBadRequest {
 		t.Fatalf("invalid lesson ID status %d", status)
 	}
 	if status, _, _ := post("/api/v1/profile", map[string]any{"display_name": "Changed", "timezone": "Europe/Moscow", "locale": "ru", "role": "admin"}, tutorCookie); status != http.StatusBadRequest {

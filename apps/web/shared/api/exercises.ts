@@ -11,7 +11,7 @@ export type ExerciseAttempt = {
 
 const base = (lessonID: string) => `/api/v1/catalog/lessons/${encodeURIComponent(lessonID)}`;
 export const exerciseApi = {
-  submit: (lessonID: string, versionID: string, exerciseID: string, answer: ExerciseAnswer, requestID: string, learningID?: string) => request<unknown>(`${base(lessonID)}/exercises/${encodeURIComponent(exerciseID)}/attempts`, { method: "POST", body: JSON.stringify({ version_id: versionID, request_id: requestID, answer, ...(learningID ? { learning_attempt_id: learningID } : {}) }) }),
-  attempts: (lessonID: string, offset: number, signal?: AbortSignal) => request<unknown>(`${base(lessonID)}/attempts?limit=100&offset=${offset}`, { signal }),
+  submit: (lessonID: string, versionID: string, exerciseID: string, answer: ExerciseAnswer, requestID: string, learningID?: string, view?: "progress") => request<unknown>(`${base(lessonID)}/exercises/${encodeURIComponent(exerciseID)}/attempts${view ? "?view=progress" : ""}`, { method: "POST", body: JSON.stringify({ version_id: versionID, request_id: requestID, answer, ...(learningID ? { learning_attempt_id: learningID } : {}) }) }),
+  writtenAttempts: (lessonID: string, offset: number, limit: number, signal?: AbortSignal) => request<unknown>(`${base(lessonID)}/attempts?kind=long_text&limit=${limit}&offset=${offset}`, { signal }),
   review: (lessonID: string, attemptID: string, status: "correct" | "incorrect", feedback: string) => request<unknown>(`${base(lessonID)}/attempts/${encodeURIComponent(attemptID)}/review`, { method: "PUT", body: JSON.stringify({ status, feedback }) })
 };

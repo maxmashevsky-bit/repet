@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseLearningState, newerLearningState } from "../features/exercise-engine/learning-schema.ts";
+import { parseInitialLearningProgress, parseLearningState, newerLearningState } from "../features/exercise-engine/learning-schema.ts";
 
 const id="00000000-0000-4000-8000-000000000001";
 const date="2026-10-20T10:00:00Z";
@@ -22,6 +22,16 @@ test("late progress responses cannot erase answers, hints or completion",()=>{
  const finished=structuredClone(current);finished.attempt.completed_at=date;finished.attempt.status="completed";
  assert.equal(newerLearningState(finished,current),finished);
  const fresh=structuredClone(current);fresh.answers[0].attempt_number=2;assert.equal(newerLearningState(current,fresh),fresh);
+});
+test("compact progress uses only the matching pinned version",()=>{
+ const {version,...progress}=fixture();
+ const initial=parseInitialLearningProgress(progress,version);
+ const next=parseLearningState(progress,initial.version);
+ assert.equal(next.version,initial.version);
+ assert.equal(next.answers[0].status,"incorrect");
+ assert.throws(()=>parseLearningState(progress));
+ assert.throws(()=>parseLearningState(progress,{...initial.version,id:"00000000-0000-4000-8000-000000000002"}));
+ assert.throws(()=>parseInitialLearningProgress(progress,{...version,exercises:[{...version.exercises[0],answer_key:"secret"}]}));
 });
 test("assigned progress validates its resource identity without changing ordinary progress",()=>{
  const v=fixture();v.attempt.assignment_id=id;

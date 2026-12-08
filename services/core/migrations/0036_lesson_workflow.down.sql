@@ -1,0 +1,11 @@
+drop index lessons_topic_due_idx;
+drop index lessons_homework_due_idx;
+alter table lessons
+  drop constraint lesson_finish_check,
+  drop constraint lesson_homework_check,
+  drop column workflow_revision,
+  drop column homework_due_at,
+  drop column homework_sent_at,
+  drop column session_topic,
+  drop column actual_finished_at,
+  drop column actual_started_at;

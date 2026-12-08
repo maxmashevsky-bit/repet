@@ -11,6 +11,9 @@ export type User = {
   created_at: string;
   email_verified?: boolean;
   email_verification_required?: boolean;
+  mfa_available?: boolean;
+  mfa_enabled?: boolean;
+  mfa_setup_required?: boolean;
 };
 
 export type Relation = {
@@ -54,11 +57,31 @@ export type Message = {
   created_at: string;
 };
 
+export type MessageReferenceUpdate = { id: string; attachment: ChatAttachment };
+export type ConversationMessages = { messages: Message[]; references?: MessageReferenceUpdate[] };
+export type ChatUpdates = {
+  list_version: string;
+  conversations?: Conversation[];
+  thread?: ConversationMessages;
+  notification_summary: NotificationSummary;
+};
+
 export type ChatFile = { id:string;filename:string;content_type:string;size_bytes:number };
 export type ChatAttachment = { kind:"file"|"assignment"|"lesson";id?:string;title?:string;available:boolean;file?:ChatFile };
 export type MessageAttachmentInput = { file_id?:string;assignment_id?:string;lesson_id?:string };
 
+export type AssignmentFile = {
+  id: string;
+  filename: string;
+  content_type: "application/pdf" | "image/jpeg" | "image/png";
+  size: number;
+  sha256: string;
+  source_sha256?: string;
+  purpose: "condition" | "submission";
+};
+
 export type Assignment = {
+  files?: AssignmentFile[];
   html?: {lesson_id:string;version_id:string};
   kind: "text" | "material";
   material?: {
@@ -80,6 +103,8 @@ export type Assignment = {
   score?: number;
   feedback: string;
   answer: string;
+  submission_revision: number;
+  read_only?: boolean;
   created_at: string;
 };
 
@@ -92,11 +117,38 @@ export type NotificationItem = {
   created_at: string;
 };
 
+export type NotificationSummary = { unread: number; version: string };
+
+export type WorkspaceUpdates = {
+  user: User;
+  notification_summary: NotificationSummary;
+  roster_version?: string;
+  relations?: Relation[];
+  conversations?: Conversation[];
+};
+
+export type AssignmentCard = Pick<Assignment, "id" | "kind" | "title" | "student_name" | "topic" | "status" | "due_at" | "submission_revision"> & {
+  has_html?: boolean;
+};
+
+type DashboardAssignment = Pick<Assignment, "id" | "title" | "status" | "due_at"> &
+  Partial<Pick<Assignment, "student_name" | "topic" | "max_score" | "score">> & { started?: boolean };
+
+export type DashboardAssignments = {
+  open?: DashboardAssignment;
+  checked?: DashboardAssignment;
+  review: DashboardAssignment[];
+  review_total: number;
+};
+
 export type Dashboard = {
   user: User;
   relations: Relation[];
   lessons: Lesson[];
   assignments: Assignment[];
+  assignment_summary: DashboardAssignments;
   conversations: Conversation[];
-  notifications: NotificationItem[];
+  notifications: NotificationSummary;
 };
+
+export type WorkspaceSection = Exclude<keyof Dashboard, "user">;

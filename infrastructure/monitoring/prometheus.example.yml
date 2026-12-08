@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - alerts.yml
+  - recording.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: repet-api
+    static_configs:
+      - targets: ["api:8080"]
+  - job_name: repet-host
+    static_configs:
+      - targets: ["host-exporter:9100"]

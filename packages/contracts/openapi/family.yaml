@@ -3,6 +3,25 @@ info: {title: Repet limited guardian grants, version: 1.0.0}
 servers: [{url: /api/v1}]
 security: [{session: []}]
 paths:
+  /family/billing/reauthenticate:
+    post:
+      summary: Confirm the current password for five minutes of billing access in the current web session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, format: password, minLength: 1, maxLength: 72}
+      responses:
+        '204': {description: Current session confirmed}
+        '400': {description: Invalid input}
+        '401': {description: Live session required}
+        '403': {description: Password verification failed}
+        '429': {description: Retry later}
   /family/links:
     get:
       summary: Own outgoing invitations or active accepted guardian grants; never tokens/hashes

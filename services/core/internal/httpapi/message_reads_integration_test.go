@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,7 +106,47 @@ func TestMessageReadsPostgres(t *testing.T) {
 			}
 		}
 	}
+	const rosterPath = "/api/v1/dashboard?include=relations,conversations,notification_summary&roster_version="
+	loadRoster := func(version string) dashboardResponse {
+		t.Helper()
+		var response dashboardResponse
+		call(tutorSession, "GET", rosterPath+version, nil, "", 200, &response)
+		if response.User.ID != tutor.ID || len(response.RosterVersion) != 32 || response.NotificationSummary == nil || response.Notifications != nil {
+			t.Fatalf("unexpected roster response: %+v", response)
+		}
+		return response
+	}
+	roster := loadRoster("")
+	if roster.Relations == nil || len(*roster.Relations) != 1 || roster.Conversations == nil || len(*roster.Conversations) != 1 {
+		t.Fatalf("initial roster is incomplete: %+v", roster)
+	}
+	unchanged := loadRoster(roster.RosterVersion)
+	if unchanged.Relations != nil || unchanged.Conversations != nil || unchanged.RosterVersion != roster.RosterVersion {
+		t.Fatalf("unchanged roster included its arrays: %+v", unchanged)
+	}
+	call(studentSession, "GET", rosterPath, nil, "", 403, nil)
+	call(tutorSession, "GET", "/api/v1/dashboard?include=relations&roster_version=", nil, "", 400, nil)
 	path := "/api/v1/messages/conversations/" + conv
+	pollPath := "/api/v1/messages/conversations?conversation_id=" + conv + "&list_version="
+	pollChat := func(session, version, cursor string) domain.ChatUpdates {
+		t.Helper()
+		var response domain.ChatUpdates
+		call(session, "GET", pollPath+version+cursor, nil, "", 200, &response)
+		if len(response.ListVersion) != 32 || len(response.NotificationSummary.Version) != 32 {
+			t.Fatalf("missing versions: %+v", response)
+		}
+		return response
+	}
+	initialChat := pollChat(studentSession, "", "")
+	if initialChat.Conversations == nil || len(*initialChat.Conversations) != 1 || initialChat.Thread == nil || len(initialChat.Thread.Messages) != 0 {
+		t.Fatalf("unexpected initial chat: %+v", initialChat)
+	}
+	var chatDashboard dashboardResponse
+	call(studentSession, "GET", "/api/v1/dashboard?include=conversations,notification_summary,conversation_list_version", nil, "", 200, &chatDashboard)
+	if chatDashboard.ConversationListVersion != initialChat.ListVersion || chatDashboard.Conversations == nil || chatDashboard.NotificationSummary == nil {
+		t.Fatalf("initial chat dashboard has no matching snapshot: %+v", chatDashboard)
+	}
+	call(studentSession, "GET", pollPath+"&after_sequence=-1", nil, "", 400, nil)
 	nonce := id()
 	var first, again, second domain.Message
 	call(tutorSession, "POST", path, map[string]string{"body": "Hello"}, nonce, 201, &first)
@@ -117,6 +158,43 @@ func TestMessageReadsPostgres(t *testing.T) {
 	call(tutorSession, "POST", path, map[string]string{"body": "Second"}, id(), 201, &second)
 	if second.Sequence <= first.Sequence {
 		t.Fatal("non-monotone order")
+	}
+	afterMessage := loadRoster(roster.RosterVersion)
+	if afterMessage.RosterVersion == roster.RosterVersion || afterMessage.Conversations == nil ||
+		len(*afterMessage.Conversations) != 1 || (*afterMessage.Conversations)[0].LastMessage != second.Body {
+		t.Fatalf("new message did not refresh the roster: %+v", afterMessage)
+	}
+	roster = afterMessage
+	var updates domain.ConversationMessages
+	after := "?after_sequence=" + strconv.FormatInt(first.Sequence, 10)
+	call(studentSession, "GET", path+after, nil, "", 200, &updates)
+	if len(updates.Messages) != 1 || updates.Messages[0].ID != second.ID {
+		t.Fatal("incremental history did not start after the cursor", updates)
+	}
+	chat := pollChat(studentSession, initialChat.ListVersion, "&after_sequence="+strconv.FormatInt(first.Sequence, 10))
+	if chat.ListVersion == initialChat.ListVersion || chat.Conversations == nil || (*chat.Conversations)[0].UnreadCount != 2 ||
+		chat.Thread == nil || len(chat.Thread.Messages) != 1 || chat.Thread.Messages[0].ID != second.ID {
+		t.Fatalf("missing chat changes: %+v", chat)
+	}
+	idleChat := pollChat(studentSession, chat.ListVersion, "&after_sequence="+strconv.FormatInt(second.Sequence, 10))
+	if idleChat.ListVersion != chat.ListVersion || idleChat.Conversations != nil || idleChat.Thread == nil || len(idleChat.Thread.Messages) != 0 {
+		t.Fatalf("unchanged chat included old data: %+v", idleChat)
+	}
+	foreignChat := pollChat(peerSession, "", "")
+	if foreignChat.Thread != nil || foreignChat.Conversations == nil || len(*foreignChat.Conversations) != 0 {
+		t.Fatalf("foreign chat leaked data: %+v", foreignChat)
+	}
+	call(studentSession, "GET", path+"?before_sequence="+strconv.FormatInt(second.Sequence, 10), nil, "", 200, &updates)
+	if len(updates.Messages) != 1 || updates.Messages[0].ID != first.ID {
+		t.Fatal("older history included the cursor or a later message", updates)
+	}
+	call(studentSession, "GET", path+"?after_sequence="+strconv.FormatInt(second.Sequence, 10), nil, "", 200, &updates)
+	if len(updates.Messages) != 0 {
+		t.Fatal("empty update included existing messages", updates)
+	}
+	call(peerSession, "GET", path+after, nil, "", 404, nil)
+	for _, invalid := range []string{"?after_sequence=-1", "?before_sequence=0", "?after_sequence=0&offset=0", "?after_sequence=1&after_sequence=2"} {
+		call(studentSession, "GET", path+invalid, nil, "", 400, nil)
 	}
 	var list struct {
 		Items []domain.Conversation `json:"conversations"`
@@ -136,6 +214,10 @@ func TestMessageReadsPostgres(t *testing.T) {
 	call(studentSession, "POST", readPath, map[string]string{"through_message_id": first.ID}, "", 200, &result)
 	if result.Unread != 1 {
 		t.Fatal("read consumed unseen message", result)
+	}
+	afterChatRead := pollChat(studentSession, chat.ListVersion, "&after_sequence="+strconv.FormatInt(second.Sequence, 10))
+	if afterChatRead.ListVersion == chat.ListVersion || afterChatRead.Conversations == nil || (*afterChatRead.Conversations)[0].UnreadCount != 1 {
+		t.Fatalf("read cursor did not update chat list: %+v", afterChatRead)
 	}
 	call(studentSession, "POST", readPath, map[string]string{"through_message_id": second.ID}, "", 200, &result)
 	if result.Unread != 0 {
@@ -195,8 +277,34 @@ func TestMessageReadsPostgres(t *testing.T) {
 	if _, err = pool.Exec(t.Context(), `insert into message_read_cursors(conversation_id,user_id,last_sequence)values($1,$2,$3)`, conv, peer.ID, first.Sequence); err == nil {
 		t.Fatal("DB allowed foreign read cursor")
 	}
-	if _, err = pool.Exec(t.Context(), `update relations set status='ended' where id=$1`, relation.ID); err != nil {
-		t.Fatal(err)
+	var incoming domain.Message
+	call(studentSession, "POST", path, map[string]string{"body": "Incoming to tutor"}, id(), 201, &incoming)
+	roster = loadRoster(roster.RosterVersion)
+	if roster.Conversations == nil {
+		t.Fatal("incoming message did not refresh roster")
+	}
+	call(tutorSession, "POST", readPath, map[string]string{"through_message_id": incoming.ID}, "", 200, &result)
+	afterRead := loadRoster(roster.RosterVersion)
+	if afterRead.RosterVersion == roster.RosterVersion || afterRead.Conversations == nil {
+		t.Fatal("cursor advance did not refresh roster")
+	}
+	for _, conversation := range *afterRead.Conversations {
+		if conversation.ID == conv && conversation.UnreadCount != 0 {
+			t.Fatal("updated roster contains stale unread count", conversation)
+		}
+	}
+	endPath := "/api/v1/relations/" + relation.ID + "/end"
+	call(peerSession, "POST", endPath, nil, "", 404, nil)
+	call(adminSession, "POST", endPath, nil, "", 403, nil)
+	call(studentSession, "POST", endPath, nil, "", 204, nil)
+	afterEnd := loadRoster(afterRead.RosterVersion)
+	if afterEnd.RosterVersion == afterRead.RosterVersion || afterEnd.Conversations == nil ||
+		len(*afterEnd.Conversations) != 1 || (*afterEnd.Conversations)[0].ID == conv {
+		t.Fatal("ended relation did not refresh roster", afterEnd)
+	}
+	endedChat := pollChat(studentSession, afterChatRead.ListVersion, "")
+	if endedChat.Thread != nil || endedChat.Conversations == nil || len(*endedChat.Conversations) != 0 {
+		t.Fatalf("ended chat still accessible: %+v", endedChat)
 	}
 	call(studentSession, "GET", path, nil, "", 404, nil)
 	call(studentSession, "POST", readPath, map[string]string{"through_message_id": lateID}, "", 404, nil)
@@ -205,4 +313,37 @@ func TestMessageReadsPostgres(t *testing.T) {
 	if len(list.Items) != 0 {
 		t.Fatal("ended conversation still listed", list)
 	}
+
+	t.Run("notification summary counts all unread and versions the visible entries", func(t *testing.T) {
+		const summaryPath = "/api/v1/dashboard?include=notification_summary"
+		loadSummary := func(session string) domain.NotificationSummary {
+			t.Helper()
+			var response dashboardResponse
+			call(session, "GET", summaryPath, nil, "", 200, &response)
+			if response.NotificationSummary == nil || response.Notifications != nil {
+				t.Fatalf("expected summary only: %+v", response)
+			}
+			return *response.NotificationSummary
+		}
+		before := loadSummary(tutorSession)
+		other := loadSummary(studentSession)
+		if _, err := pool.Exec(t.Context(), `insert into notifications(id,organization_id,user_id,title,body,href,idempotency_key,created_at)
+			select gen_random_uuid(),$1,$2,'Fixture','Notification','/tasks','summary-test-'||n,now()+n*interval '1 second'
+			from generate_series(1,35) n`, tutor.OrganizationID, tutor.ID); err != nil {
+			t.Fatal(err)
+		}
+		unread := loadSummary(tutorSession)
+		if unread.Unread != before.Unread+35 || unread.Version == before.Version || loadSummary(studentSession) != other {
+			t.Fatalf("unexpected notification summary: before=%+v after=%+v", before, unread)
+		}
+		items, err := st.ListNotifications(t.Context(), tutor)
+		if err != nil || len(items) != 30 {
+			t.Fatal(err, items)
+		}
+		call(tutorSession, "POST", "/api/v1/notifications/"+items[0].ID+"/read", nil, "", 200, nil)
+		after := loadSummary(tutorSession)
+		if after.Unread != unread.Unread-1 || after.Version == unread.Version {
+			t.Fatalf("marking a visible notification did not update both fields: %+v", after)
+		}
+	})
 }

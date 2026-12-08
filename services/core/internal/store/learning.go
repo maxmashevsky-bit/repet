@@ -35,11 +35,19 @@ func learningEvent(ctx context.Context, tx pgx.Tx, studentID, requestID, runID, 
 	return err
 }
 func (s *Store) learningAccess(ctx context.Context, actor domain.User, lessonID string) error {
+	return checkLearningAccess(ctx, s.db, actor, lessonID)
+}
+
+func checkLearningAccess(ctx context.Context, q catalogQuerier, actor domain.User, lessonID string) error {
 	if actor.Role != domain.RoleStudent {
 		return apperr.ErrForbidden
 	}
-	_, err := s.GetLearningLesson(ctx, actor, lessonID)
-	return err
+	if !platform.ValidUUID(lessonID) {
+		return apperr.ErrBadRequest
+	}
+	var found bool
+	err := q.QueryRow(ctx, `select true`+catalogLessonFrom+`where `+catalogLessonAccess+` and v.id=l.published_version_id and l.id=$4`, append(catalogArgs(actor), lessonID)...).Scan(&found)
+	return catalogError(err)
 }
 func ensureLearning(ctx context.Context, tx pgx.Tx, actor domain.User, lessonID, versionID string, restart bool, mode string) (string, error) {
 	var id string
@@ -132,29 +140,37 @@ const learningJSON = `jsonb_build_object('id',la.id,'lesson_id',la.lesson_id,'ve
  'incorrect_attempts',case when la.mode='exam' and la.completed_at is null then 0 else (select count(*) from exercise_attempts where learning_attempt_id=la.id and status='incorrect') end)`
 
 func (s *Store) GetLearningState(ctx context.Context, actor domain.User, lessonID, id string) (domain.LearningState, error) {
+	return s.getLearningSnapshot(ctx, actor, lessonID, id, false)
+}
+
+func (s *Store) GetLearningProgress(ctx context.Context, actor domain.User, lessonID, id string) (domain.LearningState, error) {
+	return s.getLearningSnapshot(ctx, actor, lessonID, id, true)
+}
+
+func (s *Store) getLearningSnapshot(ctx context.Context, actor domain.User, lessonID, id string, progressOnly bool) (domain.LearningState, error) {
 	var out domain.LearningState
-	if err := s.learningRunAccess(ctx, actor, lessonID, id); err != nil {
-		return out, err
-	}
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return out, err
 	}
 	defer tx.Rollback(ctx)
-	out, err = readLearningState(ctx, tx, actor, lessonID, id)
+	id, err = resolveLearningRun(ctx, tx, actor, lessonID, id)
+	if err != nil {
+		return out, err
+	}
+	out, err = readLearningSnapshot(ctx, tx, actor, lessonID, id, progressOnly)
 	if err != nil {
 		return out, err
 	}
 	return out, tx.Commit(ctx)
 }
 func readLearningState(ctx context.Context, tx catalogQuerier, actor domain.User, lessonID, id string) (domain.LearningState, error) {
+	return readLearningSnapshot(ctx, tx, actor, lessonID, id, false)
+}
+
+func readLearningSnapshot(ctx context.Context, tx catalogQuerier, actor domain.User, lessonID, id string, progressOnly bool) (domain.LearningState, error) {
 	var out domain.LearningState
 	var err error
-	if id == "current" {
-		if err := tx.QueryRow(ctx, `select id::text from learning_attempts where student_id=$1 and lesson_id=$2 and assignment_id is null order by number desc limit 1`, actor.ID, lessonID).Scan(&id); err != nil {
-			return out, catalogError(err)
-		}
-	}
 	if !platform.ValidUUID(id) {
 		return out, apperr.ErrBadRequest
 	}
@@ -162,35 +178,54 @@ func readLearningState(ctx context.Context, tx catalogQuerier, actor domain.User
 	if err != nil {
 		return out, err
 	}
-	out.Version, err = catalogJSON[domain.LessonVersion](ctx, tx, `select `+catalogVersionJSON+` from lesson_versions v where v.id=$1 and v.lesson_id=$2 and v.sealed`, out.Attempt.VersionID, lessonID)
-	if err == nil && out.Attempt.AssignmentID != nil {
-		var ids []string
-		if err = tx.QueryRow(ctx, `select exercise_keys from material_assignments where assignment_id=$1`, *out.Attempt.AssignmentID).Scan(&ids); err != nil {
+	if !progressOnly {
+		version, err := readRunVersion(ctx, tx, out.Attempt)
+		if err != nil {
 			return out, err
 		}
-		out.Version, err = materialVersion(ctx, tx, out.Attempt.VersionID, ids)
-	}
-	if err == nil && out.Attempt.AssignmentID == nil {
-		var ids []string
-		e := tx.QueryRow(ctx, `select exercise_keys from study_sessions where learning_attempt_id=$1 union all select exercise_keys from learning_review_sessions where learning_attempt_id=$1`, id).Scan(&ids)
-		if e == nil {
-			out.Version, err = materialVersion(ctx, tx, out.Attempt.VersionID, ids)
-		} else if !errors.Is(e, pgx.ErrNoRows) {
-			return out, e
-		}
-	}
-	if err != nil {
-		return out, err
+		out.Version = &version
 	}
 	out.Answers, err = catalogJSON[[]domain.ExerciseAttempt](ctx, tx, `select coalesce(jsonb_agg(item),'[]'::jsonb) from(select distinct on(e.exercise_key) `+attemptJSON+` item`+attemptFrom+`where a.learning_attempt_id=$1 and a.student_id=$2 order by e.exercise_key,a.attempt_number desc) latest`, id, actor.ID)
 	if err != nil {
 		return out, err
+	}
+	if out.Attempt.Mode == "exam" && out.Attempt.CompletedAt == nil {
+		out.Hints = []domain.LearningHint{}
+		return out, nil
 	}
 	out.Hints, err = catalogJSON[[]domain.LearningHint](ctx, tx, `select coalesce(jsonb_agg(jsonb_build_object('exercise_id',e.exercise_key,'number',h.number,'text',k.hints->>(h.number-1),'revealed_at',h.revealed_at) order by h.number),'[]'::jsonb) from learning_hints h join exercises e on e.id=h.exercise_id join exercise_answer_keys k on k.exercise_id=e.id where h.learning_attempt_id=$1`, id)
 	if err != nil {
 		return out, err
 	}
 	return out, nil
+}
+
+func readRunVersion(ctx context.Context, q catalogQuerier, attempt domain.LearningAttempt) (domain.LessonVersion, error) {
+	var ids []string
+	if attempt.AssignmentID != nil {
+		if err := q.QueryRow(ctx, `select exercise_keys from material_assignments where assignment_id=$1`, *attempt.AssignmentID).Scan(&ids); err != nil {
+			return domain.LessonVersion{}, catalogError(err)
+		}
+		return materialVersion(ctx, q, attempt.VersionID, ids)
+	}
+	var timed bool
+	err := q.QueryRow(ctx, `select exercise_keys,deadline_at is not null from study_sessions where learning_attempt_id=$1 union all
+		select exercise_keys,false from learning_review_sessions where learning_attempt_id=$1`, attempt.ID).Scan(&ids, &timed)
+	if err == nil {
+		version, err := materialVersion(ctx, q, attempt.VersionID, ids)
+		if timed && attempt.CompletedAt == nil {
+			version.Content = ""
+			version.Example = nil
+			for i := range version.Exercises {
+				version.Exercises[i].HintCount = 0
+			}
+		}
+		return version, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.LessonVersion{}, err
+	}
+	return catalogJSON[domain.LessonVersion](ctx, q, `select `+catalogVersionJSON+` from lesson_versions v where v.id=$1 and v.lesson_id=$2 and v.sealed`, attempt.VersionID, attempt.LessonID)
 }
 func (s *Store) ListLearningAttempts(ctx context.Context, actor domain.User, lessonID string, f domain.CatalogFilter) (domain.CatalogPage[domain.LearningAttempt], error) {
 	var out domain.CatalogPage[domain.LearningAttempt]
@@ -200,7 +235,12 @@ func (s *Store) ListLearningAttempts(ctx context.Context, actor domain.User, les
 	if err := ValidateCatalogFilter(&f); err != nil {
 		return out, err
 	}
-	return catalogJSON[domain.CatalogPage[domain.LearningAttempt]](ctx, s.db, `with available as(select `+learningJSON+` item,la.number from learning_attempts la where student_id=$1 and lesson_id=$2 and assignment_id is null),page as(select item from available order by number desc limit $3 offset $4) select jsonb_build_object('items',coalesce((select jsonb_agg(item) from page),'[]'::jsonb),'total',(select count(*) from available),'limit',$3::int,'offset',$4::int)`, actor.ID, lessonID, f.Limit, f.Offset)
+	return catalogJSON[domain.CatalogPage[domain.LearningAttempt]](ctx, s.db, `with available as materialized (
+		select id,number from learning_attempts where student_id=$1 and lesson_id=$2 and assignment_id is null
+	), page as (select id from available order by number desc limit $3 offset $4)
+	select jsonb_build_object('items',coalesce((select jsonb_agg(`+learningJSON+` order by la.number desc)
+		from page join learning_attempts la on la.id=page.id),'[]'::jsonb),
+		'total',(select count(*) from available),'limit',$3::int,'offset',$4::int)`, actor.ID, lessonID, f.Limit, f.Offset)
 }
 
 func (s *Store) ListLearningAnswers(ctx context.Context, actor domain.User, lessonID, id string, f domain.CatalogFilter) (domain.CatalogPage[domain.ExerciseAttempt], error) {
@@ -208,21 +248,36 @@ func (s *Store) ListLearningAnswers(ctx context.Context, actor domain.User, less
 	if !platform.ValidUUID(id) {
 		return out, apperr.ErrBadRequest
 	}
-	if _, err := s.GetLearningState(ctx, actor, lessonID, id); err != nil {
-		return out, err
-	}
 	if err := ValidateCatalogFilter(&f); err != nil {
 		return out, err
 	}
-	return catalogJSON[domain.CatalogPage[domain.ExerciseAttempt]](ctx, s.db, `with available as(select `+attemptJSON+` item,a.created_at,a.id`+attemptFrom+`where a.learning_attempt_id=$1 and a.student_id=$2),page as(select item from available order by created_at desc,id desc limit $3 offset $4) select jsonb_build_object('items',coalesce((select jsonb_agg(item) from page),'[]'::jsonb),'total',(select count(*) from available),'limit',$3::int,'offset',$4::int)`, id, actor.ID, f.Limit, f.Offset)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	if err = checkLearningRunAccess(ctx, tx, actor, lessonID, id); err != nil {
+		return out, err
+	}
+	out, err = learningAnswersPage(ctx, tx, id, actor.ID, f)
+	if err != nil {
+		return out, err
+	}
+	return out, tx.Commit(ctx)
+}
+
+func learningAnswersPage(ctx context.Context, q catalogQuerier, runID, studentID string, f domain.CatalogFilter) (domain.CatalogPage[domain.ExerciseAttempt], error) {
+	return catalogJSON[domain.CatalogPage[domain.ExerciseAttempt]](ctx, q, `with available as materialized (
+		select id,created_at from exercise_attempts where learning_attempt_id=$1 and student_id=$2
+	), page as (select id from available order by created_at desc,id desc limit $3 offset $4)
+	select jsonb_build_object('items',coalesce((select jsonb_agg(`+attemptJSON+` order by a.created_at desc,a.id desc)`+attemptFrom+`
+		join page on page.id=a.id),'[]'::jsonb),
+		'total',(select count(*) from available),'limit',$3::int,'offset',$4::int)`, runID, studentID, f.Limit, f.Offset)
 }
 func (s *Store) CompleteLearning(ctx context.Context, actor domain.User, lessonID, id string, in domain.LearningActionInput) (domain.LearningState, error) {
 	var out domain.LearningState
 	if !platform.ValidUUID(id) || !platform.ValidUUID(in.RequestID) {
 		return out, apperr.ErrBadRequest
-	}
-	if err := s.learningRunAccess(ctx, actor, lessonID, id); err != nil {
-		return out, err
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -230,6 +285,9 @@ func (s *Store) CompleteLearning(ctx context.Context, actor domain.User, lessonI
 	}
 	defer tx.Rollback(ctx)
 	if err = lockLearning(ctx, tx, actor.ID); err != nil {
+		return out, err
+	}
+	if err = lockLearningRunAccess(ctx, tx, actor, lessonID, id); err != nil {
 		return out, err
 	}
 	payload, _ := json.Marshal(map[string]string{"lesson_id": lessonID, "id": id})
@@ -254,6 +312,14 @@ func (s *Store) CompleteLearning(ctx context.Context, actor domain.User, lessonI
 			if _, err = tx.Exec(ctx, `update learning_attempts set completed_at=least(clock_timestamp(),coalesce((select deadline_at from study_sessions where learning_attempt_id=$1),clock_timestamp())),player_step='results',theory_seen=true,example_seen=true where id=$1`, id); err != nil {
 				return out, err
 			}
+			if err = insertAudit(ctx, tx, actor, "learning.completed", "learning_attempt", id, nil); err != nil {
+				return out, err
+			}
+			if studyExam {
+				if err = notifyFinishedStudyReview(ctx, tx, id); err != nil {
+					return out, err
+				}
+			}
 		}
 		if err = learningEvent(ctx, tx, actor.ID, in.RequestID, id, "complete", payload); err != nil {
 			return out, err
@@ -274,15 +340,12 @@ func (s *Store) CompleteLearning(ctx context.Context, actor domain.User, lessonI
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return s.GetLearningState(ctx, actor, lessonID, id)
+	return s.getLearningSnapshot(ctx, actor, lessonID, id, in.ProgressOnly)
 }
 func (s *Store) RevealLearningHint(ctx context.Context, actor domain.User, lessonID, id, exerciseID string, in domain.LearningActionInput) (domain.LearningState, error) {
 	var out domain.LearningState
 	if !platform.ValidUUID(id) || !platform.ValidUUID(exerciseID) || !platform.ValidUUID(in.RequestID) {
 		return out, apperr.ErrBadRequest
-	}
-	if err := s.learningRunAccess(ctx, actor, lessonID, id); err != nil {
-		return out, err
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -290,6 +353,9 @@ func (s *Store) RevealLearningHint(ctx context.Context, actor domain.User, lesso
 	}
 	defer tx.Rollback(ctx)
 	if err = lockLearning(ctx, tx, actor.ID); err != nil {
+		return out, err
+	}
+	if err = lockLearningRunAccess(ctx, tx, actor, lessonID, id); err != nil {
 		return out, err
 	}
 	payload, _ := json.Marshal(map[string]string{"lesson_id": lessonID, "id": id, "exercise_id": exerciseID})
@@ -332,5 +398,5 @@ func (s *Store) RevealLearningHint(ctx context.Context, actor domain.User, lesso
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return s.GetLearningState(ctx, actor, lessonID, id)
+	return s.getLearningSnapshot(ctx, actor, lessonID, id, in.ProgressOnly)
 }

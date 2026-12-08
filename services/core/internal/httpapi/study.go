@@ -9,7 +9,6 @@ import (
 func (s *Server) studyRoutes(r chi.Router) {
 	r.Get("/api/v1/exam-specifications", s.studySpecifications)
 	r.Post("/api/v1/exam-specifications", s.studyCreateSpecification)
-	r.Get("/api/v1/exam-specifications/{specID}", s.studySpecification)
 	r.Post("/api/v1/exam-specifications/{specID}/publish", s.studySpecificationStatus("published"))
 	r.Post("/api/v1/exam-specifications/{specID}/archive", s.studySpecificationStatus("archived"))
 	r.Get("/api/v1/study-sessions", s.studyHistory)
@@ -29,15 +28,6 @@ func (s *Server) studySpecifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.store.ListExamSpecifications(r.Context(), u, f)
-	catalogRespond(w, 200, out, err)
-}
-func (s *Server) studySpecification(w http.ResponseWriter, r *http.Request) {
-	u, err := s.currentUser(r)
-	if err != nil {
-		WriteError(w, err)
-		return
-	}
-	out, err := s.store.GetExamSpecification(r.Context(), u, chi.URLParam(r, "specID"))
 	catalogRespond(w, 200, out, err)
 }
 func (s *Server) studyCreateSpecification(w http.ResponseWriter, r *http.Request) {

@@ -1,8 +1,21 @@
 name: repet
 
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+x-postgres-image: &postgres-image
+  image: ${COMPOSE_PROJECT_NAME:-repet}-local-postgres
+  build: {context: ., target: postgres}
+
+x-api-image: &api-image
+  image: ${COMPOSE_PROJECT_NAME:-repet}-local-api
+  build: {context: ., target: api}
+
 services:
   postgres:
-    image: postgres:16-alpine
+    <<: *postgres-image
+    logging: *logging
     environment:
       POSTGRES_USER: tutor
       POSTGRES_PASSWORD: tutor
@@ -18,24 +31,72 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   mailpit:
-    image: axllent/mailpit:v1.20
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+    logging: *logging
     ports:
       - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
       - "127.0.0.1:${SMTP_PORT:-1025}:1025"
 
+  db-setup:
+    <<: *postgres-image
+    entrypoint: [sh, /opt/repet/postgres/setup.sh]
+    logging: *logging
+    environment:
+      PGHOST: postgres
+      PGDATABASE: tutor_platform
+      PGUSER: tutor
+      REPET_DB_ADMIN_PASSWORD: tutor
+      REPET_DB_RUNTIME_PASSWORD: local-runtime
+      REPET_DB_MIGRATE_PASSWORD: local-migrate
+      REPET_DB_BACKUP_PASSWORD: local-backup
+      REPET_DB_RESTORE_PASSWORD: local-restore
+    volumes: ["./deploy/postgres:/opt/repet/postgres:ro"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  db-migrate:
+    <<: *api-image
+    command: ["/app/api", "-migrate-only"]
+    logging: *logging
+    environment:
+      DATABASE_URL: postgres://repet_migrate:local-migrate@postgres:5432/tutor_platform?sslmode=disable&search_path=public
+      DATABASE_MIGRATIONS_EXTERNAL: "true"
+    depends_on:
+      db-setup: {condition: service_completed_successfully}
+
   api:
-    build: ./services/core
+    <<: *api-image
+    logging: *logging
     environment:
       APP_ENV: development
       HTTP_ADDR: :8080
       HTML_PREVIEW_ADDR: :8081
       HTML_PREVIEW_PUBLIC_URL: http://html.localhost:${HTML_PREVIEW_PORT:-8081}
-      DATABASE_URL: postgres://tutor:tutor@postgres:5432/tutor_platform?sslmode=disable
+      DATABASE_URL: postgres://repet_runtime:local-runtime@postgres:5432/tutor_platform?sslmode=disable&search_path=public
+      DATABASE_MIGRATIONS_EXTERNAL: "true"
       CORS_ALLOWED_ORIGINS: http://localhost:${WEB_PORT:-3000},http://127.0.0.1:${WEB_PORT:-3000}
+      RATE_LIMIT_LOGIN_FAILURES_PER_5_MINUTES: ${RATE_LIMIT_LOGIN_FAILURES_PER_5_MINUTES:-5}
+      RATE_LIMIT_REGISTER_IP_PER_HOUR: ${RATE_LIMIT_REGISTER_IP_PER_HOUR:-5}
+      RATE_LIMIT_REGISTER_TOTAL_PER_HOUR: ${RATE_LIMIT_REGISTER_TOTAL_PER_HOUR:-60}
+      RATE_LIMIT_RESET_EMAIL_PER_HOUR: ${RATE_LIMIT_RESET_EMAIL_PER_HOUR:-3}
+      RATE_LIMIT_RESET_IP_PER_15_MINUTES: ${RATE_LIMIT_RESET_IP_PER_15_MINUTES:-10}
+      RATE_LIMIT_VERIFY_PER_MINUTE: ${RATE_LIMIT_VERIFY_PER_MINUTE:-1}
+      RATE_LIMIT_VERIFY_PER_HOUR: ${RATE_LIMIT_VERIFY_PER_HOUR:-5}
+      RATE_LIMIT_MESSAGES_PER_MINUTE: ${RATE_LIMIT_MESSAGES_PER_MINUTE:-60}
+      RATE_LIMIT_FILES_PER_MINUTE: ${RATE_LIMIT_FILES_PER_MINUTE:-10}
+      RATE_LIMIT_PDF_PER_MINUTE: ${RATE_LIMIT_PDF_PER_MINUTE:-5}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-300}
       DEV_AUTH_ENABLED: "false"
       COOKIE_SECURE: "false"
       SMTP_ADDR: mailpit:1025
       SMTP_FROM: no-reply@repet.local
+      TUTOR_APPLICATION_OWNER_EMAIL: ${TUTOR_APPLICATION_OWNER_EMAIL:-}
+      TUTOR_APPLICATION_TELEGRAM_CHAT_ID: ${TUTOR_APPLICATION_TELEGRAM_CHAT_ID:-}
+      TUTOR_APPLICATION_TELEGRAM_TOKEN: ${TUTOR_APPLICATION_TELEGRAM_TOKEN:-}
+      TELEGRAM_BRIDGE_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:-}
+      TELEGRAM_BRIDGE_SECRET_FILE: ${TELEGRAM_BRIDGE_SECRET_FILE:-}
+      TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: ${TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE:-}
+      TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE: ${TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE:-}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://127.0.0.1:${WEB_PORT:-3000}}
       REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-true}
       PDF_EXTRACTOR_URL: http://pdf-extractor:8092
@@ -44,8 +105,8 @@ services:
       - learning-objects:/private
     networks: [default, pdf-private]
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       mailpit:
         condition: service_started
       pdf-extractor:
@@ -61,8 +122,9 @@ services:
 
   pdf-extractor:
     build:
-      context: ./services/core
-      dockerfile: PDF.Dockerfile
+      context: .
+      target: pdf-extractor
+    logging: *logging
     networks: [pdf-private]
     read_only: true
     user: "10001:10001"
@@ -80,12 +142,15 @@ services:
 
   web:
     build:
-      context: ./apps/web
+      context: .
+      target: web
       args:
         HTML_PREVIEW_PUBLIC_URL: http://html.localhost:${HTML_PREVIEW_PORT:-8081}
+    logging: *logging
     environment:
       API_INTERNAL_URL: http://api:8080
       HTML_PREVIEW_PUBLIC_URL: http://html.localhost:${HTML_PREVIEW_PORT:-8081}
+      WEB_CSP_MODE: ${WEB_CSP_MODE:-report-only}
     depends_on:
       api:
         condition: service_healthy
