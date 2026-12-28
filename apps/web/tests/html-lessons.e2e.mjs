@@ -53,21 +53,17 @@ test("HTML upload, opaque-origin execution, publication, assignment snapshot and
  await page.getByRole("button",{name:"Конвертировать в упражнения",exact:true}).click();await expect(page).toHaveURL(/\/tasks\/library\/[a-f0-9-]{36}\/edit$/);const convertedID=new URL(page.url()).pathname.split("/").at(-2);const converted=await call(teacher,"GET",`/api/v1/catalog/lessons/${convertedID}`);assert.equal(converted.status,"draft");assert.equal(converted.version.exercises.length,0);assert.ok(!converted.version.content.includes("postMessage"));await call(teacher,"POST",`/api/v1/catalog/lessons/${convertedID}/publish`,{expected_revision:converted.draft_revision},422);
  const controlTitle = "Защищённая контрольная по сложению";
  const privateSource = "<!doctype html><html><head><title>Исходник</title></head><body>PRIVATE_HTML_BROWSER_SOURCE</body></html>";
- await page.goto(baseURL + "/tasks/library/html/import");
- await page.getByLabel("Формат", {exact:true}).selectOption("assessment");
- await page.getByLabel("HTML-файл", {exact:true}).setInputFiles({name:"control.html", mimeType:"text/html", buffer:Buffer.from(privateSource)});
- await page.getByLabel("Название", {exact:true}).fill(controlTitle);
- await page.getByLabel("Курс", {exact:true}).selectOption(course.id);
- await page.getByLabel("Тема", {exact:true}).selectOption(topic.id);
- await page.getByRole("checkbox", {name:"Подтверждаю право загрузить этот материал"}).check();
- await page.getByRole("button", {name:"Сохранить исходник", exact:true}).click();
- await expect(page.getByRole("heading", {name:controlTitle, exact:true})).toBeVisible();
- await expect(page.locator(".html-lesson-frame")).toHaveCount(0);
- const controlPath = new URL(page.url()).pathname;
- await page.getByRole("button", {name:"Создать черновик контрольной", exact:true}).click();
- await expect(page).toHaveURL(/\/tasks\/library\/[a-f0-9-]{36}\/edit$/);
- const controlID = new URL(page.url()).pathname.split("/").at(-2);
- const catalogPath = `/api/v1/catalog/lessons/${controlID}`;
+ const protectedSource = await call(teacher, "POST", "/api/v1/html-lessons", {
+  request_id:crypto.randomUUID(), course_id:course.id, topic_id:topic.id, title:controlTitle,
+  filename:"control.html", source:privateSource, protected_assessment:true,
+  track:"school", grade_min:5, grade_max:7, difficulty:1, rights_status:"own"
+ }, 201);
+ const sourcePath = `/api/v1/html-lessons/${protectedSource.id}`;
+ assert.equal(protectedSource.protected_assessment,true);
+ await call(teacher, "POST", `${sourcePath}/preview`, {version_id:protectedSource.version.id},422);
+ await call(student, "GET", sourcePath,null,404);
+ const control = await call(teacher,"POST",`${sourcePath}/convert`,{version_id:protectedSource.version.id},201);
+ const catalogPath = `/api/v1/catalog/lessons/${control.id}`;
  const draft = await call(teacher, "GET", catalogPath);
  const answerKey = "66/99";
  const question = await call(teacher, "POST", `${catalogPath}/exercises`, {
@@ -76,14 +72,11 @@ test("HTML upload, opaque-origin execution, publication, assignment snapshot and
   answer_key:{answer:answerKey}
  }, 201);
  await call(teacher, "POST", `${catalogPath}/publish`, {expected_revision:question.draft_revision});
- await page.goto(baseURL + controlPath);
- await page.getByLabel("Ученик для HTML-урока").selectOption(user.id);
- await page.getByLabel("Срок сдачи", {exact:true}).fill(new Date(Date.now() + 2 * 86400000).toISOString().slice(0,16));
- await page.getByRole("button", {name:"Назначить контрольную", exact:true}).click();
- const controlLink = page.getByRole("link", {name:"Открыть назначение", exact:true});
- await expect(controlLink).toBeVisible();
- const controlAssignmentPath = await controlLink.getAttribute("href");
- const controlAssignmentID = controlAssignmentPath.split("/").at(-1);
+ const assignment = await call(teacher,"POST",`${sourcePath}/assign`,{
+  request_id:crypto.randomUUID(), student_id:user.id, due_at:new Date(Date.now() + 2 * 86400000).toISOString()
+ },201);
+ const controlAssignmentID = assignment.id;
+ const controlAssignmentPath = `/tasks/${controlAssignmentID}`;
  const resultsPath = `/api/v1/assignments/${controlAssignmentID}/learning-results`;
  const controlResults = await call(student, "GET", resultsPath);
  assert.equal(controlResults.assignment.material.mode,"exam");

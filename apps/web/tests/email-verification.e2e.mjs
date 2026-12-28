@@ -130,7 +130,7 @@ test("verification errors, cooldown and direct workspace access remain safe",{sk
  const registration=await api.post("/api/v1/auth/register",{data:{display_name:"Проверка ошибок почты",email:`mail-errors-${crypto.randomUUID()}@example.test`,password:"MailBrowser123!",accept_terms:true}});assert.equal(registration.status(),201);assert.equal((await registration.json()).user.email_verification_required,true);
  const context=await browser.newContext({storageState:await api.storageState(),viewport:{width:375,height:900}}),page=await context.newPage(),errors=[];page.on("pageerror",error=>errors.push(error.message));
  const alert=page.locator(".auth-card").getByRole("alert");
- await page.goto(baseURL+"/verify-email?sent=0");await expect(alert).toContainText("Аккаунт создан, но письмо не отправилось");
+ await page.goto(baseURL+"/verify-email?sent=0");await expect(alert).toContainText("Запросите письмо для подтверждения почты");
  const resend=page.getByRole("button",{name:"Отправить письмо ещё раз",exact:true});await expect(resend).toBeEnabled();
  await page.route("**/api/v1/auth/verification-email",route=>route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{code:"mail_unavailable",message:"SMTP unavailable"}})}));await resend.click();await expect(alert).toContainText("Не удалось отправить письмо");await expect(page.getByText("Письмо отправлено. Ссылка действует один час.",{exact:true})).toHaveCount(0);await page.unroute("**/api/v1/auth/verification-email");
  await resend.click();await expect(alert).toContainText("Подождите минуту");await expect(page.getByRole("button",{name:/Повторить через/})).toBeDisabled();

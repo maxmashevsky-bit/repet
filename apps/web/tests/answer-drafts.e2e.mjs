@@ -216,7 +216,9 @@ test("a retry recognizes a normalized photo after the first response was lost", 
     return reply({}, 404);
   });
   await page.goto(`/tasks/${assignmentID}`);
-  await page.getByLabel("Прикрепить фото или PDF").setInputFiles({ name: photo.filename, mimeType: "image/png", buffer: source });
+  const filePicker = page.getByLabel("Прикрепить фото или PDF");
+  await expect(filePicker).toBeEnabled();
+  await filePicker.setInputFiles({ name: photo.filename, mimeType: "image/png", buffer: source });
   const send = page.getByRole("button", { name: "Отправить на проверку", exact: true });
   await send.click();
   await expect(page.locator(".material-error[role=alert]")).toBeVisible();

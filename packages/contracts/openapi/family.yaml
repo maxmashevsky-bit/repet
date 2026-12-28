@@ -22,6 +22,135 @@ paths:
         '401': {description: Live session required}
         '403': {description: Password verification failed}
         '429': {description: Retry later}
+  /family/students/{studentID}/billing:
+    parameters: [{$ref: './learning-rewards.yaml#/components/parameters/StudentID'}]
+    get:
+      summary: List lesson balances available to the guardian or the student's tutor
+      description: Requires recent billing reauthentication. Only active teaching relationships are included. An empty list means no accounts are visible to the caller.
+      responses:
+        '200':
+          description: Visible accounts ordered by tutor name
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/BillingAccount'}}
+        '400': {description: Invalid student ID}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/relations/{relationID}/payments:
+    parameters: [{name: relationID, in: path, required: true, schema: {type: string, format: uuid}}]
+    get:
+      summary: List the active relationship's payment history
+      description: Requires recent billing reauthentication. The guardian sees their own requests and the relationship's tutor sees all requests for that relationship.
+      parameters: [{$ref: '#/components/parameters/PaymentOffset'}]
+      responses:
+        '200':
+          description: Payments in reverse chronological order
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaymentPage'
+                  - properties:
+                      items: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/Payment'}}
+        '400': {description: Invalid relationship ID or offset}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '404': {description: Relationship absent, inactive or inaccessible}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+    post:
+      summary: Submit a receipt for the tutor to review
+      description: Requires recent billing reauthentication and an active guardian grant and teaching relationship. An identical request_id replay returns the same payment ID. The balance changes only after confirmation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, lessons, expected_price_kopecks, filename, receipt]
+              properties:
+                request_id: {type: string, format: uuid}
+                lessons: {$ref: '#/components/schemas/LessonQuantity'}
+                expected_price_kopecks: {type: integer, format: int64, minimum: 1, description: Expected price per lesson from the billing account}
+                filename: {type: string, minLength: 1, maxLength: 120, description: Basename with a matching PNG or JPEG extension}
+                receipt: {$ref: '#/components/schemas/ReceiptImage'}
+      responses:
+        '201':
+          description: Created payment or identical replay
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400': {description: Invalid request or receipt image exceeds the limit}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '404': {description: Relationship or guardian grant absent, inactive or inaccessible}
+        '409': {description: Price unavailable or changed, conflicting replay, pending request or duplicate receipt}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/payments/pending:
+    get:
+      summary: List pending receipts for the tutor's active relationships
+      description: Requires recent billing reauthentication and tutor access.
+      parameters: [{$ref: '#/components/parameters/PaymentOffset'}]
+      responses:
+        '200':
+          description: Oldest pending requests first
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaymentPage'
+                  - properties:
+                      items: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/PendingPayment'}}
+        '400': {description: Invalid offset}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/payments/{paymentID}/receipt:
+    parameters: [{$ref: '#/components/parameters/PaymentID'}]
+    get:
+      summary: Download a receipt as the relationship's tutor or the guardian who submitted it
+      description: Requires recent billing reauthentication and current access to the active relationship.
+      responses:
+        '200':
+          description: Normalized receipt bytes with attachment disposition and private no-store caching
+          headers:
+            Content-Disposition: {schema: {type: string}}
+            Cache-Control: {schema: {type: string, const: 'private, no-store'}}
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+        '400': {description: Invalid payment ID}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '404': {description: Receipt absent or inaccessible}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/payments/{paymentID}:
+    parameters: [{$ref: '#/components/parameters/PaymentID'}]
+    patch:
+      summary: Confirm or reject a payment as the tutor of the active relationship
+      description: Requires recent billing reauthentication. Repeating the same decision succeeds without crediting lessons again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PaymentDecision'}
+      responses:
+        '200':
+          description: Saved decision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaymentDecision'}
+        '400': {description: Invalid payment ID or decision}
+        '401': {description: Live session required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '404': {description: Payment absent or inaccessible}
+        '409': {description: Payment already has a different decision}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
   /family/links:
     get:
       summary: Own outgoing invitations or active accepted guardian grants; never tokens/hashes
@@ -108,12 +237,68 @@ paths:
 components:
   securitySchemes:
     session: {type: apiKey, in: cookie, name: repet_session}
+  parameters:
+    PaymentID: {name: paymentID, in: path, required: true, schema: {type: string, format: uuid}}
+    PaymentOffset: {name: offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
+  responses:
+    BillingForbidden:
+      description: Billing reauthentication required (billing_reauthentication_required) or permission denied.
   requestBodies:
     Token:
       required: true
       content: {application/json: {schema: {type: object, additionalProperties: false, required: [token], properties: {token: {type: string, minLength: 32, maxLength: 128}}}}}
   schemas:
     Offset: {type: integer, minimum: 0, maximum: 100000, default: 0}
+    LessonQuantity: {type: integer, minimum: 1, maximum: 50}
+    ReceiptImage:
+      type: string
+      contentEncoding: base64
+      description: PNG or JPEG with at most 512 KiB before and after normalization.
+    BillingAccount:
+      type: object
+      additionalProperties: false
+      required: [relation_id, tutor_name, price_kopecks, credited_lessons, used_lessons, balance, started_at]
+      properties:
+        relation_id: {type: string, format: uuid}
+        tutor_name: {type: string}
+        price_kopecks: {type: [integer, 'null'], format: int64, minimum: 1, description: Price per lesson when configured}
+        credited_lessons: {type: integer, minimum: 0}
+        used_lessons: {type: integer, minimum: 0}
+        balance: {type: integer, description: Credited lessons minus used lessons}
+        started_at: {type: [string, 'null'], format: date-time, description: First payment confirmation when present}
+    PaymentPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: {type: array}
+        total: {type: integer, minimum: 0}
+        limit: {type: integer, const: 20}
+        offset: {$ref: '#/components/schemas/Offset'}
+    Payment:
+      type: object
+      required: [id, lessons, price_kopecks, status, created_at, decided_at]
+      properties:
+        id: {type: string, format: uuid}
+        lessons: {$ref: '#/components/schemas/LessonQuantity'}
+        price_kopecks: {type: integer, format: int64, minimum: 1, description: Price per lesson at submission}
+        status: {type: string, enum: [pending, confirmed, rejected]}
+        created_at: {type: string, format: date-time}
+        decided_at: {type: [string, 'null'], format: date-time}
+    PendingPayment:
+      allOf:
+        - $ref: '#/components/schemas/Payment'
+        - required: [relation_id, student_name]
+          properties:
+            relation_id: {type: string, format: uuid}
+            student_name: {type: string}
+            status: {const: pending}
+            decided_at: {type: 'null'}
+    PaymentDecision:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [confirmed, rejected]}
     GuardianLink:
       type: object
       additionalProperties: false

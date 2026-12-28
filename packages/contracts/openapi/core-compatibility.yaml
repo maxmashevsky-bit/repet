@@ -26,6 +26,16 @@ paths:
     $ref: './family.yaml#/paths/~1family~1links'
   /family/billing/reauthenticate:
     $ref: './family.yaml#/paths/~1family~1billing~1reauthenticate'
+  /family/students/{studentID}/billing:
+    $ref: './family.yaml#/paths/~1family~1students~1{studentID}~1billing'
+  /family/relations/{relationID}/payments:
+    $ref: './family.yaml#/paths/~1family~1relations~1{relationID}~1payments'
+  /family/payments/pending:
+    $ref: './family.yaml#/paths/~1family~1payments~1pending'
+  /family/payments/{paymentID}/receipt:
+    $ref: './family.yaml#/paths/~1family~1payments~1{paymentID}~1receipt'
+  /family/payments/{paymentID}:
+    $ref: './family.yaml#/paths/~1family~1payments~1{paymentID}'
   /family/invitations:
     $ref: './family.yaml#/paths/~1family~1invitations'
   /family/invitations/preview:
@@ -254,6 +264,84 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /internal/telegram/portal/receipt-targets:
+    servers: *private-bot-servers
+    get:
+      summary: List active family relationships with a configured price for the linked guardian
+      description: Results are scoped to the current private-chat connection and verified account. Returns an empty list if no eligible relationships are visible.
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 4096, default: 0}}
+      responses:
+        '200':
+          description: Up to eight eligible relationships ordered by student name, tutor name and relationship ID
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [relation_id, student_name, tutor_name]
+                      properties:
+                        relation_id: {type: string, format: uuid}
+                        student_name: {type: string}
+                        tutor_name: {type: string}
+                  next_offset: {type: integer, minimum: 1, description: Present when more results exist}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Missing or invalid private chat ID}
+        '404': {description: Integration disabled}
+        '429': {$ref: '#/components/responses/RateLimited'}
+  /internal/telegram/portal/receipt:
+    servers: *private-bot-servers
+    post:
+      summary: Manage a private receipt draft and send it to the tutor's payment queue
+      description: A draft belongs to the available private-chat connection and expires after 15 minutes. Actions that read or submit a draft check the active guardian grant and teaching relationship. Repeating submission of a completed draft returns the existing payment ID.
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: {type: string, enum: [select, status, quantity, attach, review, submit, cancel]}
+                relation_id: {type: string, format: uuid, description: Required for select}
+                draft_id: {type: string, format: uuid, description: Required for review and submit}
+                lessons: {$ref: './family.yaml#/components/schemas/LessonQuantity', description: Required for quantity}
+                file_id: {$ref: '#/components/schemas/TelegramReceiptFileID', description: Required for attach and first submission}
+                filename: {$ref: '#/components/schemas/TelegramReceiptFilename', description: Required for attach}
+                receipt: {$ref: './family.yaml#/components/schemas/ReceiptImage', description: Required for first submission}
+              allOf:
+                - if: {properties: {action: {const: select}}}
+                  then: {required: [relation_id]}
+                - if: {properties: {action: {const: quantity}}}
+                  then: {required: [lessons]}
+                - if: {properties: {action: {const: attach}}}
+                  then: {required: [file_id, filename]}
+                - if: {properties: {action: {enum: [review, submit]}}}
+                  then: {required: [draft_id]}
+      responses:
+        '200':
+          description: Draft snapshot, existing payment ID or empty draft fields after cancel
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TelegramReceiptDraft'}
+        '400': {description: Invalid action, input, receipt or draft state for the requested action}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {description: Missing or invalid private chat ID}
+        '404': {description: Integration, account, eligible relationship or current draft unavailable}
+        '409': {description: Conflicting draft, changed price, replay mismatch, pending request or duplicate receipt}
+        '429': {$ref: '#/components/responses/RateLimited'}
   /tutor-applications:
     post:
       summary: Email a tutoring application to the server-configured recipient.
@@ -882,6 +970,22 @@ components:
               revision: { type: boolean }
               expected_submission_revision: { type: integer, format: int64, minimum: 1 }
   schemas:
+    TelegramReceiptFileID: {type: string, pattern: '^[A-Za-z0-9_-]{1,512}$'}
+    TelegramReceiptFilename: {type: string, enum: [receipt.jpg, receipt.png]}
+    TelegramReceiptDraft:
+      type: object
+      additionalProperties: false
+      required: [id, relation_id, student_name, tutor_name, lessons, price_kopecks]
+      properties:
+        id: {anyOf: [{type: string, format: uuid}, {const: ''}]}
+        relation_id: {anyOf: [{type: string, format: uuid}, {const: ''}]}
+        student_name: {type: string}
+        tutor_name: {type: string}
+        lessons: {type: integer, minimum: 0, maximum: 50}
+        price_kopecks: {type: integer, format: int64, minimum: 0}
+        file_id: {$ref: '#/components/schemas/TelegramReceiptFileID'}
+        filename: {$ref: '#/components/schemas/TelegramReceiptFilename'}
+        payment_id: {type: string, format: uuid}
     TelegramApplication:
       type: object
       additionalProperties: false

@@ -20,6 +20,7 @@ function TeacherBank(){
  const {dashboard}=useWorkspace(),router=useRouter();
  const [filter,setFilter]=useState<BankQuery>({}),[offset,setOffset]=useState(0),[retry,setRetry]=useState(0),[selected,setSelected]=useState<BankExercise[]>([]);
  const [filtersOpen,setFiltersOpen]=useState(false);
+ const searchForm=useRef<HTMLFormElement>(null);
  const [data,setData]=useState<{key:string;page?:CatalogPage<BankExercise>;topics?:string[];subtopics?:string[];error?:unknown}>({key:""});
  const [structure,setStructure]=useState<{courses:Course[];topics:Topic[];error?:unknown}>(),[course,setCourse]=useState("");
  const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>();const guard=useRef(false),nonce=useRef<{body:string;id:string}|undefined>(undefined);
@@ -27,13 +28,18 @@ function TeacherBank(){
  useEffect(()=>{const c=new AbortController();Promise.all([bankApi.list({...filter,limit:20,offset},c.signal),bankApi.facets({...filter,subtopic:undefined},c.signal)]).then(([page,facets])=>{if(!c.signal.aborted)setData({key,page,...facets});}).catch((error:unknown)=>{if(!c.signal.aborted)setData({key,error});});return()=>c.abort();},[filter,offset,retry,key]);
  useEffect(()=>{const c=new AbortController();allCatalogPages<Course>(offset=>catalogApi.courses({author_id:dashboard.user.id,status:"published",limit:100,offset},c.signal)).then(async courses=>({courses,topics:(await Promise.all(courses.map(course=>allCatalogPages<Topic>(offset=>catalogApi.topics(course.id,{status:"published",limit:100,offset},c.signal))))).flat()})).then(value=>{if(!c.signal.aborted)setStructure(value);}).catch((error:unknown)=>{if(!c.signal.aborted)setStructure({courses:[],topics:[],error});});return()=>c.abort();},[dashboard.user.id,retry]);
  function change(field:string,value:string){setOffset(0);setFilter(f=>({...f,[field]:value,...(field==="direction"?{exam_number:""}:{}),...(field==="topic"?{subtopic:""}:{})}));}
+ function resetFilters(){
+  searchForm.current?.reset();
+  setFilter({});
+  setOffset(0);
+ }
  async function save(e:FormEvent<HTMLFormElement>){e.preventDefault();if(guard.current)return;const f=new FormData(e.currentTarget);const body={title:String(f.get("title")).trim(),course_id:course,topic_id:String(f.get("topic_id")),bank_ids:selected.map(e=>e.id)};const text=JSON.stringify(body);if(nonce.current?.body!==text)nonce.current={body:text,id:crypto.randomUUID()};guard.current=true;setBusy(true);setError(undefined);try{const item=await bankApi.createCollection({...body,request_id:nonce.current.id});router.push(`/tasks/library/bank/collections/${item.id}`);}catch(e){setError(e);}finally{guard.current=false;setBusy(false);}}
  const loading=data.key!==key,total=data.page?.total??0;
  return <section className="material-library bank-page"><TaskSectionNav/><header className="material-page-heading"><div><p className="material-kicker">Математика · 5–11 классы</p><h1>Банк упражнений</h1></div><Link className="button secondary" href="/tasks/library/bank/collections"><Icon name="book" size={18}/>Мои подборки</Link></header>
  <nav className="task-section-nav" aria-label="Формат материалов"><Link href="/tasks/library">Библиотека</Link><Link href="/tasks/library/bank" className="active">Банк упражнений</Link></nav>
- <form role="search" className="material-search" onSubmit={e=>{e.preventDefault();change("q",String(new FormData(e.currentTarget).get("q")).trim());}}><Icon name="search" size={20}/><input name="q" aria-label="Поиск упражнений" placeholder="Условие, тема или источник" maxLength={200}/><button type="submit">Найти<Icon name="arrow" size={17}/></button></form>
+ <form ref={searchForm} role="search" className="material-search" onSubmit={e=>{e.preventDefault();change("q",String(new FormData(e.currentTarget).get("q")).trim());}}><Icon name="search" size={20}/><input name="q" aria-label="Поиск упражнений" placeholder="Условие, тема или источник" maxLength={200}/><button type="submit">Найти<Icon name="arrow" size={17}/></button></form>
  <button className="secondary material-filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="bank-filters" onClick={()=>setFiltersOpen(open=>!open)}>Фильтры<Icon name="chevron" size={17}/></button>
- <div className="bank-workspace"><aside id="bank-filters" className={`material-filters material-collapsible-filters${filtersOpen?" is-open":""}`} aria-label="Фильтры банка"><div className="material-filter-heading"><h2>Фильтры</h2><button className="inline-link" type="button" onClick={()=>{setFilter({});setOffset(0);}}>Сбросить</button></div>
+ <div className="bank-workspace"><aside id="bank-filters" className={`material-filters material-collapsible-filters${filtersOpen?" is-open":""}`} aria-label="Фильтры банка"><div className="material-filter-heading"><h2>Фильтры</h2><button className="inline-link" type="button" onClick={resetFilters}>Сбросить</button></div>
  <label>Направление<Select value={filter.direction??""} onChange={e=>change("direction",e.target.value)}><option value="">Все направления</option>{Object.entries(directionLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}</Select></label>
  <label>Предмет<Select value="math" disabled><option value="math">Математика</option></Select></label>
  <label>Класс<Select value={filter.grade??""} onChange={e=>change("grade",e.target.value)}><option value="">5–11 классы</option>{Array.from({length:7},(_,i)=><option key={i} value={i+5}>{i+5} класс</option>)}</Select></label>

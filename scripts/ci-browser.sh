@@ -4,14 +4,40 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 repo=$PWD
+suite=web
+database=repet_integration_preview
+if [ "${1:-}" = "--telegram" ]; then
+  shift
+  if [ "$#" -ne 0 ]; then
+    printf '%s\n' 'The Telegram suite runs both required browser scenarios.' >&2
+    exit 2
+  fi
+  suite=telegram
+  database=repet_e2e_ci_telegram
+  set -- apps/web/tests/telegram-buttons.e2e.mjs apps/web/tests/telegram-homework.e2e.mjs
+  for scenario in "$@"; do
+    if [ ! -f "$scenario" ]; then
+      printf 'Required Telegram browser test missing: %s\n' "$scenario" >&2
+      exit 1
+    fi
+  done
+elif [ "$#" -eq 0 ]; then
+  for scenario in apps/web/tests/*.e2e.mjs; do
+    case "$scenario" in
+      apps/web/tests/telegram-*.e2e.mjs) continue ;;
+    esac
+    set -- "$@" "$scenario"
+  done
+fi
+
 : "${REPET_E2E_AUTH_DATABASE_URL:?Set the isolated PostgreSQL URI}"
 : "${REPET_PLAYWRIGHT_MODULE:?Set the installed Playwright module path}"
 node --input-type=module -e '
   const db = new URL(process.env.REPET_E2E_AUTH_DATABASE_URL);
-  if (!["postgres:", "postgresql:"].includes(db.protocol) || db.hostname !== "127.0.0.1" || db.pathname !== "/repet_integration_preview" || db.search !== "?sslmode=disable") process.exit(1);
-'
-mkdir -p tmp/ci-browser-logs
-logs="$repo/tmp/ci-browser-logs"
+  if (!["postgres:", "postgresql:"].includes(db.protocol) || db.hostname !== "127.0.0.1" || db.pathname !== "/" + process.argv[1] || db.search !== "?sslmode=disable" || db.hash) process.exit(1);
+' "$database"
+logs="$repo/tmp/ci-browser-logs/$suite"
+mkdir -p "$logs"
 work=$(mktemp -d "$repo/tmp/ci-browser.XXXXXX")
 workers=
 finish() {
@@ -22,7 +48,13 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-export REPET_E2E_URL=http://127.0.0.1:3100
+web=http://127.0.0.1:3100
+export REPET_E2E_URL=$web
+export COOKIE_SECURE=false
+if [ "$suite" = telegram ]; then
+  export REPET_E2E_URL=https://127.0.0.1:3143
+  export REPET_TELEGRAM_E2E_URL=$REPET_E2E_URL COOKIE_SECURE=true
+fi
 export REPET_MAIL_E2E_URL=$REPET_E2E_URL
 export REPET_MAILPIT_URL=http://127.0.0.1:8025
 export REPET_E2E_TEST_DATABASE_URL=$REPET_E2E_AUTH_DATABASE_URL
@@ -35,15 +67,44 @@ export PDF_WORKER_ADDR=127.0.0.1:8192 PDF_EXTRACTOR_URL=http://127.0.0.1:8192
 export OBJECT_STORAGE_PATH="$work/objects"
 export SMTP_ADDR=127.0.0.1:1025 SMTP_FROM=no-reply@repet.test
 export APP_ENV=development APP_PUBLIC_URL=$REPET_E2E_URL CORS_ALLOWED_ORIGINS=$REPET_E2E_URL
-export REQUIRE_EMAIL_VERIFICATION=true DEV_AUTH_ENABLED=false COOKIE_SECURE=false
+export REQUIRE_EMAIL_VERIFICATION=true DEV_AUTH_ENABLED=false
 export RATE_LIMIT_REGISTER_IP_PER_HOUR=120 RATE_LIMIT_REGISTER_TOTAL_PER_HOUR=120
 mkdir -p "$OBJECT_STORAGE_PATH"
 go -C services/core build -buildvcs=false -o "$work/api" ./cmd/api
 go -C services/core build -buildvcs=false -o "$work/pdf-extractor" ./cmd/pdf-extractor
-REPET_TEST_PDF=$(python3 scripts/create-pdf-test-fixture.py)
-export REPET_TEST_PDF
 "$work/pdf-extractor" > "$logs/pdf.log" 2>&1 &
 workers="$workers $!"
+if [ "$suite" = telegram ]; then
+  export BOT_INTERNAL_ADDR=127.0.0.1:8182 BOT_INTERNAL_URL=http://127.0.0.1:8182
+  export TUTOR_APPLICATION_OWNER_EMAIL=qa-ci-telegram-owner@example.test
+  export TELEGRAM_BRIDGE_CHAT_ID=9843011 TUTOR_APPLICATION_TELEGRAM_CHAT_ID=9843011
+  export TELEGRAM_APPLICATION_ACTIONS=true LEARNING_TELEGRAM_USE_BRIDGE=true
+  export LEARNING_TELEGRAM_BOT_USERNAME=RepetCIFixtureBot
+  export REPET_TELEGRAM_FIXTURE_PORT=8193 LEARNING_TELEGRAM_BOT_API_URL=http://127.0.0.1:8193
+  export LEARNING_TELEGRAM_BOT_TOKEN_FILE="$work/bot-token" TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE="$work/bot-token"
+  export TELEGRAM_BRIDGE_SECRET_FILE="$work/bridge" LEARNING_TELEGRAM_LINK_SECRET_FILE="$work/link"
+  export AUTH_MFA_KEY_FILE="$work/mfa"
+  node --input-type=module -e '
+    import { randomBytes } from "node:crypto";
+    import { writeFileSync } from "node:fs";
+    const key = () => randomBytes(32).toString("base64url");
+    const write = (setting, value) => writeFileSync(process.env[setting], value, { mode: 0o600, flag: "wx" });
+    write("LEARNING_TELEGRAM_BOT_TOKEN_FILE", "123456:" + key());
+    write("TELEGRAM_BRIDGE_SECRET_FILE", key());
+    write("LEARNING_TELEGRAM_LINK_SECRET_FILE", key());
+    write("AUTH_MFA_KEY_FILE", randomBytes(32).toString("base64"));
+  '
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+    -addext subjectAltName=IP:127.0.0.1 -keyout "$work/tls.key" -out "$work/tls.crt" > "$logs/tls.log" 2>&1
+  go -C services/core build -buildvcs=false -o "$work/telegram-bot" ./cmd/telegram-bot
+  node scripts/tests/telegram-notifications-fixture.mjs > "$logs/telegram-fixture.log" 2>&1 &
+  workers="$workers $!"
+  node scripts/tests/https-loopback-proxy.mjs "$REPET_E2E_URL" "$web" "$work/tls.key" "$work/tls.crt" > "$logs/https.log" 2>&1 &
+  workers="$workers $!"
+else
+  REPET_TEST_PDF=$(python3 scripts/create-pdf-test-fixture.py)
+  export REPET_TEST_PDF
+fi
 (cd services/core && exec "$work/api") > "$logs/api.log" 2>&1 &
 workers="$workers $!"
 (cd apps/web && pnpm exec next build --webpack) > "$logs/build.log" 2>&1
@@ -53,14 +114,31 @@ cp -R apps/web/public apps/web/.next/standalone/
 workers="$workers $!"
 
 attempt=0
-until curl -fsS "$API_INTERNAL_URL/readyz" >/dev/null && curl -fsS "$REPET_E2E_URL/login" >/dev/null && curl -fsS "$REPET_MAILPIT_URL/api/v1/messages" >/dev/null; do
+ready() {
+  curl -fsS --max-time 5 "$API_INTERNAL_URL/readyz" >/dev/null &&
+    curl -fsS --max-time 5 "$web/login" >/dev/null &&
+    curl -fsS --max-time 5 "$PDF_EXTRACTOR_URL/healthz" >/dev/null &&
+    curl -fsS --max-time 5 "$REPET_MAILPIT_URL/api/v1/messages" >/dev/null
+}
+until ready; do
   attempt=$((attempt+1))
   test "$attempt" -lt 40
   sleep 1
 done
 
-if [ "$#" -eq 0 ]; then set -- apps/web/tests/*.e2e.mjs; fi
+if [ "$suite" = telegram ]; then
+  curl -fsS --max-time 5 --cacert "$work/tls.crt" "$REPET_E2E_URL/login" >/dev/null
+  curl -fsS --max-time 5 "$LEARNING_TELEGRAM_BOT_API_URL/state" >/dev/null
+  "$work/telegram-bot" -check-learning > "$logs/telegram-check.log" 2>&1
+  "$work/telegram-bot" > "$logs/telegram-bot.log" 2>&1 &
+  workers="$workers $!"
+fi
+
 result=0
 node --test --test-concurrency=1 --test-reporter=tap "$@" > "$logs/results.tap" 2>&1 || result=$?
 cat "$logs/results.tap"
+if [ "$suite" = telegram ] && { ! grep -Fxq '# pass 2' "$logs/results.tap" || ! grep -Fxq '# skipped 0' "$logs/results.tap"; }; then
+  printf '%s\n' 'Both Telegram browser scenarios must pass.' >&2
+  exit 1
+fi
 exit "$result"

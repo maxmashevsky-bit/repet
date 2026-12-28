@@ -246,6 +246,14 @@ jobs:
           REPET_PLAYWRIGHT_MODULE="$(node -p 'require.resolve("playwright/test", {paths: [process.env.RUNNER_TEMP + "/repet-browser-tools"]})')"
           export REPET_PLAYWRIGHT_MODULE
           sh scripts/ci-browser.sh
+      - name: Telegram link, notifications and receipts over HTTPS
+        env:
+          REPET_E2E_AUTH_DATABASE_URL: postgres://tutor:tutor@127.0.0.1:5432/repet_e2e_ci_telegram?sslmode=disable
+        run: |
+          createdb --maintenance-db='postgres://tutor:tutor@127.0.0.1:5432/postgres?sslmode=disable' repet_e2e_ci_telegram
+          REPET_PLAYWRIGHT_MODULE="$(node -p 'require.resolve("playwright/test", {paths: [process.env.RUNNER_TEMP + "/repet-browser-tools"]})')"
+          export REPET_PLAYWRIGHT_MODULE
+          sh scripts/ci-browser.sh --telegram
       - name: Store browser reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
