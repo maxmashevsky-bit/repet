@@ -13,18 +13,21 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"tutor-platform/services/core/internal/domain"
 )
 
 var botTokenPattern = regexp.MustCompile(`^[0-9]{5,16}:[A-Za-z0-9_-]{20,100}$`)
 
 type Bot struct {
-	client      *http.Client
-	pollClient  *http.Client
-	site        *botSite
-	publicURL   string
-	token       string
-	ownerChatID int64
-	learning    *LearningBot
+	client            *http.Client
+	pollClient        *http.Client
+	site              *botSite
+	publicURL         string
+	token             string
+	ownerChatID       int64
+	learning          *LearningBot
+	applicationAccess domain.TelegramApplicationAccess
 }
 
 // NewBot connects a Telegram process to the private bot API and builds links to the web cabinet.
@@ -45,6 +48,11 @@ func NewBot(internalURL, publicURL, secret, token string, ownerChatID int64, tra
 	poller := newBotHTTPClient(transport)
 	poller.Timeout = 35 * time.Second
 	return &Bot{client: newBotHTTPClient(transport), pollClient: poller, site: site, publicURL: strings.TrimSuffix(public.String(), "/"), token: token, ownerChatID: ownerChatID}, nil
+}
+
+// SetApplicationAccess aligns application commands with the private API policy.
+func (bot *Bot) SetApplicationAccess(access domain.TelegramApplicationAccess) {
+	bot.applicationAccess = access
 }
 
 // EnableLearningNotifications handles website links in the existing update consumer.

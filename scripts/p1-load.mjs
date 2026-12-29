@@ -14,6 +14,8 @@ if (base.origin !== base.href.slice(0, -1) || base.protocol !== "http:" || base.
 }
 const mode = env.REPET_P1_MODE ?? "smoke";
 const includeStudy = env.REPET_P1_STUDY === "1";
+const includeHistory = env.REPET_P1_HISTORY === "1";
+if (includeHistory && !includeStudy) throw new Error("REPET_P1_HISTORY requires REPET_P1_STUDY=1");
 const includePDF = Boolean(env.REPET_P1_PDF_WORKER_PORT);
 const levels = [10, 25, 50, 100, 250, 500, 1000];
 const maximum = Number(env.REPET_P1_MAX_VU ?? 10);
@@ -224,6 +226,10 @@ if (pdf) {
   } while (performance.now() - drainStarted < 25000);
   report.pdf = {states, drain_wait_ms: Math.round(performance.now() - drainStarted)};
   if (states.queued || states.extracting || states.failed || !states.needs_review) gateFailed = true;
+}
+if (includeHistory) {
+  const { measureHistory } = await import("./p1-load-history.mjs");
+  report.history = await measureHistory({ sql, request, send, fixture: actors[0], specification: study, summarize });
 }
 report.sql = JSON.parse(sql(`select coalesce(json_agg(q),'[]') from (
   select queryid::text, calls, round(total_exec_time::numeric,2) as total_ms,

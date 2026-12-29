@@ -23,14 +23,15 @@ import (
 )
 
 type Server struct {
-	cfg        config.Config
-	log        *slog.Logger
-	store      *store.Store
-	provider   auth.IdentityProvider
-	authWork   map[string]chan struct{}
-	authLimits authRequestLimiter
-	loginUser  identity.Login
-	telemetry  apiTelemetry
+	cfg           config.Config
+	log           *slog.Logger
+	store         *store.Store
+	provider      auth.IdentityProvider
+	authWork      map[string]chan struct{}
+	authLimits    authRequestLimiter
+	loginUser     identity.Login
+	inviteStudent identity.StudentInvitation
+	telemetry     apiTelemetry
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
@@ -42,7 +43,7 @@ func NewTracedServer(cfg config.Config, log *slog.Logger, st *store.Store, provi
 }
 
 func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter, tracer trace.Tracer) http.Handler {
-	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authWork: newAuthWork(), authLimits: limits}
+	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authWork: newAuthWork(), authLimits: limits, inviteStudent: identity.NewStudentInvitation(st)}
 	failureLimit := 0
 	if cfg.AuthRateLimitsEnabled {
 		failureLimit = cfg.RateLimit(config.RateLoginFailures)
@@ -92,6 +93,7 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 	r.Post("/api/v1/auth/login", s.loginAccount)
 	r.Post("/api/v1/auth/forgot-password", s.requestPasswordReset)
 	r.Post("/api/v1/auth/reset-password", s.resetPassword)
+	r.Get("/api/v1/tutor-applications/notice", s.tutorApplicationNotice)
 	r.Post("/api/v1/tutor-applications", s.sendTutorApplication)
 
 	r.Group(func(api chi.Router) {
@@ -372,14 +374,11 @@ func (s *Server) createStudentInvitation(w http.ResponseWriter, r *http.Request,
 		WriteError(w, err)
 		return
 	}
-	var inv domain.Invitation
-	var token string
-	if requestID == "" {
-		inv, token, err = s.store.CreateInvitation(r.Context(), user, req.StudentEmail, req.StudentName)
-	} else {
-		token = s.telegramInvitationToken(user, requestID)
-		inv, token, err = s.store.CreateReplayableInvitation(r.Context(), user, req.StudentEmail, req.StudentName, requestID, token)
+	var retryToken string
+	if requestID != "" {
+		retryToken = s.telegramInvitationToken(user, requestID)
 	}
+	inv, token, err := s.inviteStudent.Run(r.Context(), user, req.StudentEmail, req.StudentName, requestID, retryToken)
 	if err != nil {
 		WriteError(w, err)
 		return

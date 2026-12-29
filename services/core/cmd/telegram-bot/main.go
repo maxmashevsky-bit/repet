@@ -60,6 +60,11 @@ func loadBot() (*telegram.Bot, error) {
 	if err != nil {
 		return nil, err
 	}
+	access, err := config.LoadTelegramApplicationAccess()
+	if err != nil {
+		return nil, err
+	}
+	bot.SetApplicationAccess(access)
 	learning, err := config.LoadLearningTelegram(os.Getenv("APP_ENV"))
 	if err != nil || !learning.UseBridge {
 		return bot, err

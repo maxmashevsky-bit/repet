@@ -127,20 +127,31 @@ func TestTelegramStudentSyncPostgres(t *testing.T) {
 	call(nil, "POST", botInvitePath, inviteInput, nil, 400, "bad-key")
 	call(nil, "POST", botInvitePath, inviteInput, nil, 400, newID(), newID())
 
-	var botInvite struct {
+	type invitationResponse struct {
 		Invitation domain.Invitation `json:"invitation"`
 		Token      string            `json:"token"`
 		AcceptURL  string            `json:"accept_url"`
 	}
+	var botInvite, botReplay invitationResponse
 	inviteID := newID()
 	call(nil, "POST", botInvitePath, inviteInput, &botInvite, 201, inviteID)
-	if botInvite.Token == "" || botInvite.AcceptURL != "/invite/"+botInvite.Token || botInvite.Invitation.ID != inviteID {
+	if botInvite.Token == "" || botInvite.AcceptURL != "/invite/"+botInvite.Token || botInvite.Invitation.ID != inviteID ||
+		botInvite.Invitation.CreatedAt.IsZero() || botInvite.Invitation.ExpiresAt.IsZero() {
 		t.Fatal("unexpected invitation URL")
 	}
-	botReplay := botInvite
 	call(nil, "POST", botInvitePath, inviteInput, &botReplay, 201, inviteID)
-	if botReplay.Token != botInvite.Token || botReplay.AcceptURL != botInvite.AcceptURL || botReplay.Invitation.ID != botInvite.Invitation.ID || !botReplay.Invitation.ExpiresAt.Equal(botInvite.Invitation.ExpiresAt) {
+	if botReplay.Token != botInvite.Token || botReplay.AcceptURL != botInvite.AcceptURL || botReplay.Invitation.ID != botInvite.Invitation.ID ||
+		!botReplay.Invitation.CreatedAt.Equal(botInvite.Invitation.CreatedAt) || !botReplay.Invitation.ExpiresAt.Equal(botInvite.Invitation.ExpiresAt) {
 		t.Fatal("Telegram retry did not replay the existing invitation")
+	}
+	var total, minimal int
+	if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where actor_id=$2 and organization_id=$3 and metadata='{}'::jsonb)
+		from audit_events where action='invitation.created' and resource_type='invitation' and resource_id=$1`,
+		inviteID, tutor.ID, tutor.OrganizationID).Scan(&total, &minimal); err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || minimal != 1 {
+		t.Fatal("the Telegram invitation must produce one minimal audit event")
 	}
 	call(nil, "POST", botInvitePath, map[string]string{"student_email": webStudent.Email}, nil, 409, inviteID)
 	call(webStudentCookie, "POST", "invitations/"+botInvite.Token+"/accept", nil, nil, 403)

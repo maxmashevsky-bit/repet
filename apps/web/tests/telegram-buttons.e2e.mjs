@@ -380,7 +380,10 @@ test("Telegram inline buttons and web payment actions share the same records", {
   t.diagnostic("Из раздела «Сообщения» открывается форма. Кнопка «Отправить как чек» добавила PNG из вложения в ту же очередь после приглашения из Telegram.");
 
   const beforeApplication = (await fixture("/state")).messages.length;
-  await send(parentID, "/apply Заявитель проверки | qa-lesson@example.test | школа | 7 | - | согласен", /Заявка сохранена/);
+  const applicationHelp = await send(parentID, "/apply", /Условия|редакци/);
+  const noticeRevision = applicationHelp.text.match(/согласен ([^\s]+)/)?.[1];
+  assert.ok(noticeRevision, "the bot includes the notice revision in its application instructions");
+  await send(parentID, `/apply Заявитель проверки | qa-lesson@example.test | школа | 7 | - | согласен ${noticeRevision}`, /Заявка сохранена/);
   const application = await receive(ownerID, beforeApplication, message => keyboard(message).some(item => item.text === "Связался"), 45_000);
   await open(owner.page, application, "Открыть заявки на сайте", "/dashboard");
   const inbox = owner.page.locator("#tutor-applications");

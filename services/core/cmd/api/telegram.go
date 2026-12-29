@@ -17,6 +17,7 @@ func runApplicationTelegram(ctx context.Context, cfg config.Config, st *store.St
 	owner := cfg.TutorApplicationOwnerEmail
 	chatID := cfg.TutorApplicationTelegramChatID
 	poller := telegram.NewPairingPoller(cfg.TutorApplicationTelegramToken, nil)
+	actions := cfg.TelegramApplicationActions && cfg.TelegramApplicationAccess.AllowsChanges()
 	var sender *telegram.ApplicationSender
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -45,9 +46,9 @@ func runApplicationTelegram(ctx context.Context, cfg config.Config, st *store.St
 			}
 			if cfg.LearningTelegram.UseBridge {
 				client := telegram.NewLearningBotClient(cfg.LearningTelegram.BotToken, cfg.LearningTelegram.BotAPIURL, nil)
-				sender = client.ApplicationSender(chatID, cfg.AppPublicURL, cfg.TelegramApplicationActions)
+				sender = client.ApplicationSender(chatID, cfg.AppPublicURL, actions)
 			} else {
-				sender = telegram.NewApplicationSender(cfg.TutorApplicationTelegramToken, chatID, cfg.AppPublicURL, cfg.TelegramApplicationActions, nil)
+				sender = telegram.NewApplicationSender(cfg.TutorApplicationTelegramToken, chatID, cfg.AppPublicURL, actions, nil)
 			}
 		}
 		if cfg.LearningTelegram.UseBridge {

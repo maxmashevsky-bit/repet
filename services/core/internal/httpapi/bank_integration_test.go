@@ -303,7 +303,7 @@ func TestExerciseBankPostgres(t *testing.T) {
 		}
 	}
 	var indexes int
-	if err = pool.QueryRow(t.Context(), `select count(*) from pg_indexes where indexname in ('bank_filter_idx','bank_topic_idx','bank_search_idx','bank_collections_owner_idx')`).Scan(&indexes); err != nil || indexes != 4 {
+	if err = pool.QueryRow(t.Context(), `select count(*) from pg_indexes where schemaname=current_schema() and indexname in ('bank_filter_idx','bank_topic_idx','bank_search_idx','bank_collections_owner_idx')`).Scan(&indexes); err != nil || indexes != 4 {
 		t.Fatal("bank indexes", indexes, err)
 	}
 	tx, err := pool.Begin(t.Context())

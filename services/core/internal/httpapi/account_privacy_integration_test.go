@@ -119,6 +119,13 @@ func TestAccountExportPostgres(t *testing.T) {
 		payments = append(payments, id)
 	}
 
+	lessonID := privacyID(t)
+	if _, err := db.Exec(ctx, `insert into lessons(id,organization_id,relation_id,tutor_id,student_id,title,starts_at,ends_at,status,created_by)
+		values($1,$2,$3,$4,$5,'Family-visible completed fixture',now()-interval '2 hours',now()-interval '1 hour','completed',$4)`,
+		lessonID, tutor.OrganizationID, relation.ID, tutor.ID, student.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	handler := NewServer(config.Config{RequestBodyLimitByte: 1 << 20},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), st, auth.DevProvider{})
 	call := func(session, method, path, body string, want int) *httptest.ResponseRecorder {
@@ -134,6 +141,12 @@ func TestAccountExportPostgres(t *testing.T) {
 			t.Fatalf("%s %s: %d, want %d, body=%s", method, path, w.Code, want, w.Body)
 		}
 		return w
+	}
+	reportPath := "/api/v1/family/children/" + student.ID
+	report := call(guardianSession, http.MethodGet, reportPath, "", 200).Body.String()
+	if !strings.Contains(report, lessonID) || !strings.Contains(report, "Family-visible completed fixture") ||
+		strings.Contains(report, "Student-authored message") {
+		t.Fatal("family report did not preserve the boundary between the lesson calendar and private chat")
 	}
 	const exportPath = "/api/v1/account/export-profile"
 	call("", http.MethodGet, exportPath, "", 401)
@@ -176,6 +189,15 @@ func TestAccountExportPostgres(t *testing.T) {
 	}
 	call(guardianSession, http.MethodGet, receiptPath, "", 200)
 	call(otherSession, http.MethodGet, receiptPath, "", 404)
+	if _, err := db.Exec(ctx, `update sessions set family_billing_verified_at=now()-interval '6 minutes'
+		where token_hash=$1`, platform.TokenHash(guardianSession)); err != nil {
+		t.Fatal(err)
+	}
+	call(guardianSession, http.MethodGet, receiptPath, "", 403)
+	if expired := call(guardianSession, http.MethodGet, exportPath, "", 200).Body.String(); strings.Contains(expired, receiptPath) {
+		t.Fatal("receipt appeared after billing confirmation expired")
+	}
+	call(guardianSession, http.MethodPost, reauth, "{\"password\":\"PrivacyFixture123!\"}", 204)
 
 	if err := st.EndRelation(ctx, tutor, relation.ID); err != nil {
 		t.Fatal(err)
@@ -213,8 +235,33 @@ func TestApprovedAccountErasurePostgres(t *testing.T) {
 	if err := st.RequestAccountDeletion(ctx, subject); err != nil {
 		t.Fatal(err)
 	}
+
+	requested, err := st.AccountDeletionRequestedAt(ctx, subject)
+	if err != nil || requested == nil {
+		t.Fatalf("deletion request timestamp: %v, %v", requested, err)
+	}
 	if err := st.RequestAccountDeletion(ctx, subject); err != nil {
 		t.Fatal(err)
+	}
+	repeated, err := st.AccountDeletionRequestedAt(ctx, subject)
+	if err != nil || repeated == nil || !requested.Equal(*repeated) {
+		t.Fatalf("deletion request retry changed the timestamp: %v, %v", repeated, err)
+	}
+	const verificationToken = "synthetic-token-for-approved-erasure"
+	if _, err := db.Exec(ctx, `insert into email_verification_tokens(user_id,email,token_hash)
+		values ($1,$2,$3)`, subject.ID, subject.Email, platform.TokenHash(verificationToken)); err != nil {
+		t.Fatal(err)
+	}
+	var eventID int64
+	if err := db.QueryRow(ctx, `insert into learning_telegram_events(kind,entity_id,version,scheduled_for)
+		values ('assignment_due',$1,1,now()) returning id`, privacyID(t)).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"learning_telegram_deliveries", "learning_vk_deliveries"} {
+		if _, err := db.Exec(ctx, `insert into `+table+`(event_id,recipient_id,connected_at,scheduled_for)
+			values ($1,$2,now(),now()),($1,$3,now(),now())`, eventID, subject.ID, unrelated.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := db.Exec(ctx, `update student_profiles set guardian_email=$1 where user_id=$2`, subject.Email, unrelated.ID); err != nil {
 		t.Fatal(err)
@@ -239,6 +286,23 @@ func TestApprovedAccountErasurePostgres(t *testing.T) {
 	}
 	if err := st.ReplayAccountErasures(ctx, []domain.AccountErasure{entry, entry}); err != nil {
 		t.Fatal(err)
+	}
+
+	conflicting := entry
+	conflicting.PolicyVersion = "conflicting-fixture"
+	if err := st.ReplayAccountErasures(ctx, []domain.AccountErasure{conflicting}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("conflicting ledger entry: %v", err)
+	}
+	if err := st.VerifyEmail(ctx, subject, verificationToken); !errors.Is(err, apperr.ErrBadRequest) {
+		t.Fatalf("old email token after approved erasure: %v", err)
+	}
+	for _, table := range []string{"learning_telegram_deliveries", "learning_vk_deliveries"} {
+		var erasedJobs, unrelatedJobs int
+		if err := db.QueryRow(ctx, `select count(*) filter(where recipient_id=$2),
+			count(*) filter(where recipient_id=$3) from `+table+` where event_id=$1`,
+			eventID, subject.ID, unrelated.ID).Scan(&erasedJobs, &unrelatedJobs); err != nil || erasedJobs != 0 || unrelatedJobs != 1 {
+			t.Fatalf("delivery queue %s: erased=%d unrelated=%d error=%v", table, erasedJobs, unrelatedJobs, err)
+		}
 	}
 	var name, email string
 	var sessions, audits int
@@ -325,4 +389,25 @@ func privacyUser(t *testing.T, st *store.Store, role domain.Role) (domain.User, 
 		t.Fatal(err)
 	}
 	return user, session
+}
+
+func TestInvitationAuditUsesOnlyIdentifiersPostgres(t *testing.T) {
+	st, db := privacyPostgres(t)
+	ctx := t.Context()
+	tutor, _ := privacyUser(t, st, domain.RoleTutor)
+	student, _ := privacyUser(t, st, domain.RoleStudent)
+	inv, _, err := st.CreateInvitation(ctx, tutor, student.Email, student.DisplayName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total, minimal int
+	err = db.QueryRow(ctx, `select count(*), count(*) filter (where actor_id=$2 and organization_id=$3 and metadata='{}'::jsonb)
+		from audit_events where action='invitation.created' and resource_type='invitation' and resource_id=$1`,
+		inv.ID, tutor.ID, tutor.OrganizationID).Scan(&total, &minimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || minimal != 1 {
+		t.Fatal("expected a single invitation event with identifiers and no personal metadata")
+	}
 }

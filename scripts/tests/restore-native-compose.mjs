@@ -74,6 +74,20 @@ switch (args.shift()) {
       assert.ok(process.env.REPET_NATIVE_MAINTENANCE_DSN);
       env.DATABASE_URL = process.env.REPET_NATIVE_MAINTENANCE_DSN;
       call(join(root, "bin/backup-tool"), args.map(arg => arg.startsWith("/private/") ? join(root, arg.slice(1)) : arg), { cwd: core, env });
+      if (process.exitCode === 0 && args[0] === "restore-deletions" && env.REPET_NATIVE_LEGACY_AUDIT_REHEARSAL === "1") {
+        assert.equal(read(), "");
+        const database = args[args.indexOf("--database") + 1];
+        assert.match(database, /^repet_restore_[\w-]+$/);
+        const pgArgs = ["-XwqAt", "-v", "ON_ERROR_STOP=1", "-d", database,
+          "-v", "organization=00000000-0000-4000-8000-000000000001"];
+        const rehearsal = readFileSync(join(core, "../../scripts/privacy/invitation-audit-rehearsal.sql"), "utf8");
+        for (const [expected, result] of [[2, "1|0|f"], [1, "1|1|t"], [0, "0|0|t"]]) {
+          const cleaned = spawnSync(join(pg, "psql"), [...pgArgs, "-v", `expected_batch=${expected}`],
+            { env: { ...env, PGUSER: "repet_migrate" }, input: rehearsal, encoding: "utf8" });
+          assert.equal(cleaned.status, 0, cleaned.stderr);
+          assert.equal(cleaned.stdout.trim(), result);
+        }
+      }
       break;
     }
     assert.equal(service, "--entrypoint");

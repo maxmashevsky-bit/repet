@@ -140,29 +140,34 @@ func (s *Store) createStudentInvitation(ctx context.Context, actor domain.User, 
 		ExpiresAt:    time.Now().UTC().Add(7 * 24 * time.Hour),
 	}
 	tokenHash := platform.TokenHash(token)
-	err = s.db.QueryRow(ctx, `
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return domain.Invitation{}, "", err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `
 		insert into invitations (id, organization_id, tutor_id, student_email, student_name, token_hash, status, expires_at)
 		values ($1, $2, $3, $4, $5, $6, 'pending', $7)
 		on conflict (id) do nothing
-		returning created_at
-	`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, tokenHash, inv.ExpiresAt).Scan(&inv.CreatedAt)
+		returning created_at, expires_at
+	`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, tokenHash, inv.ExpiresAt).Scan(&inv.CreatedAt, &inv.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = s.db.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			select status, expires_at, created_at from invitations
 			where id=$1 and organization_id=$2 and tutor_id=$3 and student_email=$4 and student_name=$5 and token_hash=$6
 		`, inv.ID, actor.OrganizationID, actor.ID, inv.StudentEmail, inv.StudentName, tokenHash).Scan(&inv.Status, &inv.ExpiresAt, &inv.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Invitation{}, "", apperr.ErrConflict
 		}
-		if err != nil {
-			return domain.Invitation{}, "", err
-		}
-		return inv, token, nil
+	} else if err == nil {
+		err = insertAudit(ctx, tx, actor, "invitation.created", "invitation", inv.ID, nil)
 	}
 	if err != nil {
 		return domain.Invitation{}, "", err
 	}
-	s.recordAudit(ctx, actor, "invitation.created", "invitation", inv.ID, map[string]any{"student_email": inv.StudentEmail})
+	if err = tx.Commit(ctx); err != nil {
+		return domain.Invitation{}, "", err
+	}
 	return inv, token, nil
 }
 

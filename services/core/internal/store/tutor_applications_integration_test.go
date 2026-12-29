@@ -32,14 +32,24 @@ func TestTutorApplicationInboxAndTelegramRetryPostgres(t *testing.T) {
 	})
 	const chatID int64 = 1234
 	fields := domain.TutorApplicationFields{Name: "Мария", Contact: "@maria_test", Goal: "oge", Grade: "9", Note: "Задачи по геометрии"}
+	consent := domain.TutorApplicationConsent{Version: domain.TutorApplicationNoticeVersion, Channel: "web"}
+	results := make(chan error, 2)
+	start := make(chan struct{})
 	for range 2 {
-		if err := st.CreateTutorApplication(ctx, strings.ToUpper(email), fields, key, chatID, false); err != nil {
-			t.Fatal("create or replay failed:", err)
+		go func() {
+			<-start
+			results <- st.CreateTutorApplication(ctx, strings.ToUpper(email), fields, key, consent, chatID, false)
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error("concurrent create or replay failed:", err)
 		}
 	}
 	different := fields
 	different.Note = "Другой комментарий"
-	if err := st.CreateTutorApplication(ctx, email, different, key, chatID, false); !errors.Is(err, apperr.ErrConflict) {
+	if err := st.CreateTutorApplication(ctx, email, different, key, consent, chatID, false); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("mismatched replay got %v", err)
 	}
 	owner, _, err := st.RegisterUser(ctx, email, "Tutor application fixture", "FixturePassword123!", domain.RoleTutor, "test", "127.0.0.1")
@@ -138,10 +148,10 @@ func TestTutorApplicationInboxAndTelegramRetryPostgres(t *testing.T) {
 		t.Fatalf("delivery was not recorded: %t %v", delivered, err)
 	}
 
-	if err := st.CreateTutorApplication(ctx, email, fields, "", 0, true); err != nil {
+	if err := st.CreateTutorApplication(ctx, email, fields, "", domain.TutorApplicationConsent{Version: domain.TutorApplicationNoticeVersion, Channel: "web"}, 0, true); err != nil {
 		t.Fatal("create application before pairing:", err)
 	}
-	if err := st.CreateTutorApplication(ctx, email, fields, "", chatID, false); err != nil {
+	if err := st.CreateTutorApplication(ctx, email, fields, "", domain.TutorApplicationConsent{Version: domain.TutorApplicationNoticeVersion, Channel: "web"}, chatID, false); err != nil {
 		t.Fatal("create application queued at the previous destination:", err)
 	}
 	const pairedChatID = chatID + 2

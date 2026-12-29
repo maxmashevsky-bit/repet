@@ -33,7 +33,7 @@ func TestRequestDiagnosticsExcludeClientData(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&output, nil))
 	var telemetry apiTelemetry
 	spans := tracetest.NewSpanRecorder()
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(spans))
 	router := chi.NewRouter()
 	router.Use(requestID, requestLog(log, telemetry.observeHTTP, provider.Tracer("test")), recoverRequest(log))
 	router.Get("/readyz", func(http.ResponseWriter, *http.Request) {})

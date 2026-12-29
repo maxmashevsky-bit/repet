@@ -154,6 +154,11 @@ func TestEmailVerificationPostgres(t *testing.T) {
 		if err = pool.QueryRow(t.Context(), `select count(*) from email_verification_tokens where token_hash=$1`, platform.TokenHash(token)).Scan(&count); err != nil || count != 1 {
 			t.Fatal("token was not stored hashed", err)
 		}
+		repeated := map[string]any{"display_name": "Duplicate registration", "email": strings.ToUpper(email),
+			"password": "OtherPassword123!", "accept_terms": true}
+		if _, session := call("POST", "/api/v1/auth/register", repeated, nil, 409); session != nil {
+			t.Fatal("duplicate registration issued a session before verification")
+		}
 		call("GET", "/api/v1/me", nil, cookie, 200)
 		call("GET", "/api/v1/dashboard", nil, cookie, 403)
 		call("GET", "/api/v1/calendar/lessons", nil, cookie, 403)
@@ -176,6 +181,15 @@ func TestEmailVerificationPostgres(t *testing.T) {
 		call("POST", "/api/v1/auth/verify-email", map[string]any{"token": token}, cookie, 200)
 		call("POST", "/api/v1/auth/verify-email", map[string]any{"token": token}, cookie, 200)
 		call("GET", "/api/v1/dashboard", nil, cookie, 200)
+		if _, session := call("POST", "/api/v1/auth/register", repeated, nil, 409); session != nil {
+			t.Fatal("duplicate registration issued a session after verification")
+		}
+		call("POST", "/api/v1/auth/login", map[string]any{"email": email, "password": "OtherPassword123!"}, nil, 401)
+		if err := pool.QueryRow(t.Context(), `select count(*) from account_policy_consents c
+			join users u on u.id=c.user_id where u.email=$1`, email).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("duplicate registration rewrote consent: %d %v", count, err)
+		}
+
 		verifiedPayload, _ := call("POST", "/api/v1/auth/verification-email", map[string]any{}, cookie, 200)
 		if !bytes.Contains(verifiedPayload, []byte(`"status":"verified"`)) {
 			t.Fatal("already verified account reported email sent")

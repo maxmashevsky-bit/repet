@@ -2,6 +2,31 @@ package domain
 
 import "time"
 
+// TutorApplicationNoticeVersion identifies the disclosure for guest applications.
+const TutorApplicationNoticeVersion = "2026-12-29-draft.1"
+const TutorApplicationNoticePath = "/privacy#tutor-application"
+
+type TelegramApplicationAccess string
+
+const (
+	TelegramApplicationFull   TelegramApplicationAccess = "full"
+	TelegramApplicationRead   TelegramApplicationAccess = "read"
+	TelegramApplicationSignal TelegramApplicationAccess = "signal"
+)
+
+func (a TelegramApplicationAccess) AllowsDetails() bool {
+	return a.AllowsChanges() || a == TelegramApplicationRead
+}
+
+func (a TelegramApplicationAccess) AllowsChanges() bool {
+	return a == TelegramApplicationFull || a == ""
+}
+
+type TutorApplicationConsent struct {
+	Version string
+	Channel string
+}
+
 type TutorApplicationFields struct {
 	Name    string `json:"name"`
 	Contact string `json:"contact"`

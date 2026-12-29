@@ -156,6 +156,49 @@ paths:
       summary: Own outgoing invitations or active accepted guardian grants; never tokens/hashes
       parameters: [{$ref: './exercise-bank.yaml#/components/parameters/Limit'}, {$ref: './exercise-bank.yaml#/components/parameters/Offset'}]
       responses: {'200': {description: 'items (GuardianLink), total, limit, offset'}}
+  /family/students/{studentID}/requests:
+    parameters: [{$ref: './learning-rewards.yaml#/components/parameters/StudentID'}]
+    post:
+      summary: Request a family invitation as this student's active tutor
+      description: The student must confirm before the invited adult can accept.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [guardian_email], properties: {guardian_email: {type: string, format: email, example: guardian@example.test}}}
+      responses:
+        '201':
+          description: The pending family link and a fragment-only invitation URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [link, accept_url]
+                properties: {link: {type: object}, accept_url: {type: string}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+  /family/links/{linkID}/confirm:
+    parameters: [{in: path, name: linkID, required: true, schema: {type: string, format: uuid}}]
+    post:
+      summary: The invited student's account confirms a pending tutor request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [confirm_share], properties: {confirm_share: {type: boolean, const: true}}}
+      responses:
+        '200':
+          description: The invited adult can now accept the link
+          content:
+            application/json:
+              schema: {type: object, required: [status], properties: {status: {type: string, const: confirmed}}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
   /family/invitations:
     post:
       summary: Student explicitly grants academic sharing and gets a secret fragment link; no client student/guardian/role IDs

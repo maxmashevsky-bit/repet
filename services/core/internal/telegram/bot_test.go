@@ -241,10 +241,11 @@ func TestBotApplicationAndCallbackUseSharedSiteRecord(t *testing.T) {
 			}
 			var payload struct {
 				domain.TutorApplicationFields
-				Consent bool `json:"consent"`
+				Consent        bool   `json:"consent"`
+				ConsentVersion string `json:"consent_version"`
 			}
 			readBotRequest(t, request, &payload)
-			if !payload.Consent || payload.Name != "Ирина" || payload.Contact != "family@example.test" ||
+			if !payload.Consent || payload.ConsentVersion != domain.TutorApplicationNoticeVersion || payload.Name != "Ирина" || payload.Contact != "family@example.test" ||
 				payload.Goal != "oge" || payload.Grade != "9 класс" || payload.Note != "" {
 				t.Fatalf("application did not use the website payload: %#v", payload)
 			}
@@ -276,7 +277,7 @@ func TestBotApplicationAndCallbackUseSharedSiteRecord(t *testing.T) {
 	ctx := context.Background()
 	apply := botUpdate{ID: 42, Message: &botMessage{
 		Chat: botChat{ID: visitorChat, Type: "private"}, From: botUser{ID: visitorChat},
-		Text: "/apply Ирина | family@example.test | ОГЭ | 9 класс | - | согласна",
+		Text: "/apply Ирина | family@example.test | ОГЭ | 9 класс | - | согласна " + domain.TutorApplicationNoticeVersion,
 	}}
 	withoutConsent := *apply.Message
 	withoutConsent.Text = strings.ReplaceAll(withoutConsent.Text, "согласна", "позже")

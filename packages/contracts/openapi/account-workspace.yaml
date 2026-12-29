@@ -1,0 +1,241 @@
+openapi: 3.1.0
+info: {title: Repet account sessions, notification channels and workspace actions, version: 1.0.0}
+servers: [{url: /api/v1}]
+security: [{session: []}]
+paths:
+  /auth/sessions:
+    get:
+      summary: List active sessions of the current account, including the current session
+      parameters: [{$ref: '#/components/parameters/Offset'}]
+      responses:
+        '200':
+          description: A page of up to 20 sessions without credentials or network addresses
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AccountSession'}}
+                  total: {type: integer, minimum: 0}
+                  limit: {type: integer, const: 20}
+                  offset: {type: integer, minimum: 0}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+  /auth/sessions/others:
+    delete:
+      summary: Revoke all other sessions of the current account
+      responses:
+        '200': {$ref: '#/components/responses/Revoked'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+  /auth/sessions/{sessionID}:
+    parameters: [{in: path, name: sessionID, required: true, schema: {type: string, format: uuid}}]
+    delete:
+      summary: Revoke another session of the current account
+      responses:
+        '200': {$ref: '#/components/responses/Revoked'}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+  /me/telegram: &channel-state
+    get:
+      summary: Read the current account's channel settings, including a disabled channel
+      responses: &channel-results
+        '200': {$ref: '#/components/responses/ChannelState'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+    delete:
+      summary: Disconnect the current account and revoke queued deliveries
+      responses: *channel-results
+  /me/vk: *channel-state
+  /me/telegram/link: &channel-link
+    post:
+      summary: Start a short-lived personal link request
+      description: A verified Telegram bridge tutor must also use an MFA session. The returned start URL is for the account holder.
+      responses:
+        '201':
+          description: Settings with a new start URL
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/ChannelState'}
+                  - {type: object, required: [start_url], properties: {start_url: {type: string, format: uri}}}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {description: Channel disabled}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /me/vk/link: *channel-link
+  /me/telegram/link/{requestID}: &channel-cancel
+    parameters: [{$ref: '#/components/parameters/RequestID'}]
+    delete:
+      summary: Cancel the current account's link request
+      responses: &channel-update-results
+        '200': {$ref: '#/components/responses/ChannelState'}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+  /me/vk/link/{requestID}: *channel-cancel
+  /me/telegram/link/{requestID}/confirm: &channel-confirm
+    parameters: [{$ref: '#/components/parameters/RequestID'}]
+    post:
+      summary: Confirm a reserved request using the current account's session
+      description: A Telegram bridge tutor needs a verified email and an MFA session.
+      responses: *channel-update-results
+  /me/vk/link/{requestID}/confirm: *channel-confirm
+  /me/telegram/preferences: &channel-preferences
+    put:
+      summary: Replace the three notification preferences
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ChannelPreferences'}}}
+      responses: *channel-update-results
+  /me/vk/preferences: *channel-preferences
+  /lessons/{lessonID}/workflow:
+    parameters: [{in: path, name: lessonID, required: true, schema: {type: string, format: uuid}}]
+    get:
+      summary: Read the lesson workflow of the teaching tutor
+      responses:
+        '200': {$ref: '#/components/responses/Workflow'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+    patch:
+      summary: Advance or edit a lesson at its current revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, revision]
+              properties:
+                action: {type: string, enum: [start, finish, reschedule, cancel, topic, homework_sent, homework_later]}
+                revision: {type: integer, minimum: 0}
+                topic: {type: string, description: Provided only for the topic action}
+                starts_at: {type: string, format: date-time, description: Required for rescheduling}
+                ends_at: {type: string, format: date-time, description: Required for rescheduling}
+      responses:
+        '200': {$ref: '#/components/responses/Workflow'}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+        '422': {$ref: './core-compatibility.yaml#/components/responses/InvalidState'}
+  /tutor-applications:
+    get:
+      summary: List applications addressed to the signed-in verified tutor
+      parameters: [{$ref: '#/components/parameters/Offset'}]
+      responses:
+        '200':
+          description: Applications sorted newest first and a count of the tutor's new applications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applications, new_count, next_offset, enabled]
+                properties:
+                  applications: {type: array, maxItems: 25, items: {$ref: '#/components/schemas/TutorApplication'}}
+                  new_count: {type: integer, minimum: 0}
+                  next_offset: {type: [integer, 'null']}
+                  enabled: {type: boolean}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+  /tutor-applications/{applicationID}:
+    parameters: [{in: path, name: applicationID, required: true, schema: {type: string, format: uuid}}]
+    patch:
+      summary: Change the status of an application addressed to the signed-in tutor
+      description: Requires an allowed Origin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [status], properties: {status: {type: string, enum: [new, contacted, booked]}}}
+      responses:
+        '200':
+          description: Saved application
+          content: {application/json: {schema: {$ref: '#/components/schemas/TutorApplication'}}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: repet_session}
+  parameters:
+    RequestID: {in: path, name: requestID, required: true, schema: {type: string, format: uuid}}
+    Offset: {in: query, name: offset, schema: {type: integer, minimum: 0, maximum: 100000, default: 0}}
+  responses:
+    Revoked:
+      description: Revocation accepted
+      content:
+        application/json:
+          schema: {type: object, required: [status], properties: {status: {type: string, const: revoked}}}
+    ChannelState:
+      description: Current connection, request and preferences
+      content: {application/json: {schema: {$ref: '#/components/schemas/ChannelState'}}}
+    Workflow:
+      description: Current workflow with server timestamps and revision
+      content: {application/json: {schema: {$ref: '#/components/schemas/Workflow'}}}
+  schemas:
+    AccountSession:
+      type: object
+      required: [id, created_at, expires_at, current]
+      properties:
+        id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        current: {type: boolean}
+    ChannelState:
+      type: object
+      required: [enabled, connection, request, preferences]
+      properties:
+        enabled: {type: boolean}
+        connection:
+          type: [object, 'null']
+          required: [available, connected_at]
+          properties: {available: {type: boolean}, connected_at: {type: string, format: date-time}}
+        request:
+          type: [object, 'null']
+          required: [id, status, expires_at]
+          properties:
+            id: {type: string, format: uuid}
+            status: {type: string, enum: [pending, reserved, expired]}
+            expires_at: {type: string, format: date-time}
+            display_name: {type: string}
+        preferences: {$ref: '#/components/schemas/ChannelPreferences'}
+    ChannelPreferences:
+      type: object
+      additionalProperties: false
+      required: [assignments, reviews, lessons]
+      properties: {assignments: {type: boolean}, reviews: {type: boolean}, lessons: {type: boolean}}
+    Workflow:
+      type: object
+      required: [status, started_at, finished_at, topic, homework_sent_at, homework_due_at, revision, scheduled_start_at, scheduled_end_at]
+      properties:
+        status: {type: string, enum: [scheduled, cancelled, completed]}
+        started_at: {type: [string, 'null'], format: date-time}
+        finished_at: {type: [string, 'null'], format: date-time}
+        topic: {type: string}
+        homework_sent_at: {type: [string, 'null'], format: date-time}
+        homework_due_at: {type: [string, 'null'], format: date-time, description: Tutor's reminder to assign homework}
+        revision: {type: integer, minimum: 0}
+        scheduled_start_at: {type: string, format: date-time}
+        scheduled_end_at: {type: string, format: date-time}
+    TutorApplication:
+      type: object
+      required: [id, name, contact, goal, grade, note, status, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, example: Мария}
+        contact: {type: string, example: maria@example.test}
+        goal: {type: string, enum: [school, oge, ege, other]}
+        grade: {type: string}
+        note: {type: string}
+        status: {type: string, enum: [new, contacted, booked]}
+        created_at: {type: string, format: date-time}

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"tutor-platform/services/core/internal/apperr"
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
@@ -31,6 +32,22 @@ import (
 )
 
 type testPDFExtractor struct{ data []byte }
+
+type delayedPDFExtractor struct {
+	testPDFExtractor
+	started chan struct{}
+	release <-chan struct{}
+}
+
+func (e delayedPDFExtractor) Extract(ctx context.Context, data []byte) (pdfextract.Result, error) {
+	close(e.started)
+	select {
+	case <-e.release:
+		return e.testPDFExtractor.Extract(ctx, data)
+	case <-ctx.Done():
+		return pdfextract.Result{}, ctx.Err()
+	}
+}
 
 type unavailablePDFExtractor struct{}
 
@@ -389,15 +406,64 @@ func TestPDFImportsPostgres(t *testing.T) {
 			t.Fatal(results, errs)
 		}
 		jobID := results[0].ID
-		if _, err := pool.Exec(t.Context(), `update pdf_imports set status='extracting',extraction_attempts=1,lease_token=$2,lease_until=now()-interval '1 second' where id=$1`, jobID, uuid()); err != nil {
+		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		started := make(chan struct{})
+		result := make(chan error, 1)
+		delayedStore := store.NewWithPDF(pool, objects, delayedPDFExtractor{
+			testPDFExtractor: testPDFExtractor{picture.Bytes()},
+			started:          started,
+			release:          release,
+		})
+		go func() {
+			worked, err := delayedStore.ProcessPDFImport(ctx)
+			if !worked && err == nil {
+				err = errors.New("initial worker found no job")
+			}
+			result <- err
+		}()
+		defer func() {
+			cancel()
+			if result != nil {
+				<-result
+			}
+		}()
+		select {
+		case <-started:
+		case err := <-result:
+			result = nil
+			t.Fatalf("initial worker stopped before extraction: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("initial worker did not claim the job")
+		}
+		var remaining float64
+		if err := pool.QueryRow(t.Context(), `select extract(epoch from (lease_until-now())) from pdf_imports
+			where id=$1 and status='extracting' and lease_token is not null and extraction_attempts=1`, jobID).Scan(&remaining); err != nil || remaining < 110 || remaining > 120 {
+			t.Fatalf("expected a two-minute lease, remaining %.2f seconds: %v", remaining, err)
+		}
+		if worked, err := st.ProcessPDFImport(t.Context()); err != nil || worked {
+			t.Fatal("another worker took a live lease", worked, err)
+		}
+		if _, err := pool.Exec(t.Context(), `update pdf_imports set lease_until=now()-interval '1 second' where id=$1`, jobID); err != nil {
 			t.Fatal(err)
 		}
 		if worked, err := st.ProcessPDFImport(t.Context()); err != nil || !worked {
 			t.Fatal(worked, err)
 		}
-		var count int
-		if err := pool.QueryRow(t.Context(), `select count(*) from pdf_assets where import_id=$1`, jobID).Scan(&count); err != nil || count != 4 {
-			t.Fatal(count, err)
+		close(release)
+		staleErr := <-result
+		result = nil
+		if !errors.Is(staleErr, apperr.ErrNotFound) {
+			t.Fatalf("expected the old lease to be rejected: %v", staleErr)
+		}
+		var attempts, assets, pages int
+		var status string
+		err := pool.QueryRow(t.Context(), `select extraction_attempts, status,
+			(select count(*) from pdf_assets where import_id=$1),
+			(select count(*) from pdf_pages where import_id=$1)
+			from pdf_imports where id=$1 and lease_token is null and lease_until is null`, jobID).Scan(&attempts, &status, &assets, &pages)
+		if err != nil || attempts != 2 || status != "ocr_required" || assets != 4 || pages != 2 {
+			t.Fatal(attempts, status, assets, pages, err)
 		}
 	})
 	t.Run("cancelled upload removes the uncommitted original", func(t *testing.T) {

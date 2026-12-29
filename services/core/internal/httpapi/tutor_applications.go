@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
@@ -24,7 +25,27 @@ var phoneSeparators = strings.NewReplacer(" ", "", "\u00a0", "", "-", "", "(", "
 
 type tutorApplication struct {
 	domain.TutorApplicationFields
-	Consent bool `json:"consent"`
+	Consent        bool   `json:"consent"`
+	ConsentVersion string `json:"consent_version"`
+}
+
+func (s *Server) tutorApplicationMode() string {
+	if s.cfg.TutorApplicationOwnerEmail != "" {
+		return "inbox"
+	}
+	if s.cfg.TutorApplicationEmail != "" {
+		return "smtp"
+	}
+	return "unavailable"
+}
+
+func (s *Server) tutorApplicationNotice(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, map[string]string{
+		"version": domain.TutorApplicationNoticeVersion,
+		"href":    domain.TutorApplicationNoticePath,
+		"mode":    s.tutorApplicationMode(),
+	})
 }
 
 func (s *Server) sendTutorApplication(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +53,7 @@ func (s *Server) sendTutorApplication(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, ErrForbidden)
 		return
 	}
-	if s.cfg.TutorApplicationOwnerEmail == "" && s.cfg.TutorApplicationEmail == "" {
+	if s.tutorApplicationMode() == "unavailable" {
 		writeApplicationUnavailable(w)
 		return
 	}
@@ -40,7 +61,7 @@ func (s *Server) sendTutorApplication(w http.ResponseWriter, r *http.Request) {
 	if ip == "" {
 		ip = "unknown"
 	}
-	s.acceptTutorApplication(w, r, "tutor-application:ip", ip, false)
+	s.acceptTutorApplication(w, r, "tutor-application:ip", ip, "web")
 }
 
 func (s *Server) submitTelegramApplication(w http.ResponseWriter, r *http.Request) {
@@ -53,10 +74,10 @@ func (s *Server) submitTelegramApplication(w http.ResponseWriter, r *http.Reques
 		WriteError(w, ErrForbidden)
 		return
 	}
-	s.acceptTutorApplication(w, r, "tutor-application:telegram-chat", strconv.FormatInt(chatID, 10), true)
+	s.acceptTutorApplication(w, r, "tutor-application:telegram-chat", strconv.FormatInt(chatID, 10), "telegram")
 }
 
-func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, scope, subject string, requireKey bool) {
+func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, scope, subject, channel string) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var application tutorApplication
 	if err := decodeJSON(r, &application); err != nil || !application.normalize() {
@@ -64,7 +85,7 @@ func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	key := ""
-	if headers := r.Header.Values("Idempotency-Key"); requireKey || len(headers) != 0 {
+	if headers := r.Header.Values("Idempotency-Key"); channel == "telegram" || len(headers) != 0 {
 		if len(headers) != 1 || !platform.ValidUUID(headers[0]) {
 			WriteError(w, ErrBadRequest)
 			return
@@ -79,9 +100,11 @@ func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, 
 		WriteError(w, err)
 		return
 	}
-	if retry > 0 {
+	consent := domain.TutorApplicationConsent{Version: application.ConsentVersion, Channel: channel}
+	outdated := consent.Version != domain.TutorApplicationNoticeVersion
+	if retry > 0 || outdated {
 		if key != "" && s.cfg.TutorApplicationOwnerEmail != "" {
-			matched, err := s.store.MatchTutorApplicationSubmission(r.Context(), s.cfg.TutorApplicationOwnerEmail, application.TutorApplicationFields, key)
+			matched, err := s.store.MatchTutorApplicationSubmission(r.Context(), s.cfg.TutorApplicationOwnerEmail, application.TutorApplicationFields, key, consent)
 			if err != nil {
 				WriteError(w, err)
 				return
@@ -91,12 +114,26 @@ func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 		}
-		s.writeRateLimited(w, "tutor-application", retry)
+		if retry > 0 {
+			s.writeRateLimited(w, "tutor-application", retry)
+			return
+		}
+		WriteJSON(w, http.StatusConflict, map[string]AppError{
+			"error": {Code: "application_notice_changed", Message: "Откройте актуальные условия и подтвердите согласие заново.", Status: http.StatusConflict},
+		})
 		return
 	}
 	if s.cfg.TutorApplicationOwnerEmail != "" {
+		if _, err := s.store.TelegramBridgeTutor(r.Context(), s.cfg.TutorApplicationOwnerEmail); err != nil {
+			if !errors.Is(err, ErrForbidden) {
+				WriteError(w, err)
+				return
+			}
+			writeApplicationUnavailable(w)
+			return
+		}
 		waitForTelegramChat := s.cfg.TutorApplicationTelegramPairingCode != ""
-		if err := s.store.CreateTutorApplication(r.Context(), s.cfg.TutorApplicationOwnerEmail, application.TutorApplicationFields, key, s.cfg.TutorApplicationTelegramChatID, waitForTelegramChat); err != nil {
+		if err := s.store.CreateTutorApplication(r.Context(), s.cfg.TutorApplicationOwnerEmail, application.TutorApplicationFields, key, consent, s.cfg.TutorApplicationTelegramChatID, waitForTelegramChat); err != nil {
 			WriteError(w, err)
 			return
 		}
@@ -176,7 +213,7 @@ func (a *tutorApplication) normalize() bool {
 	a.Contact = strings.TrimSpace(a.Contact)
 	a.Grade = strings.TrimSpace(a.Grade)
 	a.Note = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(a.Note, "\r\n", "\n"), "\r", "\n"))
-	return a.Consent && a.Name != "" && validApplicationText(a.Name, 80, false) &&
+	return a.Consent && validApplicationText(a.ConsentVersion, 64, false) && a.Name != "" && validApplicationText(a.Name, 80, false) &&
 		validApplicationText(a.Contact, 120, false) && validApplicationContact(a.Contact) &&
 		domain.TutorApplicationGoalLabel(a.Goal) != "" && validApplicationText(a.Grade, 40, false) &&
 		validApplicationText(a.Note, 500, true)

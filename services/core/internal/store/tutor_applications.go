@@ -22,9 +22,10 @@ var tutorApplicationTelegramRetryDelays = []time.Duration{
 
 const tutorApplicationTelegramMaxRetryDelay = time.Hour
 
-func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail string, fields domain.TutorApplicationFields, submissionKey string, chatID int64, waitForTelegramChat bool) error {
+func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail string, fields domain.TutorApplicationFields, submissionKey string, consent domain.TutorApplicationConsent, chatID int64, waitForTelegramChat bool) error {
 	recipient := strings.ToLower(strings.TrimSpace(recipientEmail))
-	if !validEmail(recipient) || chatID < 0 || chatID > 0 && waitForTelegramChat || submissionKey != "" && !platform.ValidUUID(submissionKey) {
+	if consent.Version == "" || (consent.Channel != "web" && consent.Channel != "telegram") ||
+		!validEmail(recipient) || chatID < 0 || chatID > 0 && waitForTelegramChat || submissionKey != "" && !platform.ValidUUID(submissionKey) {
 		return apperr.ErrBadRequest
 	}
 	var inserted bool
@@ -32,10 +33,12 @@ func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail strin
 		with submitted as (
 			insert into tutor_applications (
 				organization_id, recipient_email, submission_key, name, contact, goal, grade, note,
-				telegram_chat_id, telegram_available_at, telegram_waiting_for_chat
+				telegram_chat_id, telegram_available_at, telegram_waiting_for_chat,
+				consent_version, consent_channel, consent_received_at
 			) values (
 				$1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8,
-				nullif($9::bigint, 0), case when $9::bigint > 0 then clock_timestamp() end, $10
+				nullif($9::bigint, 0), case when $9::bigint > 0 then clock_timestamp() end, $10,
+				$11, $12, clock_timestamp()
 			)
 			on conflict (organization_id, recipient_email, submission_key) do nothing
 			returning id, organization_id, recipient_email
@@ -49,7 +52,7 @@ func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail strin
 			on conflict (user_id, idempotency_key) do nothing
 		)
 		select exists (select 1 from submitted)
-	`, DefaultOrganizationID, recipient, submissionKey, fields.Name, fields.Contact, fields.Goal, fields.Grade, fields.Note, chatID, waitForTelegramChat).Scan(&inserted)
+	`, DefaultOrganizationID, recipient, submissionKey, fields.Name, fields.Contact, fields.Goal, fields.Grade, fields.Note, chatID, waitForTelegramChat, consent.Version, consent.Channel).Scan(&inserted)
 	if err != nil {
 		return apperr.ErrInternal
 	}
@@ -59,7 +62,7 @@ func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail strin
 		}
 		return nil
 	}
-	matched, err := s.MatchTutorApplicationSubmission(ctx, recipient, fields, submissionKey)
+	matched, err := s.MatchTutorApplicationSubmission(ctx, recipient, fields, submissionKey, consent)
 	if err != nil {
 		return err
 	}
@@ -70,23 +73,28 @@ func (s *Store) CreateTutorApplication(ctx context.Context, recipientEmail strin
 }
 
 // MatchTutorApplicationSubmission confirms that a retry already has a saved application.
-func (s *Store) MatchTutorApplicationSubmission(ctx context.Context, recipient string, fields domain.TutorApplicationFields, submissionKey string) (bool, error) {
+func (s *Store) MatchTutorApplicationSubmission(ctx context.Context, recipient string, fields domain.TutorApplicationFields, submissionKey string, consent domain.TutorApplicationConsent) (bool, error) {
 	recipient = strings.ToLower(strings.TrimSpace(recipient))
 	if !validEmail(recipient) || !platform.ValidUUID(submissionKey) {
 		return false, apperr.ErrBadRequest
 	}
 	var saved domain.TutorApplicationFields
+	var savedConsent domain.TutorApplicationConsent
 	err := s.db.QueryRow(ctx, `
-		select name, contact, goal, grade, note from tutor_applications
+		select name, contact, goal, grade, note, coalesce(consent_version, ''), coalesce(consent_channel, '')
+		from tutor_applications
 		where organization_id=$1 and recipient_email=$2 and submission_key=$3
-	`, DefaultOrganizationID, recipient, submissionKey).Scan(&saved.Name, &saved.Contact, &saved.Goal, &saved.Grade, &saved.Note)
+	`, DefaultOrganizationID, recipient, submissionKey).Scan(&saved.Name, &saved.Contact, &saved.Goal, &saved.Grade, &saved.Note, &savedConsent.Version, &savedConsent.Channel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, apperr.ErrInternal
 	}
-	if saved != fields {
+	// A pre-migration row has no known channel or version. Only an old
+	// request without a version can acknowledge it, without backfilling consent.
+	if saved != fields || savedConsent.Version != consent.Version ||
+		(savedConsent.Channel != "" && savedConsent.Channel != consent.Channel) {
 		return false, apperr.ErrConflict
 	}
 	return true, nil

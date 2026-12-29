@@ -109,7 +109,7 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
     {workflow?.finished_at ? <div>
       <p>Завершено {formatDateTime(workflow.finished_at, timezone)}</p>
       {workflow.homework_sent_at ? <p>Домашнее задание отмечено как отправленное.</p> : <>
-        {workflow.homework_due_at ? <p>Напоминание об отправке ДЗ {formatDateTime(workflow.homework_due_at, timezone)}</p> : null}
+        {workflow.homework_due_at ? <p>Напоминание преподавателю выдать ДЗ {formatDateTime(workflow.homework_due_at, timezone)}</p> : null}
         <div className="actions">
           <button type="button" disabled={busy} onClick={() => void update({action: "homework_sent"})}>Отметить отправку ДЗ</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => void update({action: "homework_later"})}>Напомнить через 30 минут</button>

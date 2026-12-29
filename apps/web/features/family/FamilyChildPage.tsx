@@ -20,15 +20,25 @@ export function FamilyChildPage({studentID, initialView = "overview", focusID}: 
   initialView?: View;
   focusID?: string;
 }) {
- const { dashboard: { user: { timezone } } } = useWorkspace();
+ const { dashboard: { user: { id: accountID, timezone } } } = useWorkspace();
  const[query,setQuery]=useState<FamilyQuery>(()=>familyRange()),[view,setView]=useState<View>(initialView),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState<unknown>(),[data,setData]=useState<{key:string;report?:FamilySectionReport;error?:unknown}>({key:""});const section=view==="billing"?"header":view;
  const focus = view === initialView ? focusID : undefined;
- const key=JSON.stringify([studentID,query,section,revision,focus]);
+ const key=JSON.stringify([accountID,studentID,query,section,revision,focus]);
  useEffect(()=>{const c=new AbortController();familyApi.report(studentID,query,c.signal,section,focus).then(value=>parseFamilySection(value,section)).then(report=>{if(report.student.id!==studentID)throw new Error("Некорректный кабинет ребёнка.");if(!c.signal.aborted)setData({key,report});}).catch((error:unknown)=>{if(!c.signal.aborted)setData({key,error});});return()=>c.abort();},[studentID,query,section,key,focus]);
+ useEffect(() => {
+  const revalidate = () => setRevision((value) => value + 1);
+  const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
+  window.addEventListener("focus", revalidate);
+  window.addEventListener("pageshow", onPageShow);
+  return () => {
+    window.removeEventListener("focus", revalidate);
+    window.removeEventListener("pageshow", onPageShow);
+  };
+ }, []);
  function period(e:FormEvent<HTMLFormElement>){e.preventDefault();const f=new FormData(e.currentTarget);setQuery({...familyRange(),from:String(f.get("from")),to:String(f.get("to"))});}
  async function read(){if(busy)return;setBusy(true);setError(undefined);try{await familyApi.read(studentID);setRevision(n=>n+1);}catch(e){setError(e);}finally{setBusy(false);}}
  function pager(page:{offset:number;limit:number;total:number},field:keyof Omit<FamilyQuery,"from"|"to">,label:string){return <ReviewPager page={page} label={label} change={n=>setQuery(q=>({...q,[field]:n}))}/>;}
- const r=data.report;
+ const r=data.key===key?data.report:undefined;
  const header=r?.student.id===studentID?r:undefined;
  return <section className="family-child">
   <Link href="/family" className="inline-link material-back"><Icon name="arrow" className="back" size={17}/>Семья</Link>

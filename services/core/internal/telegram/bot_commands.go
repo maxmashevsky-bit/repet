@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -44,6 +45,9 @@ func (bot *Bot) command(ctx context.Context, chatID, updateID int64, command, in
 	case "/applications":
 		return protectedReply(bot.applications(ctx, chatID, input))
 	case "/application":
+		if !bot.applicationAccess.AllowsChanges() {
+			return protectedReply(bot.applicationCabinet())
+		}
 		fields := strings.Fields(input)
 		if len(fields) != 2 {
 			return protectedReply("Формат команды\n/application ID new|contacted|booked")
@@ -58,14 +62,18 @@ func (bot *Bot) command(ctx context.Context, chatID, updateID int64, command, in
 }
 
 func (bot *Bot) tutorCommandHelp() string {
-	return "Команды преподавателя\n\n" +
+	help := "Команды преподавателя\n\n" +
 		"/students — ученики с активным доступом и карточки плана\n" +
 		"/cards — карточки рабочего плана\n" +
 		"/addstudent Имя — добавить карточку в рабочий план\n" +
-		"/invite Почта | Имя — создать ссылку для аккаунта ученика\n" +
-		"/applications — последние заявки и их статусы\n" +
-		"/application ID new|contacted|booked — изменить статус\n" +
-		"/apply — подать заявку на занятие\n\n" + bot.publicURL + "/dashboard"
+		"/invite Почта | Имя — создать ссылку для аккаунта ученика\n"
+	if bot.applicationAccess.AllowsDetails() {
+		help += "/applications — последние заявки и их статусы\n"
+	}
+	if bot.applicationAccess.AllowsChanges() {
+		help += "/application ID new|contacted|booked — изменить статус\n"
+	}
+	return help + "/apply — подать заявку на занятие\n\n" + bot.publicURL + "/dashboard"
 }
 
 func (bot *Bot) updateKey(kind string, chatID, updateID int64) string {
@@ -176,7 +184,14 @@ func (bot *Bot) inviteStudent(ctx context.Context, chatID, updateID int64, input
 	}
 }
 
+func (bot *Bot) applicationCabinet() string {
+	return "Откройте заявки в кабинете преподавателя.\n" + bot.publicURL + "/dashboard#tutor-applications"
+}
+
 func (bot *Bot) applications(ctx context.Context, chatID int64, input string) string {
+	if !bot.applicationAccess.AllowsDetails() {
+		return bot.applicationCabinet()
+	}
 	offset, ok := botOffset(input)
 	if !ok {
 		return "Формат команды\n/applications [смещение]"
@@ -196,7 +211,7 @@ func (bot *Bot) applications(ctx context.Context, chatID int64, input string) st
 	}
 	if len(page.Applications) == 0 {
 		lines = append(lines, "На этой странице пока нет заявок.")
-	} else {
+	} else if bot.applicationAccess.AllowsChanges() {
 		lines = append(lines, "", "Изменить статус /application ID new|contacted|booked")
 	}
 	if page.NextOffset != nil {
@@ -219,6 +234,9 @@ func applicationStatusLabel(status string) string {
 }
 
 func (bot *Bot) changeApplicationStatus(ctx context.Context, chatID int64, id, status string) string {
+	if !bot.applicationAccess.AllowsChanges() {
+		return "Измените статус заявки в кабинете преподавателя."
+	}
 	label := applicationStatusLabel(status)
 	if !platform.ValidUUID(id) || label == "" {
 		return "Проверьте ID и статус заявки."
@@ -236,9 +254,9 @@ func (bot *Bot) changeApplicationStatus(ctx context.Context, chatID int64, id, s
 
 func (bot *Bot) applicationHelp() string {
 	return "Заявка на занятие в Репете\n\n" +
-		"/apply Имя | Контакт | Цель | Класс | Комментарий | согласен\n\n" +
+		"/apply Имя | Контакт | Цель | Класс | Комментарий | согласен " + domain.TutorApplicationNoticeVersion + "\n\n" +
 		"Укажите телефон, почту или @username. Цель — школа, ОГЭ, ЕГЭ или другое. Вместо класса и комментария можно поставить дефис.\n\n" +
-		"Словом «согласен» или «согласна» вы подтверждаете согласие на обработку данных для ответа на заявку и уведомление преподавателя в Telegram. Политика конфиденциальности\n" + bot.publicURL + "/privacy"
+		"Анкета передаётся через Telegram и сохраняется в кабинете преподавателя для ответа. Ознакомьтесь с условиями и укажите слово «согласен» или «согласна» и редакцию из примера.\n" + bot.publicURL + domain.TutorApplicationNoticePath
 }
 
 func (bot *Bot) submitApplication(ctx context.Context, chatID, updateID int64, input string) string {
@@ -249,24 +267,29 @@ func (bot *Bot) submitApplication(ctx context.Context, chatID, updateID int64, i
 	for i := range fields {
 		fields[i] = strings.TrimSpace(fields[i])
 	}
-	consent := strings.ToLower(fields[5])
+	consent := strings.Fields(strings.ToLower(fields[5]))
 	goal := applicationGoal(fields[2])
-	if (consent != "согласен" && consent != "согласна") || goal == "" || fields[0] == "" || fields[1] == "" {
+	if len(consent) != 2 || (consent[0] != "согласен" && consent[0] != "согласна") || goal == "" || fields[0] == "" || fields[1] == "" {
 		return bot.applicationHelp()
 	}
 	body := struct {
 		domain.TutorApplicationFields
-		Consent bool `json:"consent"`
+		Consent        bool   `json:"consent"`
+		ConsentVersion string `json:"consent_version"`
 	}{
 		TutorApplicationFields: domain.TutorApplicationFields{
 			Name: fields[0], Contact: fields[1], Goal: goal, Grade: optionalApplicationField(fields[3]), Note: optionalApplicationField(fields[4]),
 		},
-		Consent: true,
+		Consent: true, ConsentVersion: consent[1],
 	}
 	var result struct {
 		Status string `json:"status"`
 	}
 	if err := bot.site.post(ctx, chatID, "/applications", body, &result, bot.updateKey("application", chatID, updateID)); err != nil {
+		var statusErr botStatusError
+		if errors.As(err, &statusErr) && int(statusErr) == http.StatusConflict {
+			return bot.applicationHelp()
+		}
 		return botSiteError(err)
 	}
 	if result.Status != "sent" {

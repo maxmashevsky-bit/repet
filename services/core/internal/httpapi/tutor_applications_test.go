@@ -45,7 +45,7 @@ func (l *applicationTestLimit) ConsumeAuthLimits(_ context.Context, limits []sto
 
 func TestTutorApplicationDelivery(t *testing.T) {
 	const origin = "http://localhost:3000"
-	const valid = `{"name":"Мария","contact":"+7 (999) 123-45-67","goal":"oge","grade":"9","note":"Пробела в геометрии", "consent":true}`
+	const valid = `{"name":"Мария","contact":"+7 (999) 123-45-67","goal":"oge","grade":"9","note":"Пробела в геометрии", "consent":true,"consent_version":"` + domain.TutorApplicationNoticeVersion + `"}`
 	addr, messages := testSMTP(t)
 	cfg := config.Config{
 		CORSAllowedOrigins: []string{origin}, RequestBodyLimitByte: 1 << 20,
@@ -70,6 +70,7 @@ func TestTutorApplicationDelivery(t *testing.T) {
 		{"missing origin", "", valid, http.StatusForbidden},
 		{"foreign origin", "http://elsewhere.test", valid, http.StatusForbidden},
 		{"missing consent", origin, strings.Replace(valid, "true", "false", 1), http.StatusBadRequest},
+		{"client channel", origin, strings.TrimSuffix(valid, "}") + `,"consent_channel":"telegram"}`, http.StatusBadRequest},
 		{"invalid contact", origin, strings.Replace(valid, "+7 (999) 123-45-67", "некорректный контакт", 1), http.StatusBadRequest},
 		{"server-owned field", origin, strings.TrimSuffix(valid, "}") + `,"owner_id":"other"}`, http.StatusBadRequest},
 		{"oversized request", origin, strings.Repeat(" ", 8<<10) + valid, http.StatusBadRequest},
@@ -82,6 +83,10 @@ func TestTutorApplicationDelivery(t *testing.T) {
 	}
 	if limits.calls != 0 {
 		t.Fatalf("invalid applications used the delivery quota: %d", limits.calls)
+	}
+	if got := post(handler, origin, strings.Replace(valid, domain.TutorApplicationNoticeVersion, "outdated", 1)); got.Code != http.StatusConflict ||
+		!strings.Contains(got.Body.String(), "application_notice_changed") {
+		t.Fatalf("outdated application reached delivery: %d %s", got.Code, got.Body)
 	}
 	limits.retry = 15 * time.Second
 	if got := post(handler, origin, valid); got.Code != http.StatusTooManyRequests || got.Header().Get("Retry-After") != "15" {
@@ -123,7 +128,7 @@ func TestTutorApplicationDelivery(t *testing.T) {
 
 func TestTelegramApplicationSubmissionRejectsInvalidRequests(t *testing.T) {
 	const path = "/api/v1/internal/telegram/applications"
-	const body = `{"name":"Мария","contact":"@fixture","goal":"oge","grade":"9","consent":true}`
+	const body = `{"name":"Мария","contact":"@fixture","goal":"oge","grade":"9","consent":true,"consent_version":"` + domain.TutorApplicationNoticeVersion + `"}`
 	const key = "00000000-0000-4000-8000-000000000001"
 	const secret = "test-only-machine-credential-not-for-use"
 	const origin = "https://example.test"
@@ -216,13 +221,15 @@ func TestTelegramApplicationSubmissionSharesInboxAndNotificationPostgres(t *test
 	}
 	applicantChat := strconv.FormatInt(1000+chatNumber, 10)
 	const origin = "https://example.test"
-	const body = `{"name":"Мария","contact":"@fixture","goal":"oge","grade":"9","note":"Комментарий только в кабинете","consent":true}`
+	const body = `{"name":"Мария","contact":"@fixture","goal":"oge","grade":"9","note":"Комментарий только в кабинете","consent":true,"consent_version":"` + domain.TutorApplicationNoticeVersion + `"}`
 	st := store.New(pool)
 	owner, cookie := fixtureTutor(t, st, event+"@example.test", "Teacher", "password123")
 	if _, err := pool.Exec(ctx, "update users set email_verified_at=now() where id=$1", owner.ID); err != nil {
 		t.Fatal(err)
 	}
+	mailAddress, mail := testSMTP(t)
 	cfg := config.Config{
+		SMTPAddr: mailAddress, SMTPFrom: "fixture@example.test", TutorApplicationEmail: "unused@example.test",
 		TelegramBridgeSecret: "test-only-machine-credential-not-for-use", TelegramBridgeChatID: 421,
 		TutorApplicationOwnerEmail: owner.Email, TutorApplicationTelegramChatID: 421,
 		RequestBodyLimitByte: 1 << 20, CORSAllowedOrigins: []string{origin},
@@ -232,6 +239,14 @@ func TestTelegramApplicationSubmissionSharesInboxAndNotificationPostgres(t *test
 	botHandler := NewBotInternalServer(cfg, logger, st)
 	const telegramPath = "/api/v1/internal/telegram/applications"
 	const websitePath = "/api/v1/tutor-applications"
+	noticeResponse := httptest.NewRecorder()
+	handler.ServeHTTP(noticeResponse, httptest.NewRequest(http.MethodGet, websitePath+"/notice", nil))
+	if noticeResponse.Code != http.StatusOK || noticeResponse.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(noticeResponse.Body.String(), domain.TutorApplicationNoticeVersion) ||
+		!strings.Contains(noticeResponse.Body.String(), `"mode":"inbox"`) {
+		t.Fatalf("invalid public notice: %d %s", noticeResponse.Code, noticeResponse.Body)
+	}
+
 	send := func(method, path, payload, chatID string, status int, keys ...string) []byte {
 		t.Helper()
 		request := httptest.NewRequest(method, path, strings.NewReader(payload))
@@ -266,7 +281,47 @@ func TestTelegramApplicationSubmissionSharesInboxAndNotificationPostgres(t *test
 	send(http.MethodPost, telegramPath, body, applicantChat, http.StatusCreated)
 	send(http.MethodPost, telegramPath, body, applicantChat, http.StatusCreated)
 	send(http.MethodPost, telegramPath, strings.Replace(body, "Мария", "Ирина", 1), applicantChat, http.StatusConflict)
-	send(http.MethodPost, websitePath, strings.Replace(body, "Мария", "Наталья", 1), "", http.StatusCreated)
+	webBody := strings.Replace(body, "Мария", "Наталья", 1)
+	oldBody := strings.Replace(webBody, domain.TutorApplicationNoticeVersion, "synthetic-old-notice", 1)
+	if _, err := pool.Exec(ctx, "update users set email_verified_at=null where id=$1", owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPost, websitePath, webBody, "", http.StatusServiceUnavailable)
+	if _, err := pool.Exec(ctx, "update users set email_verified_at=now() where id=$1", owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPost, websitePath, oldBody, "", http.StatusConflict)
+	send(http.MethodPost, websitePath, webBody, "", http.StatusCreated)
+	var recorded int
+	if err := pool.QueryRow(ctx, `select count(*) from tutor_applications
+		where recipient_email=$1 and consent_version=$2 and consent_received_at between created_at - interval '1 second' and now()
+		and ((submission_key=$3 and consent_channel='telegram') or (submission_key=$4 and consent_channel='web'))`,
+		owner.Email, domain.TutorApplicationNoticeVersion, event, webEvent).Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatalf("server-owned consent evidence: count=%d, error=%v", recorded, err)
+	}
+	var acceptedAt time.Time
+	if err := pool.QueryRow(ctx, `update tutor_applications set consent_version='synthetic-old-notice'
+		where recipient_email=$1 and submission_key=$2 returning consent_received_at`, owner.Email, webEvent).Scan(&acceptedAt); err != nil {
+		t.Fatal(err)
+	}
+	send(http.MethodPost, websitePath, oldBody, "", http.StatusCreated)
+	send(http.MethodPost, websitePath, webBody, "", http.StatusConflict)
+	var matched bool
+	if err := pool.QueryRow(ctx, `select consent_received_at=$3 and consent_version='synthetic-old-notice'
+		from tutor_applications where recipient_email=$1 and submission_key=$2`, owner.Email, webEvent, acceptedAt).Scan(&matched); err != nil || !matched {
+		t.Fatalf("consent changed during replay: %v, %v", matched, err)
+	}
+	// Older rows retain unknown evidence, even when an accepted request is retried.
+	if _, err := pool.Exec(ctx, `update tutor_applications set consent_version=null, consent_channel=null, consent_received_at=null
+		where recipient_email=$1 and submission_key=$2`, owner.Email, webEvent); err != nil {
+		t.Fatal(err)
+	}
+	oldBody = strings.Replace(webBody, `,"consent_version":"`+domain.TutorApplicationNoticeVersion+`"`, "", 1)
+	send(http.MethodPost, websitePath, oldBody, "", http.StatusCreated)
+	if err := pool.QueryRow(ctx, `select consent_received_at is null and consent_version is null and consent_channel is null
+		from tutor_applications where recipient_email=$1 and submission_key=$2`, owner.Email, webEvent).Scan(&matched); err != nil || !matched {
+		t.Fatalf("historic consent was backfilled: %v, %v", matched, err)
+	}
 	send(http.MethodGet, telegramPath, "", applicantChat, http.StatusForbidden)
 	send(http.MethodPatch, telegramPath+"/"+event, `{"status":"booked"}`, applicantChat, http.StatusForbidden)
 
@@ -284,6 +339,29 @@ func TestTelegramApplicationSubmissionSharesInboxAndNotificationPostgres(t *test
 		if telegram.Applications[i].ID != app.ID || app.Note == "" || telegram.Applications[i].Note != "" {
 			t.Fatal("the views must share the same applications and keep notes on the website")
 		}
+	}
+	for _, restricted := range []struct {
+		mode       domain.TelegramApplicationAccess
+		listStatus int
+	}{
+		{domain.TelegramApplicationSignal, http.StatusForbidden},
+		{domain.TelegramApplicationRead, http.StatusOK},
+	} {
+		restrictedConfig := cfg
+		restrictedConfig.TelegramApplicationAccess = restricted.mode
+		original := botHandler
+		botHandler = NewBotInternalServer(restrictedConfig, logger, st)
+		response := send(http.MethodGet, telegramPath, "", "421", restricted.listStatus)
+		if restricted.mode == domain.TelegramApplicationSignal && strings.Contains(string(response), "@fixture") {
+			t.Fatal("signal mode exposed contact details")
+		}
+		send(http.MethodPatch, telegramPath+"/"+website.Applications[0].ID, `{"status":"booked"}`, "421", http.StatusForbidden)
+		botHandler = original
+	}
+	select {
+	case <-mail:
+		t.Fatal("the inbox application was also sent by SMTP")
+	default:
 	}
 	var queued int
 	if err := pool.QueryRow(ctx, `select count(*) from tutor_applications

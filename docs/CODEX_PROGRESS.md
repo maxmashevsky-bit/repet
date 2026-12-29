@@ -34,10 +34,14 @@
 | 15 | Мессенджер, файлы и уведомления | DONE | 2026-10-30 | 0020polling/read/unread/retry и0021private PNG/JPG/TXT CDR/quota/ACL, assignment preview/native lesson links, submit/grade notification deep links; полный Go/race/lint/build и browser двух клиентов прошли | Нет по критерию15; узкая allowlist, не универсальный AV, storage/offline ограничения в MESSAGING/ADR0004 |
 | 16 | Независимые преподаватели | IN_PROGRESS | 2026-10-30 | 0023preferences/UI и закрытие standalone leaks; дополнительно0025backend pinned sharing/revoke/server-copy/provenance/idempotence, focused PostgreSQL/full Go/lint PASS | Sharing UI, race025/OpenAPI, private visibility и полная матрица изоляции ещё нужны; preview пока0024; не DONE |
 | 17 | Подготовка mini-PC | IN_PROGRESS | 2026-11-27 | Пять образов production Compose, Caddy, локальный HTTPS и SMTP с STARTTLS, резервное копирование и восстановление на PostgreSQL 16.16 | Реальные DNS/TLS/SMTP, off-site копия и мониторинг на целевом сервере |
-| 18 | Сквозная приёмка MVP | IN_PROGRESS | 2026-12-28 | Локальный кандидат привязан к SHA и журналам. Прошли 33 браузерных теста и оба обязательных сценария Telegram. OpenAPI дополнен операциями оплаты | Первый прогон обновлённого GitHub CI, эксплуатационная приёмка на mini-PC и внешняя копия |
+| 18 | Сквозная приёмка MVP | IN_PROGRESS | 2026-12-29 | Прошли 34 теста основного браузерного набора. Связанный сценарий заявки, обучения и семейного доступа дважды прошёл на свежих БД | GitHub CI на итоговом SHA, решения владельца о согласии и оплате, эксплуатационная приёмка и физические устройства |
 | 19 | Устойчивость и план расширения | TODO | 2026-10-29 | Платежи и подписки не реализуются | Нужна оценка после 00–18, зависимости, затраты и критерии запуска |
 
 ## Доказательства текущего аудита
+
+### Приёмка кандидата Repet-Lite, 29 декабря 2026 года
+
+На ветке `codex/repet-release-checks` локально проверены PostgreSQL, браузерные роли, мобильная заявка, правила Prometheus и доставка состояний Alertmanager в заглушку. Отчёт связывает проверенные сценарии, журналы и условия допуска. [Отчёт по 37 задачам](RELEASE_REMEDIATION.md)
 
 ### Сквозная приёмка Telegram и оплаты, 26 декабря 2026 года
 

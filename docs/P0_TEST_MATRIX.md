@@ -3,7 +3,7 @@
 | Контур | Автоматизированные проверки | Границы доказательства |
 | --- | --- | --- |
 | Регистрация, вход, почта, reset | `TestHTTPAuthSecurityPostgres`, `TestEmailVerificationPostgres`, `TestTutorInvitationPostgres`, `TestBrowserWriteOrigin` | Реальный SMTP владельца и истечение сессии в браузере требуют приёмки |
-| Активные сеансы и конфиденциальность | Новые PostgreSQL сценарии списка, отзыва, согласия, экспорта и чужого запроса | Экспорт ограничен профилем и согласием. Исполнение удаления не автоматизировано |
+| Активные сеансы и конфиденциальность | `TestAccountExportPostgres`, `TestApprovedAccountErasurePostgres`, сценарии сеансов | Экспорт включает разрешённую личную историю. Анонимизация выполняется только после одобрения оператором |
 | Лимиты | Параллельные счётчики и две копии API в `TestHTTPAuthSecurityPostgres`, PostgreSQL run/race | Сценарии продуктивного окна и полная смесь записи требуют более длительного теста |
 | Преподаватель и ученик | `TestTeachingIsolationPostgres`, `TestLearningCatalogPostgres`, `TestPlannerCalendarPostgres`, `TestAssignmentSubmissionRevisionPostgres`, `TestStudySessionsPostgres` | Отдельная браузерная проверка управляет окнами, вкладками и мобильными сценариями |
 | Родитель | `TestFamilyAccessPostgres`, `TestTelegramBillingAndRemindersPostgres`, `family.e2e.mjs` | Чужие данные проверяются в двух семьях, массовый перебор каждой строки матрицы не выполнен |

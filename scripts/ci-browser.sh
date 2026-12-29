@@ -102,6 +102,7 @@ if [ "$suite" = telegram ]; then
   node scripts/tests/https-loopback-proxy.mjs "$REPET_E2E_URL" "$web" "$work/tls.key" "$work/tls.crt" > "$logs/https.log" 2>&1 &
   workers="$workers $!"
 else
+  export TUTOR_APPLICATION_OWNER_EMAIL=qa-ci-journey-owner@example.test
   REPET_TEST_PDF=$(python3 scripts/create-pdf-test-fixture.py)
   export REPET_TEST_PDF
 fi

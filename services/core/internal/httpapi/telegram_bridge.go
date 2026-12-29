@@ -111,6 +111,10 @@ func applicationForTelegram(a domain.TutorApplication) telegramApplication {
 }
 
 func (s *Server) telegramApplications(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.TelegramApplicationAccess.AllowsDetails() {
+		WriteError(w, ErrForbidden)
+		return
+	}
 	actor, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)
@@ -138,6 +142,10 @@ func (s *Server) telegramApplications(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) telegramApplicationStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.TelegramApplicationAccess.AllowsChanges() {
+		WriteError(w, ErrForbidden)
+		return
+	}
 	actor, err := s.currentUser(r)
 	if err != nil {
 		WriteError(w, err)

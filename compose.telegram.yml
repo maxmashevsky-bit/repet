@@ -10,6 +10,7 @@ services:
       TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_bot_token
       TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE_FILE: ""
       TELEGRAM_APPLICATION_ACTIONS: "true"
+      TELEGRAM_APPLICATION_ACCESS: ${TELEGRAM_APPLICATION_ACCESS:-full}
     secrets: [telegram_bridge_secret, telegram_bot_token]
     networks:
       bot-private: {aliases: [bot-api]}
@@ -20,6 +21,7 @@ services:
     environment:
       APP_PUBLIC_URL: https://${APP_DOMAIN:?Set APP_DOMAIN}
       BOT_INTERNAL_URL: http://bot-api:8082
+      TELEGRAM_APPLICATION_ACCESS: ${TELEGRAM_APPLICATION_ACCESS:-full}
       TELEGRAM_BRIDGE_CHAT_ID: ${TELEGRAM_BRIDGE_CHAT_ID:?Set the tutor's private Telegram chat ID}
       TELEGRAM_BRIDGE_SECRET_FILE: /run/secrets/telegram_bridge_secret
       TUTOR_APPLICATION_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_bot_token

@@ -221,6 +221,21 @@ paths:
         '404': {description: Integration disabled}
   /internal/telegram/applications:
     servers: *private-bot-servers
+    post:
+      summary: Submit a guest application from a private Telegram chat
+      security: [{telegramBackend: [], telegramPrivateChat: []}]
+      parameters:
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        $ref: '#/components/requestBodies/TutorApplication'
+      responses:
+        '201': {$ref: '#/components/responses/TutorApplicationAccepted'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: Notice changed or the same key was used with different data}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Configured recipient is unavailable}
     get:
       summary: Read the configured tutor's applications and current statuses
       security: [{telegramBackend: [], telegramPrivateChat: []}]
@@ -342,40 +357,38 @@ paths:
         '404': {description: Integration, account, eligible relationship or current draft unavailable}
         '409': {description: Conflicting draft, changed price, replay mismatch, pending request or duplicate receipt}
         '429': {$ref: '#/components/responses/RateLimited'}
-  /tutor-applications:
-    post:
-      summary: Email a tutoring application to the server-configured recipient.
-      description: Requires an allowed application Origin. The request does not create an account or store the application in the application database.
+  /tutor-applications/notice:
+    get:
+      summary: Read the current guest application notice and delivery mode
       security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [name, contact, goal, consent]
-              properties:
-                name: {type: string, minLength: 1, maxLength: 80}
-                contact: {type: string, maxLength: 120, description: Phone number, email address or Telegram handle}
-                goal: {type: string, enum: [school, oge, ege, other]}
-                grade: {type: string, maxLength: 40}
-                note: {type: string, maxLength: 500}
-                consent: {type: boolean, const: true}
       responses:
-        '201':
-          description: SMTP accepted the application.
+        '200':
+          description: The notice version, its site path and the configured mode
           content:
             application/json:
               schema:
                 type: object
-                required: [status]
+                required: [version, href, mode]
                 properties:
-                  status: {type: string, const: sent}
+                  version: {type: string}
+                  href: {type: string}
+                  mode: {type: string, enum: [inbox, smtp, unavailable]}
+  /tutor-applications:
+    post:
+      summary: Submit a tutoring application
+      description: Requires an allowed Origin. An inbox owner takes priority over SMTP. No account is created. SMTP-only mode sends the name, contact and goal without storing the application.
+      security: []
+      parameters:
+        - {in: header, name: Idempotency-Key, schema: {type: string, format: uuid}, description: Retrying an accepted inbox application reuses this key and the original request body.}
+      requestBody:
+        $ref: '#/components/requestBodies/TutorApplication'
+      responses:
+        '201': {$ref: '#/components/responses/TutorApplicationAccepted'}
         '400': {$ref: '#/components/responses/BadRequest'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {description: Notice changed or the same key was used with different data}
         '429': {$ref: '#/components/responses/RateLimited'}
-        '503': {description: The application inbox is disabled or SMTP could not accept the message.}
+        '503': {description: Configured recipient is unavailable or SMTP could not accept the message.}
   /auth/login:
     post:
       security: []
@@ -799,6 +812,15 @@ components:
     telegramPrivateChat: {type: apiKey, in: header, name: X-Telegram-Private-Chat-Id, description: Sender's private chat ID validated by the trusted bot backend}
     session: { type: apiKey, in: cookie, name: repet_session }
   responses:
+    TutorApplicationAccepted:
+      description: The cabinet saved the application or SMTP accepted the message.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: {type: string, const: sent}
     BadRequest: { description: Invalid request }
     Unauthorized: { description: Authentication required }
     Forbidden: { description: Permission denied }
@@ -812,6 +834,22 @@ components:
           description: Minimum seconds before retrying
           schema: { type: integer, minimum: 1 }
   requestBodies:
+    TutorApplication:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name, contact, goal, consent, consent_version]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 80}
+              contact: {type: string, maxLength: 120, description: Phone number, email address or Telegram handle}
+              goal: {type: string, enum: [school, oge, ege, other]}
+              grade: {type: string, maxLength: 40}
+              note: {type: string, maxLength: 500}
+              consent: {type: boolean, const: true}
+              consent_version: {type: string, minLength: 1, maxLength: 64, description: Revision shown when the applicant agreed.}
     Register:
       required: true
       content:

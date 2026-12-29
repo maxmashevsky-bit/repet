@@ -40,7 +40,7 @@ func TestPrivilegedMFAPostgres(t *testing.T) {
 	const password = "AuthFixture1234!"
 	const newPassword = "UpdatedFixture1234!"
 	key := bytes.Repeat([]byte{42}, 32) // Test fixture encryption key.
-	cfg := config.Config{RequestBodyLimitByte: 1 << 20, RequireEmailVerification: true, RequirePrivilegedMFA: true, AuthMFAKey: key}
+	cfg := config.Config{RequestBodyLimitByte: 1 << 20, RequireEmailVerification: true, RequirePrivilegedMFA: true, AuthMFAKey: key, CookieSecure: true}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := NewServer(cfg, log, st, auth.DevProvider{})
 	cookie := func(token string) *http.Cookie { return &http.Cookie{Name: store.SessionCookieName, Value: token} }
@@ -84,6 +84,14 @@ func TestPrivilegedMFAPostgres(t *testing.T) {
 	enroll := map[string]string{"password": password}
 	call(server, http.MethodPost, enrollPath, enroll, nil, 401, "")
 	call(server, http.MethodPost, enrollPath, enroll, studentSession, 403, "")
+	if _, err := pool.Exec(ctx, "update users set email_verified_at=null where id=$1", teacher.ID); err != nil {
+		t.Fatal(err)
+	}
+	call(server, http.MethodGet, protectedPath, nil, priorSession, 403, "email_unverified")
+	call(server, http.MethodPost, enrollPath, enroll, priorSession, 403, "email_unverified")
+	if _, err := pool.Exec(ctx, "update users set email_verified_at=clock_timestamp() where id=$1", teacher.ID); err != nil {
+		t.Fatal(err)
+	}
 	call(server, http.MethodGet, protectedPath, nil, priorSession, 403, "mfa_setup_required")
 	call(server, http.MethodGet, protectedPath, nil, studentSession, 200, "")
 	credentials := map[string]string{"email": teacher.Email, "password": password}
@@ -117,6 +125,10 @@ func TestPrivilegedMFAPostgres(t *testing.T) {
 		t.Fatal("one-time fallback codes missing")
 	}
 	current := confirmed.Result().Cookies()[0]
+	if !current.HttpOnly || !current.Secure || current.SameSite != http.SameSiteLaxMode ||
+		current.Path != "/" || current.Domain != "" || current.MaxAge <= 0 {
+		t.Fatalf("unexpected session cookie attributes after MFA")
+	}
 	if current.Value == pending.Value {
 		t.Fatal("enrollment did not rotate the session")
 	}

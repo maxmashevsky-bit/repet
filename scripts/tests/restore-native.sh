@@ -154,6 +154,42 @@ printf 'api\nweb\nproxy\n' > "$root/services"
 sql -c "insert into users (id,organization_id,email,display_name,role) values
  (gen_random_uuid(),'00000000-0000-4000-8000-000000000001','restore-fixture@example.test','Restore fixture','tutor'),
  ('00000000-0000-4000-8000-000000000099','00000000-0000-4000-8000-000000000001','erasure-fixture@example.test','Erasure fixture','student')"
+audit_org=00000000-0000-4000-8000-000000000001
+audit_invitation=00000000-0000-4000-8000-000000000098
+sql <<'SQL'
+insert into organizations(id,name) values ('00000000-0000-4000-8000-000000000097','Other fixture organization');
+insert into invitations(id, organization_id, tutor_id, student_email, token_hash, status, expires_at)
+select '00000000-0000-4000-8000-000000000098',organization_id,id,'erasure-fixture@example.test',
+       'native-restore-fixture','pending',now() + interval '1 day'
+from users where email='restore-fixture@example.test';
+insert into audit_events(id,organization_id,actor_id,action,resource_type,resource_id,metadata,created_at)
+select gen_random_uuid(), fixture.org, i.tutor_id, fixture.action, fixture.resource, i.id,
+       '{"student_email":"erasure-fixture@example.test","source":"fixture"}','2026-01-01T00:00:00Z'
+from invitations i
+cross join (values
+ ('00000000-0000-4000-8000-000000000001'::uuid,'invitation.created','invitation'),
+ ('00000000-0000-4000-8000-000000000001'::uuid,'invitation.accepted','invitation'),
+ ('00000000-0000-4000-8000-000000000001'::uuid,'invitation.created','other'),
+ ('00000000-0000-4000-8000-000000000097'::uuid,'invitation.created','invitation')
+) as fixture(org,action,resource)
+where i.id='00000000-0000-4000-8000-000000000098';
+SQL
+preview_audit() {
+  sql -v organization="$audit_org" < "$repo/scripts/privacy/invitation-audit-preview.sql"
+}
+clean_audit() {
+  sql -v organization="$audit_org" -v expected_batch="$1" < "$repo/scripts/privacy/invitation-audit-rehearsal.sql"
+}
+historical_contact() {
+  sql -c "select
+    (select count(*) from invitations where id='$audit_invitation' and student_email='erasure-fixture@example.test'),
+    (select count(*) from audit_events where organization_id='$audit_org' and resource_id='$audit_invitation'
+     and action='invitation.created' and resource_type='invitation' and metadata ? 'student_email')"
+}
+test "$(historical_contact)" = '1|1'
+case "$(preview_audit)" in 00*'|1|2') ;; *) exit 1 ;; esac
+audit_identity="$(sql -c "select id,organization_id,actor_id,resource_id,created_at,metadata->>'source' from audit_events
+  where organization_id='$audit_org' and resource_id='$audit_invitation' and action='invitation.created' and resource_type='invitation'")"
 save_pdf snapshot
 sh scripts/server-backup.sh
 set -- backups/*/
@@ -232,4 +268,29 @@ test "$(cat "$root"/private/.before-*/"$(object_key current)")" = current
 pair snapshot
 test "$(sql -c "select count(*) from users where email='erasure-fixture@example.test'")" = 0
 test "$(sql -c "select count(*) from account_erasures where user_id='00000000-0000-4000-8000-000000000099' and policy_version='rehearsal-v1'")" = 1
-printf 'PASS: signed backup, corrupted archive and missing PDF rejection, PostgreSQL/files rollback, cutover and independent erasure replay\n'
+test "$(historical_contact)" = '0|1'
+# Capture a second old-format backup after the deletion ledger and migrations were recorded.
+sh scripts/server-backup.sh
+applied_bundle=
+for candidate in backups/*/; do
+  if [ "$candidate" != "$bundle" ]; then applied_bundle="$candidate"; fi
+done
+test -n "$applied_bundle"
+assert_clean_audit() {
+  test "$(clean_audit 2)" = '1|0|f'
+  test "$(historical_contact)" = '0|1'
+  test "$(clean_audit 1)" = '1|1|t'
+  test "$(clean_audit 0)" = '0|0|t'
+  test "$(historical_contact)" = '0|0'
+  test "$(sql -c "select count(*) from audit_events where resource_id='$audit_invitation' and metadata ? 'student_email'")" = 3
+  test "$(sql -c "select id,organization_id,actor_id,resource_id,created_at,metadata->>'source' from audit_events
+    where organization_id='$audit_org' and resource_id='$audit_invitation' and action='invitation.created' and resource_type='invitation'")" = "$audit_identity"
+}
+assert_clean_audit
+for legacy_bundle in "$applied_bundle" "$bundle"; do
+  REPET_NATIVE_LEGACY_AUDIT_REHEARSAL=1 sh scripts/server-restore.sh "$legacy_bundle" --confirm-replace-data
+  test "$(historical_contact)" = '0|0'
+  test "$(sql -c "select count(*) from account_erasures where user_id='00000000-0000-4000-8000-000000000099' and policy_version='rehearsal-v1'")" = 1
+  test "$(sql -c "select count(*) from audit_events where resource_id='$audit_invitation' and metadata ? 'student_email'")" = 3
+done
+printf 'PASS: signed restore, independent erasure replay and scoped legacy invitation audit rehearsal\n'

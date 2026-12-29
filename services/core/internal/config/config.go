@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"tutor-platform/services/core/internal/domain"
 )
 
 type Config struct {
@@ -38,6 +40,7 @@ type Config struct {
 	TutorApplicationTelegramChatID      int64
 	TutorApplicationTelegramPairingCode string
 	TelegramApplicationActions          bool
+	TelegramApplicationAccess           domain.TelegramApplicationAccess
 	TelegramBridgeSecret                string
 	TelegramBridgeChatID                int64
 	LearningTelegram                    LearningTelegramConfig
@@ -55,7 +58,21 @@ type Config struct {
 var telegramBotToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
 var telegramPairingCode = regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}$`)
 
+func LoadTelegramApplicationAccess() (domain.TelegramApplicationAccess, error) {
+	mode := domain.TelegramApplicationAccess(getEnv("TELEGRAM_APPLICATION_ACCESS", "full"))
+	switch mode {
+	case domain.TelegramApplicationFull, domain.TelegramApplicationRead, domain.TelegramApplicationSignal:
+		return mode, nil
+	default:
+		return "", errors.New("TELEGRAM_APPLICATION_ACCESS must be full, read or signal")
+	}
+}
+
 func Load() (Config, error) {
+	applicationAccess, err := LoadTelegramApplicationAccess()
+	if err != nil {
+		return Config{}, err
+	}
 	rateLimits, err := loadRateLimits()
 	if err != nil {
 		return Config{}, err
@@ -113,6 +130,7 @@ func Load() (Config, error) {
 		TutorApplicationTelegramChatID:      telegramChatID,
 		TutorApplicationTelegramPairingCode: strings.TrimSpace(getEnv("TUTOR_APPLICATION_TELEGRAM_PAIRING_CODE", "")),
 		TelegramApplicationActions:          telegramActions == "true",
+		TelegramApplicationAccess:           applicationAccess,
 		TelegramBridgeChatID:                bridgeChatID,
 		TelegramBridgeSecret:                strings.TrimSpace(getEnv("TELEGRAM_BRIDGE_SECRET", "")),
 		AppPublicURL:                        getEnv("APP_PUBLIC_URL", "http://127.0.0.1:3000"),

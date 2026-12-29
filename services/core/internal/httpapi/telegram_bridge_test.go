@@ -133,11 +133,11 @@ func TestTelegramBridgeSharesVerifiedTutorDataPostgres(t *testing.T) {
 		t.Fatal("website did not read the bot change", err)
 	}
 	fields := domain.TutorApplicationFields{Name: "Test", Goal: "oge", Contact: "@fixture", Note: "private-web-only"}
-	if err := st.CreateTutorApplication(ctx, owner.Email, fields, "", 0, false); err != nil {
+	if err := st.CreateTutorApplication(ctx, owner.Email, fields, "", domain.TutorApplicationConsent{Version: domain.TutorApplicationNoticeVersion, Channel: "web"}, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	otherEmail := "other-" + owner.Email
-	if err := st.CreateTutorApplication(ctx, otherEmail, fields, "", 0, false); err != nil {
+	if err := st.CreateTutorApplication(ctx, otherEmail, fields, "", domain.TutorApplicationConsent{Version: domain.TutorApplicationNoticeVersion, Channel: "web"}, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	var otherID string

@@ -1,0 +1,202 @@
+openapi: 3.1.0
+info: {title: Repet private bot workspace API, version: 1.0.0}
+servers: [{url: 'http://127.0.0.1:8082/api/v1', description: Private bot listener}]
+security: [{telegramBackend: [], telegramPrivateChat: []}]
+paths:
+  /internal/telegram/calendar/lessons:
+    get:
+      summary: Read the authorized tutor's calendar for a half-open date range
+      parameters:
+        - {in: query, name: from, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: to, required: true, schema: {type: string, format: date-time}}
+        - {$ref: './account-workspace.yaml#/components/parameters/Offset'}
+      responses:
+        '200': {$ref: './core-compatibility.yaml#/paths/~1calendar~1lessons/get/responses/200'}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+  /internal/telegram/lessons/{lessonID}/workflow:
+    parameters: [{in: path, name: lessonID, required: true, schema: {type: string, format: uuid}}]
+    get:
+      summary: Read the authorized tutor's lesson workflow
+      responses:
+        '200': {$ref: './account-workspace.yaml#/components/responses/Workflow'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+    patch:
+      summary: Update the authorized tutor's lesson at the current revision
+      requestBody: {$ref: './account-workspace.yaml#/paths/~1lessons~1{lessonID}~1workflow/patch/requestBody'}
+      responses:
+        '200': {$ref: './account-workspace.yaml#/components/responses/Workflow'}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+        '422': {$ref: './core-compatibility.yaml#/components/responses/InvalidState'}
+  /internal/telegram/portal/menu:
+    get:
+      summary: Read menu capabilities of the linked account
+      responses:
+        '200':
+          description: The four server-derived capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [student, guardian, tutor, tutor_ready]
+                properties:
+                  student: {type: boolean}
+                  guardian: {type: boolean}
+                  tutor: {type: boolean}
+                  tutor_ready: {type: boolean}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /internal/telegram/portal/records:
+    get:
+      summary: Read up to eight records visible to the linked account
+      parameters:
+        - {in: query, name: section, required: true, schema: {type: string, enum: [students, cards, children, calendar, homework]}}
+        - {in: query, name: student_id, description: Child scope for calendar or homework, schema: {type: string, format: uuid}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0, maximum: 100000, multipleOf: 8}}
+      responses:
+        '200':
+          description: Records projected for the role and child scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, timezone]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string}
+                        details: {type: string}
+                        status: {type: string}
+                        at: {type: string, format: date-time}
+                  timezone: {type: string}
+                  student: {type: string}
+                  next_offset: {type: integer, minimum: 0}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /internal/telegram/reminders:
+    get:
+      summary: Read due lesson reminders addressed to the authorized tutor
+      parameters: [{$ref: './account-workspace.yaml#/components/parameters/Offset'}]
+      responses:
+        '200':
+          description: Reminder page of up to 20 items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 20
+                    items: {type: object, required: [id, title, href], properties: {id: {type: string}, title: {type: string}, href: {type: string}}}
+                  total: {type: integer, minimum: 0}
+                  limit: {type: integer, const: 20}
+                  offset: {type: integer, minimum: 0}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+  /internal/telegram/students:
+    get:
+      summary: Read the authorized tutor's active linked students
+      parameters: [{$ref: './account-workspace.yaml#/components/parameters/Offset'}]
+      responses:
+        '200':
+          description: Roster page of up to 25 active students
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [students, next_offset]
+                properties:
+                  students: {type: array, maxItems: 25, items: {$ref: '#/components/schemas/PlanCard'}}
+                  next_offset: {type: [integer, 'null']}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+  /internal/telegram/invitations:
+    post:
+      summary: Create an email-bound student invitation as the authorized tutor
+      parameters: [{in: header, name: Idempotency-Key, schema: {type: string, format: uuid}}]
+      requestBody: {$ref: './core-compatibility.yaml#/components/requestBodies/Invitation'}
+      responses:
+        '201':
+          description: Invitation, token and acceptance URL. An identical retry with a key reuses the saved invitation.
+          content: {application/json: {schema: {type: object, required: [invitation, token, accept_url], properties: {invitation: {type: object}, token: {type: string}, accept_url: {type: string}}}}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+  /internal/telegram/planner/students:
+    post:
+      summary: Add a card to the authorized tutor's plan
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [request_id, name], properties: {request_id: {type: string, format: uuid}, name: {type: string}}}}}
+      responses:
+        '201':
+          description: Saved card, reused on identical replay
+          content: {application/json: {schema: {$ref: '#/components/schemas/PlanCard'}}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './core-compatibility.yaml#/components/responses/Forbidden'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+  /internal/learning-telegram/link:
+    post: &reserve-link
+      summary: Reserve a notification account link for the same private sender and chat
+      security: [{notificationLink: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, user_id, chat_id]
+              properties:
+                code: {type: string}
+                user_id: {type: integer, format: int64, minimum: 1}
+                chat_id: {type: integer, format: int64, minimum: 1}
+                display_name: {type: string}
+      responses:
+        '200':
+          description: Reservation accepted or this pair is already linked
+          content: {application/json: {schema: {type: object, required: [status], properties: {status: {type: string, enum: [reserved, linked]}}}}}
+        '400': {$ref: './core-compatibility.yaml#/components/responses/BadRequest'}
+        '401': {$ref: './core-compatibility.yaml#/components/responses/Unauthorized'}
+        '404': {$ref: './core-compatibility.yaml#/components/responses/NotFound'}
+        '409': {$ref: './core-compatibility.yaml#/components/responses/Conflict'}
+        '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /internal/learning-vk/link/redeem:
+    post: *reserve-link
+components:
+  securitySchemes:
+    telegramBackend: {$ref: './core-compatibility.yaml#/components/securitySchemes/telegramBackend'}
+    telegramPrivateChat: {$ref: './core-compatibility.yaml#/components/securitySchemes/telegramPrivateChat'}
+    notificationLink: {type: http, scheme: bearer, description: Dedicated link secret for this notification channel}
+  schemas:
+    PlanCard:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        relation_id: {type: string, format: uuid}
