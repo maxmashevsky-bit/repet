@@ -10,7 +10,7 @@ import { authHref, clearVerificationReturn, dashboardPath, mfaSetupHref, verific
 import { usePolling } from "../messages/usePolling";
 import { NotificationsPopover } from "../notifications/NotificationsPopover";
 import { Brand } from "../ui/Brand";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 
 type WorkspaceContext = {
   dashboard: Dashboard;
@@ -26,11 +26,11 @@ function sameNotificationSummary(first: NotificationSummary, second: Notificatio
   return first.version === second.version && first.unread === second.unread;
 }
 
-const nav = [
-  { href: dashboardPath, label: "Главное" },
-  { href: "/messages", label: "Сообщения" },
-  { href: "/calendar", label: "Календарь" },
-  { href: "/tasks", label: "Задания" }
+const nav: { href: string; label: string; icon: IconName }[] = [
+  { href: dashboardPath, label: "Главное", icon: "home" },
+  { href: "/messages", label: "Сообщения", icon: "chat" },
+  { href: "/calendar", label: "Календарь", icon: "calendar" },
+  { href: "/tasks", label: "Задания", icon: "task" }
 ];
 
 const overviewSections: WorkspaceSection[] = ["notifications", "relations", "conversations", "lessons", "assignment_summary"];
@@ -179,7 +179,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    const desktop = window.matchMedia("(min-width: 1181px)");
+    const desktop = window.matchMedia("(min-width: 961px)");
     function closeOnDesktop(event: MediaQueryListEvent) {
       if (event.matches) drawer.current?.close();
     }
@@ -374,6 +374,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             <span>© {new Date().getFullYear()} Репет</span>
           </nav>
         </footer>
+        <nav className="bottom-nav" aria-label="Быстрая навигация">
+          {nav.map(item => <Link key={item.href} href={item.href} aria-current={currentSection(pathname, item.href)}>
+            <Icon name={item.icon} size={19} />{item.label}
+          </Link>)}
+        </nav>
       </div>
     </Context.Provider>
   );

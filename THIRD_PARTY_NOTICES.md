@@ -20,3 +20,4 @@ This file records third-party dependencies used by the application and its conta
 | Caddy | https://github.com/caddyserver/caddy | v2.11.9 | Apache-2.0 | HTTPS reverse proxy | server image | low | none |
 | Valkey image | https://github.com/valkey-io/valkey | 7-alpine | BSD-3-Clause | local Docker service | no | low | Redis-compatible managed service |
 | Mailpit image | https://github.com/axllent/mailpit | v1.20 | MIT | local email testing | no | low | MailHog |
+| Manrope | https://github.com/googlefonts/manrope | variable font | OFL-1.1 | cabinet typography | yes, web font | low | system font stack |

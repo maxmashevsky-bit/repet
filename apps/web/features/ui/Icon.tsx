@@ -12,6 +12,7 @@ export type IconName =
   | "close"
   | "eye"
   | "globe"
+  | "home"
   | "lock"
   | "menu"
   | "monitor"
@@ -41,6 +42,7 @@ export function Icon({ name, size = 22, className = "" }: { name: IconName; size
     case "close": content = <><path d="m6 6 12 12M18 6 6 18" /></>; break;
     case "eye": content = <><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.5" /></>; break;
     case "globe": content = <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></>; break;
+    case "home": content = <path d="m3 10 9-7 9 7v11h-6v-7H9v7H3z" />; break;
     case "lock": content = <><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>; break;
     case "menu": content = <><path d="M4 7h16M4 12h16M4 17h16" /></>; break;
     case "monitor": content = <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>; break;

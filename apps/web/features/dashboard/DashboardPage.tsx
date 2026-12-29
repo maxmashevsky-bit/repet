@@ -4,8 +4,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { productApi } from "../../shared/api/client";
 import { useWorkspace } from "../app-shell/AppShell";
 import { dateInTimeZone, formatDateTime, formatTime, todayISO } from "../../shared/lib/date";
-import { BrandMark } from "../ui/Brand";
 import { Icon } from "../ui/Icon";
+import { DashboardMetric, NextLessonCard } from "./DashboardCards";
+import { FamilyDashboardEntry } from "./ParentDashboard";
 import { TeacherTools } from "./TeacherTools";
 import { TeacherDashboardLayout } from "./TeacherDashboardLayout";
 import styles from "./TeacherDashboard.module.css";
@@ -14,53 +15,9 @@ const weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 export function DashboardPage() {
   const { dashboard } = useWorkspace();
-  return dashboard.user.role === "tutor" ? <TeacherDashboard key={dashboard.user.id} /> : <StudentDashboard />;
-}
-
-function LessonHero() {
-  const { dashboard } = useWorkspace();
-  const now = new Date();
-  const lesson = dashboard.lessons.filter(item => item.status === "scheduled" && Date.parse(item.ends_at) > now.getTime())
-    .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at))[0];
-
-  return (
-    <article className="hero-card dashboard-hero">
-      <BrandMark decorative />
-      <div className="hero-content">
-        <p className="eyebrow">Ближайшее занятие</p>
-        <h2>{lesson?.title ?? "Расписание свободно"}</h2>
-        {lesson ? <p className="hero-meta"><Icon name="calendar" size={19} />{formatDateTime(lesson.starts_at, dashboard.user.timezone)}</p> : null}
-        <div className="actions hero-actions">
-          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}&lesson=${lesson.id}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
-          <Link className="button hero-secondary" href="/messages">Написать преподавателю</Link>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function TodayCard() {
-  const { dashboard } = useWorkspace();
-  const today = new Date(`${todayISO(dashboard.user.timezone)}T12:00:00`);
-  const todayLessons = dashboard.lessons.filter((lesson) => dateInTimeZone(lesson.starts_at, dashboard.user.timezone) === todayISO(dashboard.user.timezone)).sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-  return (
-    <aside className="panel today-card">
-      <div className="section-head">
-        <div><h2>Сегодня</h2><p className="muted">{new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", weekday: "long" }).format(today)}</p></div>
-        <span className="soft-icon"><Icon name="calendar" /></span>
-      </div>
-      <div className="today-list">
-        {todayLessons.length === 0 ? <p className="empty">На сегодня событий нет.</p> : todayLessons.slice(0, 3).map((lesson, index) => (
-          <div key={lesson.id} className="today-row">
-            <span className={index % 2 ? "event-dot orange" : "event-dot"} />
-            <strong>{formatTime(lesson.starts_at, dashboard.user.timezone)}</strong>
-            <span><b>{lesson.title}</b><small>{formatTime(lesson.ends_at, dashboard.user.timezone)} · занятие</small></span>
-          </div>
-        ))}
-      </div>
-      <Link className="inline-link arrow-link" href="/calendar">Открыть календарь <Icon name="arrow" size={18} /></Link>
-    </aside>
-  );
+  if (dashboard.user.role === "tutor") return <TeacherDashboard key={dashboard.user.id} />;
+  if (dashboard.user.role !== "student") return <StudentDashboard />;
+  return <FamilyDashboardEntry key={dashboard.user.id}><StudentDashboard /></FamilyDashboardEntry>;
 }
 
 function WeekStrip() {
@@ -90,20 +47,40 @@ function WeekStrip() {
 function StudentDashboard() {
   const { dashboard } = useWorkspace();
   const { open: currentTask, checked: checkedTask } = dashboard.assignment_summary;
-  const lastConversation = dashboard.conversations[0];
+  const { user, conversations } = dashboard;
+  const lastConversation = conversations[0];
+  const [openedAt] = useState(Date.now);
+  const upcoming = dashboard.lessons.filter(lesson => lesson.status === "scheduled" && Date.parse(lesson.ends_at) > openedAt)
+    .sort((first, second) => first.starts_at.localeCompare(second.starts_at));
+  const nextLesson = upcoming[0];
+  const lessonHref = nextLesson ? `/calendar?view=day&date=${dateInTimeZone(nextLesson.starts_at, user.timezone)}&lesson=${nextLesson.id}` : "/calendar";
+  const unread = conversations.reduce((total, conversation) => total + (conversation.unread_count ?? 0), 0);
+  const score = checkedTask?.score != null ? `${checkedTask.score} / ${checkedTask.max_score}` : "—";
 
   return (
-    <section className="dashboard-page">
-      <div className="page-title">
-        <h1>Добрый день, {dashboard.user.display_name}!</h1>
-      </div>
+    <section className="dashboard-page student-dashboard">
       <div className="dashboard-primary">
-        <LessonHero />
-        <TodayCard />
+        <article className="hero-card dashboard-hero">
+          <div className="hero-content">
+            <p className="hero-kicker"><Icon name="book" size={17} /> Кабинет ученика</p>
+            <h1>Привет, {user.display_name}!</h1>
+            <div className="actions hero-actions">
+              <Link className="button hero-primary" href="/tasks">Открыть задания</Link>
+              <Link className="button hero-secondary" href="/messages">Написать преподавателю</Link>
+            </div>
+          </div>
+        </article>
+        <NextLessonCard lesson={nextLesson} timezone={user.timezone} href={lessonHref} tutor={conversations.find(conversation => conversation.tutor_id === nextLesson?.tutor_id)?.tutor_name} />
+      </div>
+      <div className="dashboard-metrics">
+        <DashboardMetric label="Ближайшие занятия" value={upcoming.length} href="/calendar" icon="calendar" />
+        <DashboardMetric label="К выполнению" value={currentTask ? "Есть задание" : "Нет заданий"} href={currentTask ? `/tasks/${currentTask.id}` : "/tasks"} icon="task" accent />
+        <DashboardMetric label="Последняя оценка" value={score} href={checkedTask ? `/tasks/${checkedTask.id}` : "/tasks"} icon="chart" />
+        <DashboardMetric label="Непрочитанные сообщения" value={unread} href="/messages" icon="chat" />
       </div>
       <div className="dashboard-cards">
         <article className="panel summary-card task-summary">
-          <div className="summary-heading"><span className="soft-icon terracotta-soft"><Icon name="task" /></span><h2>Нужно сделать</h2></div>
+          <div className="summary-heading"><span className="soft-icon terracotta-soft"><Icon name="task" /></span><h2>Что нужно сделать</h2></div>
           {currentTask ? (
             <>
               <strong className="summary-title">{currentTask.title}</strong>
@@ -114,7 +91,7 @@ function StudentDashboard() {
           ) : <p className="empty">Заданий к выполнению пока нет.</p>}
         </article>
         <article className="panel summary-card">
-          <div className="summary-heading"><span className="soft-icon"><Icon name="chart" /></span><h2>Результаты</h2></div>
+          <div className="summary-heading"><span className="soft-icon"><Icon name="chart" /></span><h2>Последняя проверка</h2></div>
           {checkedTask ? <>
             <strong className="summary-title">{checkedTask.title}</strong>
             {checkedTask.score != null && <p>{checkedTask.score} из {checkedTask.max_score} баллов</p>}

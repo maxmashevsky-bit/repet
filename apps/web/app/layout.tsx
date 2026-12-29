@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { connection } from "next/server";
 import { htmlPreviewOrigin, workspaceFramePolicy } from "../shared/lib/content-security-policy";
 import "./styles.css";
+import "./interface.css";
 
 export const metadata: Metadata = {
   title: "Репет",
