@@ -39,10 +39,16 @@ func (s *Server) tutorApplicationMode() string {
 	return "unavailable"
 }
 
+// The site displays different notices for an inbox and for direct email.
+// An already open page must obtain new consent after a delivery mode change.
+func (s *Server) webApplicationRevision() string {
+	return domain.TutorApplicationNoticeVersion + "." + s.tutorApplicationMode()
+}
+
 func (s *Server) tutorApplicationNotice(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, map[string]string{
-		"version": domain.TutorApplicationNoticeVersion,
+		"version": s.webApplicationRevision(),
 		"href":    domain.TutorApplicationNoticePath,
 		"mode":    s.tutorApplicationMode(),
 	})
@@ -101,7 +107,11 @@ func (s *Server) acceptTutorApplication(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	consent := domain.TutorApplicationConsent{Version: application.ConsentVersion, Channel: channel}
-	outdated := consent.Version != domain.TutorApplicationNoticeVersion
+	revision := domain.TutorApplicationNoticeVersion
+	if channel == "web" {
+		revision = s.webApplicationRevision()
+	}
+	outdated := consent.Version != revision
 	if retry > 0 || outdated {
 		if key != "" && s.cfg.TutorApplicationOwnerEmail != "" {
 			matched, err := s.store.MatchTutorApplicationSubmission(r.Context(), s.cfg.TutorApplicationOwnerEmail, application.TutorApplicationFields, key, consent)

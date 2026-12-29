@@ -70,6 +70,8 @@
 
 .fieldGroup, .goals { min-width: 0; margin: 0; padding: 0; border: 0; }
 .fieldGroup { display: grid; gap: 10px; }
+.inboxFields:not([hidden]) { display: grid; min-width: 0; gap: 10px; }
+.inboxFields[hidden] { display: none; }
 .fieldGroup label { gap: 4px; }
 .fieldGroup :is(input:not([type="checkbox"], [type="radio"]), textarea) { min-height: 40px; padding: 8px 12px; font-size: 16px; line-height: 1.35; scroll-margin-block: 12px; }
 .fieldGroup textarea { min-height: 56px; resize: vertical; }
@@ -154,4 +156,22 @@
 @media (prefers-reduced-motion: reduce) {
   .panel, .choice span, .choice span::before { transition: none; }
   .form, .success { animation: none; }
+}
+
+/* Let the whole dialog scroll when the available height cannot fit both fixed sections. */
+@media (max-height: 380px) {
+  .panel[data-expanded="true"] {
+    max-height: calc(100dvh - 2 * var(--inset));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 10px;
+  }
+  .form { flex: none; }
+  .fields { overflow: visible; }
+}
+
+@media (max-width: 340px) {
+  .fieldGroup label, .choice span, .header, .actions { overflow-wrap: anywhere; min-width: 0; }
+  .fieldGroup :is(input:not([type="checkbox"], [type="radio"]), textarea) { min-width: 0; max-width: 100%; }
+  .options { grid-template-columns: minmax(0, 1fr); }
 }

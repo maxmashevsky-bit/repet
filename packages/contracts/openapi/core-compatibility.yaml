@@ -363,7 +363,7 @@ paths:
       security: []
       responses:
         '200':
-          description: The notice version, its site path and the configured mode
+          description: The opaque web notice version covers both the text revision and delivery mode. Fetch a new notice and obtain new consent after application_notice_changed.
           content:
             application/json:
               schema:
@@ -376,7 +376,7 @@ paths:
   /tutor-applications:
     post:
       summary: Submit a tutoring application
-      description: Requires an allowed Origin. An inbox owner takes priority over SMTP. No account is created. SMTP-only mode sends the name, contact and goal without storing the application.
+      description: Requires an allowed Origin and the exact version returned by the web notice endpoint. An inbox owner takes priority over SMTP. No account is created. SMTP-only mode sends the name, contact and goal without storing the application.
       security: []
       parameters:
         - {in: header, name: Idempotency-Key, schema: {type: string, format: uuid}, description: Retrying an accepted inbox application reuses this key and the original request body.}

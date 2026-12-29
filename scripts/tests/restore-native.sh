@@ -47,6 +47,15 @@ export REPET_ENV_FILE=.env.native-test REPET_COMPOSE_FILE=compose.native-test.ym
 export REPET_BACKUP_SIGNING_KEY_FILE="$root/signing-key" REPET_ERASURE_LEDGER_DIR="$root/independent-ledger"
 printf 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n' > "$REPET_BACKUP_SIGNING_KEY_FILE"
 export PATH="$root/bin:$PATH"
+export REPET_DB_ADMIN_PASSWORD=rehearsal-admin REPET_DB_RUNTIME_PASSWORD=rehearsal-runtime
+export REPET_DB_MIGRATE_PASSWORD=rehearsal-migrate REPET_DB_BACKUP_PASSWORD=rehearsal-backup
+export REPET_DB_RESTORE_PASSWORD=rehearsal-restore
+unset REPET_DB_ADMIN_PASSWORD_FILE REPET_DB_MIGRATE_PASSWORD_FILE REPET_DB_RUNTIME_PASSWORD_FILE \
+  REPET_DB_BACKUP_PASSWORD_FILE REPET_DB_RESTORE_PASSWORD_FILE REPET_NATIVE_CONTAINER
+if [ "$use_docker" = 1 ] && [ "${REPET_TEST_PG_TCP:-0}" = 1 ]; then
+  echo 'Choose either Docker or native loopback' >&2
+  exit 2
+fi
 if [ "$use_docker" = 1 ]; then
   container="$("$REPET_NATIVE_DOCKER" run -d --rm -p 127.0.0.1::5432 \
     -e POSTGRES_PASSWORD=rehearsal-admin -e POSTGRES_USER=repet -e POSTGRES_DB=repet \
@@ -79,6 +88,29 @@ SH
     attempt=$((attempt + 1)); test "$attempt" -lt 30 || exit 1
     sleep 1
   done
+elif [ "${REPET_TEST_PG_TCP:-0}" = 1 ]; then
+  # Temporary authenticated cluster for environments without filesystem sockets.
+  PGHOST=127.0.0.1
+  PGPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+  export PGHOST PGPORT
+  REPET_DB_ADMIN_PASSWORD=$(openssl rand -hex 24)
+  REPET_DB_MIGRATE_PASSWORD=$(openssl rand -hex 24)
+  REPET_DB_BACKUP_PASSWORD=$(openssl rand -hex 24)
+  REPET_DB_RESTORE_PASSWORD=$(openssl rand -hex 24)
+  REPET_DB_RUNTIME_PASSWORD=$(openssl rand -hex 24)
+  printf '%s\n' "$REPET_DB_ADMIN_PASSWORD" > "$root/bootstrap"
+  for pair in "repet:$REPET_DB_ADMIN_PASSWORD" "repet_migrate:$REPET_DB_MIGRATE_PASSWORD" \
+    "repet_runtime:$REPET_DB_RUNTIME_PASSWORD" "repet_backup:$REPET_DB_BACKUP_PASSWORD" "repet_restore:$REPET_DB_RESTORE_PASSWORD"; do
+    printf '%s:%s:*:%s\n' "$PGHOST" "$PGPORT" "$pair" >> "$PGPASSFILE"
+  done
+  "$REPET_TEST_PG_BIN/initdb" -D "$root/db" -U repet --auth=scram-sha-256 --pwfile="$root/bootstrap" --no-locale -E UTF8 > "$root/init.log"
+  rm "$root/bootstrap"
+  "$REPET_TEST_PG_BIN/pg_ctl" -D "$root/db" -l "$root/postgres.log" \
+    -o "-h 127.0.0.1 -c unix_socket_directories='' -p $PGPORT" -w start
+  started=1
+  "$REPET_TEST_PG_BIN/createdb" repet
+  export DATABASE_URL="postgres://repet:$REPET_DB_ADMIN_PASSWORD@127.0.0.1:$PGPORT/repet?sslmode=disable"
+  export REPET_NATIVE_MAINTENANCE_DSN="postgres://repet_migrate:$REPET_DB_MIGRATE_PASSWORD@127.0.0.1:$PGPORT/repet?sslmode=disable"
 else
   export DATABASE_URL="host='$PGHOST' port=$PGPORT user=repet dbname=repet sslmode=disable"
   export REPET_NATIVE_MAINTENANCE_DSN="host='$PGHOST' port=$PGPORT user=repet_migrate dbname=repet sslmode=disable"
@@ -98,9 +130,6 @@ done
 sql() { "$REPET_TEST_PG_BIN/psql" -X -w -v ON_ERROR_STOP=1 -qAt "$@"; }
 sql -c "create table rehearsal_canary as select 'snapshot'::text as value"
 sql -c 'create schema unrelated; create table unrelated.canary(value text)'
-export REPET_DB_ADMIN_PASSWORD=rehearsal-admin REPET_DB_RUNTIME_PASSWORD=rehearsal-runtime
-export REPET_DB_MIGRATE_PASSWORD=rehearsal-migrate REPET_DB_BACKUP_PASSWORD=rehearsal-backup
-export REPET_DB_RESTORE_PASSWORD=rehearsal-restore
 if [ "$use_docker" = 1 ]; then
   "$REPET_NATIVE_DOCKER" exec -i -u postgres -e PGHOST=127.0.0.1 -e PGUSER -e PGDATABASE \
     -e REPET_DB_ADMIN_PASSWORD -e REPET_DB_RUNTIME_PASSWORD -e REPET_DB_MIGRATE_PASSWORD \

@@ -8,7 +8,14 @@ import { spawnSync } from "node:child_process";
 const { REPET_NATIVE_ROOT: root, REPET_NATIVE_CORE: core, REPET_TEST_PG_BIN: pg } = process.env;
 assert.ok(root && core && pg);
 assert.equal(process.cwd(), root);
-assert.equal(process.env.PGHOST, join(root, "socket"));
+if (process.env.REPET_TEST_PG_TCP === "1") {
+  assert.equal(process.env.PGHOST, "127.0.0.1");
+  assert.equal(process.env.PGPASSFILE, join(root, "pgpass"));
+  assert.match(process.env.PGPORT, /^[1-9]\d{0,4}$/);
+  assert.ok(Number(process.env.PGPORT) <= 65535);
+} else {
+  assert.equal(process.env.PGHOST, join(root, "socket"));
+}
 const args = process.argv.slice(2);
 assert.deepEqual(args.splice(0, 5), ["compose", "--env-file", ".env.native-test", "-f", "compose.native-test.yml"]);
 const services = join(root, "services");

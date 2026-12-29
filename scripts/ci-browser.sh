@@ -5,6 +5,7 @@ umask 077
 cd "$(dirname "$0")/.."
 repo=$PWD
 suite=web
+full_suite=1
 database=repet_integration_preview
 if [ "${1:-}" = "--telegram" ]; then
   shift
@@ -22,12 +23,20 @@ if [ "${1:-}" = "--telegram" ]; then
     fi
   done
 elif [ "$#" -eq 0 ]; then
+  for required in apps/web/tests/application-form.e2e.mjs apps/web/tests/release-journey.e2e.mjs; do
+    if [ ! -f "$required" ]; then
+      printf 'Required web browser test missing: %s\n' "$required" >&2
+      exit 1
+    fi
+  done
   for scenario in apps/web/tests/*.e2e.mjs; do
     case "$scenario" in
       apps/web/tests/telegram-*.e2e.mjs) continue ;;
     esac
     set -- "$@" "$scenario"
   done
+else
+  full_suite=0
 fi
 
 : "${REPET_E2E_AUTH_DATABASE_URL:?Set the isolated PostgreSQL URI}"
@@ -138,8 +147,7 @@ fi
 result=0
 node --test --test-concurrency=1 --test-reporter=tap "$@" > "$logs/results.tap" 2>&1 || result=$?
 cat "$logs/results.tap"
-if [ "$suite" = telegram ] && { ! grep -Fxq '# pass 2' "$logs/results.tap" || ! grep -Fxq '# skipped 0' "$logs/results.tap"; }; then
-  printf '%s\n' 'Both Telegram browser scenarios must pass.' >&2
-  exit 1
+if [ "$result" -ne 0 ]; then exit "$result"; fi
+if [ "$full_suite" = 1 ]; then
+  node scripts/tests/browser-result.mjs "$suite" "$logs/results.tap"
 fi
-exit "$result"

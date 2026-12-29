@@ -127,14 +127,29 @@ test("email confirmation: public students and invited tutors confirm and log in"
 test("verification errors, cooldown and direct workspace access remain safe",{skip:!baseURL||!mailURL,timeout:90000},async t=>{
  await mkdir(dir,{recursive:true});
  const browser=await chromium.launch({headless:true,...(process.env.REPET_CHROME_PATH?{executablePath:process.env.REPET_CHROME_PATH}:{})}),api=await request.newContext({baseURL});t.after(async()=>{await browser.close();await api.dispose();});
- const registration=await api.post("/api/v1/auth/register",{data:{display_name:"Проверка ошибок почты",email:`mail-errors-${crypto.randomUUID()}@example.test`,password:"MailBrowser123!",accept_terms:true}});assert.equal(registration.status(),201);assert.equal((await registration.json()).user.email_verification_required,true);
+ const email = `mail-errors-${crypto.randomUUID()}@example.test`;
+ const registration = await api.post("/api/v1/auth/register", {
+   data: { display_name: "Проверка ошибок почты", email, password: "MailBrowser123!", accept_terms: true }
+ });
+ assert.equal(registration.status(), 201);
+ const account = await registration.json();
+ assert.equal(account.user.email_verification_required, true);
+ assert.equal(account.verification_email_queued, true);
+ // Registration only queues the message. The cooldown starts when the worker creates the token.
+ await confirmationLink(baseURL, email);
  const context=await browser.newContext({storageState:await api.storageState(),viewport:{width:375,height:900}}),page=await context.newPage(),errors=[];page.on("pageerror",error=>errors.push(error.message));
  const alert=page.locator(".auth-card").getByRole("alert");
  await page.goto(baseURL+"/verify-email?sent=0");await expect(alert).toContainText("Запросите письмо для подтверждения почты");
  const resend=page.getByRole("button",{name:"Отправить письмо ещё раз",exact:true});await expect(resend).toBeEnabled();
  await page.route("**/api/v1/auth/verification-email",route=>route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:{code:"mail_unavailable",message:"SMTP unavailable"}})}));await resend.click();await expect(alert).toContainText("Не удалось отправить письмо");await expect(page.getByText("Письмо отправлено. Ссылка действует один час.",{exact:true})).toHaveCount(0);await page.unroute("**/api/v1/auth/verification-email");
- await resend.click();await expect(alert).toContainText("Подождите минуту");await expect(page.getByRole("button",{name:/Повторить через/})).toBeDisabled();
+ const [response] = await Promise.all([
+   page.waitForResponse(r => r.url() === baseURL + "/api/v1/auth/verification-email" && r.request().method() === "POST"),
+   resend.click()
+ ]);
+ assert.equal(response.status(), 409);
+ await expect(alert).toContainText("Подождите минуту");
+ await expect(page.getByRole("button", { name: /Повторить через/ })).toBeDisabled();
  await page.goto(baseURL+"/verify-email#token="+"a".repeat(43));await page.getByRole("button",{name:"Подтвердить электронную почту",exact:true}).click();await expect(alert).toContainText("Ссылка недействительна");assert.equal((await api.get("/api/v1/dashboard")).status(),403);
- for(const width of[320,375]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:dir+`verification-error-${width}.png`,fullPage:true});}
+ for (const width of [320, 375]){await page.setViewportSize({width,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:dir+`verification-error-${width}.png`,fullPage:true});}
  await page.goto(baseURL+"/dashboard");await expect(page).toHaveURL(/\/verify-email$/);await expect(page.getByRole("heading",{name:"Подтвердите почту",exact:true})).toBeVisible();assert.deepEqual(errors,[]);
 });

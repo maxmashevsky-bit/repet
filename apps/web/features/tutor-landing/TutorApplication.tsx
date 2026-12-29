@@ -9,6 +9,12 @@ import styles from "./tutor-application.module.css";
 
 type ApplicationNotice = { version: string; href: string; mode: "inbox" | "smtp" | "unavailable" };
 
+function validNotice(value: ApplicationNotice | null): value is ApplicationNotice {
+  return !!value && typeof value.version === "string" && value.version.trim().length > 0 &&
+    value.version.length <= 64 && value.href === "/privacy#tutor-application" &&
+    ["inbox", "smtp", "unavailable"].includes(value.mode);
+}
+
 const applicationPromptKey = "repet.tutor-application.shown";
 const panelId = "tutor-application";
 const requiredMessages = {
@@ -40,18 +46,32 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
   const [error, setError] = useState("");
   const [invalidField, setInvalidField] = useState<RequiredField | null>(null);
   const [notice, setNotice] = useState<ApplicationNotice | null>(null);
+  const [noticeFailed, setNoticeFailed] = useState(false);
   const [noticeAttempt, setNoticeAttempt] = useState(0);
 
   useEffect(() => {
     if (!panel.open || notice) return;
     const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setNoticeFailed(true);
+    }, 12_000);
     request<ApplicationNotice>("/api/v1/tutor-applications/notice", { signal: controller.signal }).then(
-      (current) => { if (!controller.signal.aborted) setNotice(current); },
-      () => {
-        if (!controller.signal.aborted) setError("Не удалось открыть условия заявки. Попробуйте ещё раз.");
+      (current) => {
+        if (controller.signal.aborted) return;
+        if (!validNotice(current)) {
+          setNoticeFailed(true);
+          return;
+        }
+        setNoticeFailed(false);
+        setNotice(current);
       },
-    );
-    return () => controller.abort();
+      () => { if (!controller.signal.aborted) setNoticeFailed(true); },
+    ).finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
   }, [notice, noticeAttempt, panel.open]);
 
 
@@ -60,6 +80,7 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
       trigger.current = opener;
       focusOnOpen.current = true;
     }
+    setNoticeFailed(false);
     setPanel({ open: true, expanded: Boolean(opener) || !window.matchMedia("(max-width: 680px)").matches });
     seen.current = true;
     try {
@@ -118,19 +139,21 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
     event.preventDefault();
     if (submitting.current) return;
     if (!notice) {
-      setError("");
+      if (!noticeFailed) return;
+      setNoticeFailed(false);
       setNoticeAttempt((attempt) => attempt + 1);
       return;
     }
     if (notice.mode === "unavailable") return;
     const form = event.currentTarget;
     const fields = new FormData(form);
+    const inInbox = notice.mode === "inbox";
     const payload = {
       name: String(fields.get("name") ?? "").trim(),
       contact: String(fields.get("contact") ?? "").trim(),
       goal: fields.get("goal"),
-      grade: String(fields.get("grade") ?? "").trim(),
-      note: String(fields.get("note") ?? "").trim(),
+      grade: inInbox ? String(fields.get("grade") ?? "").trim() : "",
+      note: inInbox ? String(fields.get("note") ?? "").trim() : "",
       consent: fields.has("consent"),
       consent_version: notice.version,
     };
@@ -153,9 +176,11 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
         body,
       });
       if (result.status !== "sent") throw new Error("Unexpected application response");
+      submission.current = null;
       setStatus("sent");
     } catch (error) {
       if (error instanceof ApiError && error.code === "application_notice_changed") {
+        submission.current = null;
         setNotice(null);
         setError("Условия обновились. Прочитайте их и подтвердите согласие заново.");
         setStatus("idle");
@@ -177,7 +202,10 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
     return invalidField === field ? { "aria-invalid": true, "aria-describedby": "tutor-application-error" } : {};
   }
 
-  const message = notice?.mode === "unavailable"
+  const loadingNotice = !notice && !noticeFailed;
+  const message = noticeFailed
+    ? "Не удалось открыть условия заявки. Попробуйте ещё раз."
+    : notice?.mode === "unavailable"
     ? "Приём заявок на сайте сейчас недоступен. Напишите преподавателю во ВКонтакте."
     : invalidField ? requiredMessages[invalidField] : error;
 
@@ -203,7 +231,7 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
         ) : (
           <>
             {!panel.expanded && <button className={`button terracotta ${styles.invite}`} type="button" onClick={expand}>Записаться <Icon name="arrow" size={17} /></button>}
-            <form className={styles.form} hidden={!panel.expanded} aria-busy={status === "sending"} noValidate onSubmit={submit} onChange={(event) => {
+            <form className={styles.form} hidden={!panel.expanded} aria-busy={loadingNotice || status === "sending"} noValidate onSubmit={submit} onChange={(event) => {
               if (event.target instanceof HTMLInputElement && event.target.name === invalidField) setInvalidField(null);
             }}>
               <div className={styles.fields}>
@@ -219,10 +247,10 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
                       </label>)}
                     </div>
                   </fieldset>
-                  {notice?.mode !== "smtp" && <>
+                  {notice?.mode !== "smtp" && notice?.mode !== "unavailable" && <div className={styles.inboxFields} hidden={!notice}>
                     <label><span>Класс или курс <span className={styles.optional}>по желанию</span></span><input name="grade" placeholder="Например, 8 класс" maxLength={40} /></label>
                     <label><span>Комментарий <span className={styles.optional}>по желанию</span></span><textarea name="note" rows={2} maxLength={500} /></label>
-                  </>}
+                  </div>}
                   {notice && notice.mode !== "unavailable" && <div className={styles.consent} key={notice.version}>
                     <input id="tutor-application-consent" name="consent" type="checkbox" required {...validationAttributes("consent")} />
                     <div><label htmlFor="tutor-application-consent">{notice.mode === "smtp"
@@ -235,8 +263,10 @@ export function TutorApplication({ children, bookingHref }: { children: ReactNod
               </div>
               <div className={styles.actions}>
                 {message && <p id="tutor-application-error" className={styles.error} role="alert">{message}</p>}
-                <button className={`button terracotta ${styles.submit}`} type="submit" disabled={status === "sending" || notice?.mode === "unavailable"}>
-                  {status === "sending" ? "Отправляю…" : !notice && error ? "Повторить загрузку условий" : "Записаться на бесплатный пробный урок"}
+                <button className={`button terracotta ${styles.submit}`} type="submit" disabled={loadingNotice || status === "sending" || notice?.mode === "unavailable"}>
+                  {status === "sending" ? "Отправляю…" : loadingNotice ? "Загружаем условия…" :
+                    noticeFailed ? "Повторить загрузку условий" : notice?.mode === "unavailable" ?
+                      "Приём заявок приостановлен" : "Записаться на бесплатный пробный урок"}
                 </button>
                 <a className={styles.alternative} href={bookingHref}>Написать во ВКонтакте</a>
               </div>
