@@ -128,6 +128,40 @@ def validate_event_data(event):
             if data["status"] != "declined":
                 check_date(data.get("date"))
                 check_time(data.get("time"))
+    if kind.startswith("application."):
+        require_text("applicationId", 80)
+        require_text("parentEmail")
+        if not ID.fullmatch(data["applicationId"]):
+            raise ValueError("Некорректный номер заявки.")
+        if kind == "application.created":
+            require_text("studentName", 80)
+            require_text("grade", 30)
+            require_text("subject", 60)
+            require_text("parent", 80)
+            if not isinstance(data.get("goal", ""), str) or len(data.get("goal", "")) > 600:
+                raise ValueError("Проверьте комментарий к заявке.")
+        elif data.get("status") == "accepted":
+            if data.get("childId") != "student-" + data["applicationId"]:
+                raise ValueError("Профиль должен соответствовать заявке.")
+        elif data.get("status") != "declined":
+            raise ValueError("Неизвестный результат проверки заявки.")
+    if kind.startswith("payment."):
+        require_text("paymentId", 80)
+        if kind == "payment.submitted":
+            date.fromisoformat(event["at"][:10])
+            file = data.get("file")
+            if (
+                type(data.get("lessons")) is not int or data["lessons"] not in (1, 2, 4, 6, 8)
+                or type(data.get("amount")) not in (int, float) or not 0 <= data["amount"] <= 1_000_000_000
+                or not isinstance(file, dict) or not isinstance(file.get("name"), str)
+                or not file["name"] or not isinstance(file.get("url"), str)
+                or not re.fullmatch(r"/demo-api/files/[a-f0-9]{32}", file["url"])
+            ):
+                raise ValueError("Проверьте пакет занятий и приложенный чек.")
+        elif data.get("status") == "rejected":
+            require_text("reason", 1000)
+        elif data.get("status") != "confirmed":
+            raise ValueError("Неизвестный результат проверки чека.")
     if kind == "lesson.updated":
         lessons = data.get("lessons")
         if not isinstance(lessons, list) or not 1 <= len(lessons) <= 52:
@@ -302,6 +336,21 @@ class Handler(SimpleHTTPRequestHandler):
 
     def check_transition(self, connection, event):
         kind, data = event["type"], event["data"]
+        if kind.startswith(("application.", "payment.")):
+            payment = kind.startswith("payment.")
+            initial = "payment.submitted" if payment else "application.created"
+            scope = "childId" if payment else "parentEmail"
+            entity = "paymentId" if payment else "applicationId"
+            previous = connection.execute("""
+                SELECT json_extract(body, '$.type') FROM events
+                WHERE json_extract(body, ?) = ? AND json_extract(body, ?) = ?
+                  AND json_extract(body, '$.type') LIKE ?
+                ORDER BY sequence DESC LIMIT 1
+            """, ("$.data." + scope, data[scope], "$.data." + entity, data[entity], kind.split(".")[0] + ".%")).fetchone()
+            expected = None if kind == initial else (initial,)
+            if previous != expected:
+                raise ValueError("Статус уже изменился. Откройте список заново.")
+            return
         if data.get("childId") != "ivan":
             return
         if kind.startswith("schedule."):

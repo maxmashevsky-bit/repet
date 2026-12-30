@@ -28,11 +28,40 @@ function teacherNotice(event, title, detail, page) {
 
 function applyTeacherEvent(event) {
  const d = event.data;
+ if (event.type === 'application.created') {
+  if (applicationById(d.applicationId)) return false;
+  studentApplications.unshift({
+   id:d.applicationId, status:'new', shared:true, studentName:d.studentName, grade:d.grade, subject:d.subject,
+   parent:d.parent, parentEmail:d.parentEmail, goal:d.goal || 'Уточнить на первом занятии',
+   parentMessage:d.goal || 'Комментарий не указан',
+   level:'Уточняется', frequency:'По согласованию', schedule:'По согласованию', format:'По согласованию',
+   receivedAt:syncTime(event.at),
+  });
+  teacherNotice(event, 'Новая заявка на обучение', d.studentName + ' · ' + d.subject, 'home');
+  return true;
+ }
+ if (event.type === 'application.decided') {
+  return settleApplication(d.applicationId, d.status === 'accepted' ? 'accept' : 'decline');
+ }
  const id = teacherChild(d.childId);
  const s = student(id);
  if (!s) return false;
  const a = assignments.find(row => row.id === d.assignmentId && row.studentId === id);
  switch (event.type) {
+  case 'payment.submitted': {
+   if (payments.some(row => row.id === d.paymentId)) return false;
+   const dateISO = event.at.slice(0, 10);
+   payments.unshift({
+    id:d.paymentId, studentId:id, package:d.lessons, amount:d.amount, file:d.file,
+    receipt:d.file.name, date:dateRu(dateISO) + ', ' + syncTime(event.at), dateISO, status:'pending',
+   });
+   teacherNotice(event, 'Чек на проверке', s.name + ' · ' + money(d.amount), 'finance');
+   return true;
+  }
+  case 'payment.decided': {
+   const payment = payments.find(row => row.id === d.paymentId && row.studentId === id);
+   return settlePayment(payment, d.status, d.reason);
+  }
   case 'assignment.created': {
    if (a) return false;
    const {assignmentId, childId, ...fields} = d;
@@ -97,7 +126,9 @@ function applyTeacherEvent(event) {
 function receiveTeacherEvents(events) {
  let changed = false;
  for (const event of events) {
-  if (teacherEventIds.has(event.id)) continue;
+  const isApplicationOrPayment = /^(application|payment)\./.test(event.type);
+  // Older saves recorded these events before the teacher cabinet handled them.
+  if (!isApplicationOrPayment && teacherEventIds.has(event.id)) continue;
   teacherEventIds.add(event.id);
   changed = applyTeacherEvent(event) || changed;
  }
@@ -107,6 +138,29 @@ function receiveTeacherEvents(events) {
 async function publishTeacher(type, data) {
  const event = await RepetBridge.publish(type,data);
  receiveTeacherEvents([event]);
+}
+
+function publishApplicationDecision(control, application, decision) {
+ const accepted = decision === 'accept';
+ sendSync(control, async () => {
+  await publishTeacher('application.decided', {
+   applicationId:application.id, parentEmail:application.parentEmail,
+   status:accepted ? 'accepted' : 'declined',
+   ...(accepted ? {childId:'student-' + application.id} : {}),
+  });
+  if ($('#modalBackdrop').contains(control)) closeModal();
+  toast(accepted ? 'Профиль ученика создан' : 'Заявка отклонена');
+ });
+}
+
+function publishPaymentDecision(control, payment, status, reason = '') {
+ sendSync(control, async () => {
+  await publishTeacher('payment.decided', {
+   childId:familyChild(payment.studentId), paymentId:payment.id, status, reason,
+  });
+  if ($('#modalBackdrop').contains(control)) closeModal();
+  toast(status === 'confirmed' ? 'Оплата подтверждена' : 'Чек отклонён');
+ });
 }
 
 function publishAssignment(event, data, s) {

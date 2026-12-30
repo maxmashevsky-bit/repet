@@ -2213,8 +2213,8 @@ function openApplicationDecision(id,decision){
   `<button class="btn btn-soft" data-application-view="${a.id}">Вернуться к заявке</button><button class="btn ${accepting?'btn-primary':'btn-danger'}" data-application-confirm="${decision}" data-application-id="${a.id}">${accepting?'Да, принять ученика':'Да, отклонить заявку'}</button>`
  );
 }
-function decideApplication(id,decision){
- const a=applicationById(id);if(!a||a.status!=='new')return;
+function settleApplication(id,decision){
+ const a=applicationById(id);if(!a||a.status!=='new')return false;
  let c=chats.find(x=>x.applicationId===id);
  if(decision==='accept'){
   const newId='student-'+id;
@@ -2234,7 +2234,6 @@ function decideApplication(id,decision){
   c.studentId=s.id;c.studentName=s.name;c.subject=s.subject;c.applicationId=null;
   c.messages.push({from:'system',text:`Заявка на обучение для ${s.name} принята. Профиль ученика создан. Согласуйте с родителем стоимость и дату первого занятия.`,time:'Сейчас'});
   c.last='Заявка принята · профиль создан';c.time='Сейчас';
-  closeModal();renderAll();toast(`Профиль ученика «${s.name}» создан`);
  }else{
   a.status='declined';a.reviewedAt='Сейчас';
   if(!c){
@@ -2244,7 +2243,17 @@ function decideApplication(id,decision){
   }
   c.messages.push({from:'system',text:`Заявка на обучение для ${a.studentName} отклонена.`,time:'Сейчас'});
   c.last='Заявка отклонена';c.time='Сейчас';
-  closeModal();renderAll();toast(`Заявка «${a.studentName}» отклонена`);
+ }
+ return true;
+}
+function decideApplication(control,id,decision){
+ const application=applicationById(id);
+ if(!application||application.status!=='new')return;
+ if(application.shared){
+  publishApplicationDecision(control,application,decision);
+ }else if(settleApplication(id,decision)){
+  closeModal();renderAll();
+  toast(decision==='accept'?`Профиль ученика «${application.studentName}» создан`:`Заявка «${application.studentName}» отклонена`);
  }
 }
 function renderTeacherNextLesson(){
@@ -2738,7 +2747,14 @@ function openReview(id){
 function renderFinance(){const pending=payments.filter(p=>p.status==='pending');const financeMonth=demoToday.slice(0,7),financeStats=incomeMonthStats(financeMonth);$('#financeReceivedLabel').textContent='Получено за '+incomeMonthLabel(financeMonth,false);$('#financeReceivedValue').textContent=plRub(financeStats.cash);$('#financeCompletedLabel').textContent='Проведено за '+incomeMonthLabel(financeMonth,false);$('#financeCompletedValue').textContent=financeStats.count;$('#financeDeductTodayValue').textContent=lessons.filter(l=>l.date===demoToday&&['scheduled','awaiting'].includes(l.status)).length;$('#financePendingCount').textContent=pending.length;$('#paymentBadge').textContent=pending.length+' новых';$('#paymentQueue').innerHTML=pending.map(p=>{const s=student(p.studentId);return `<div class="payment-row"><span class="row-icon orange">${icon('wallet')}</span><div class="row-copy"><strong>${esc(s.name)} · пакет ${p.package} занятий</strong><small>${p.date} · ${esc(p.receipt)} · ${money(p.amount)}</small></div><button class="btn btn-soft" data-receipt="${p.id}">Чек</button><button class="btn btn-primary" data-payment-confirm="${p.id}">Подтвердить</button><button class="btn btn-ghost" data-payment-reject="${p.id}">Отклонить</button></div>`}).join('')||'<div class="empty-state">Нет платежей на проверке.</div>';
 $('#lowBalances').innerHTML=students.filter(s=>s.status==='active').sort((a,b)=>a.balance-b.balance).map(s=>`<div class="task-row"><span class="table-avatar">${esc(s.initial)}</span><div class="row-copy"><strong>${esc(s.name)}</strong><small>${s.balance} ${s.balance===1?'занятие':'занятия'} на балансе</small></div><span class="status ${s.balance<=2?'warning':'success'}">${s.balance<=2?'Пополнить скоро':'Достаточно'}</span></div>`).join('');
 $('#financeLedger').innerHTML=ledger.map(l=>`<tr><td>${esc(l.date)}</td><td>${esc(student(l.studentId).name)}</td><td>${l.kind}</td><td>${esc(l.basis)}</td><td><strong>${l.change}</strong></td><td>${l.balance}</td></tr>`).join('')}
-function openPaymentReceipt(id){const p=payments.find(x=>x.id===id);if(!p)return;showModal('Подтверждение оплаты',`${student(p.studentId).name} · ${p.package} занятий`, `<div class="inline-note">Демонстрационный просмотр вложения: <b>${p.receipt}</b>. В рабочей системе здесь отображается загруженный родителем скриншот или PDF.</div><div style="margin:14px 0;padding:30px;background:#f5f7f4;border:1px dashed #cfd9d0;border-radius:12px;text-align:center;color:var(--muted)">${icon('image')}<p style="font-size:10px">Подтверждение перевода</p><strong>${money(p.amount)}</strong></div><p class="small muted">Не зачисляйте занятия только по факту загрузки файла. Сначала проверьте поступление средств по реквизитам.</p>`,`<button class="btn btn-soft" data-modal-close>Закрыть</button><button class="btn btn-primary" data-payment-confirm="${id}">Подтвердить оплату</button>`)}
+function openPaymentReceipt(id){
+ const payment=payments.find(row=>row.id===id);
+ if(!payment)return;
+ const receipt=payment.file?syncFileLinks([payment.file],esc):`Демонстрационный чек · ${esc(payment.receipt)}`;
+ showModal('Подтверждение оплаты',`${student(payment.studentId).name} · ${countLabel(payment.package,'занятие','занятия','занятий')}`,
+  `<div class="inline-note"><strong>${money(payment.amount)}</strong><p>${receipt}</p></div>`,
+  `<button class="btn btn-soft" data-modal-close>Закрыть</button><button class="btn btn-primary" data-payment-confirm="${esc(id)}">Подтвердить оплату</button>`);
+}
 function renderMessages(markActiveRead=false){
  let c=chats.find(c=>c.id===activeChat)||chats[0];
  if(!c)return;
@@ -3159,8 +3175,37 @@ function openReschedule(id){const r=rescheduleRequests.find(x=>x.id===id);if(!r)
 function openConfirmLesson(id){const l=lessons.find(x=>x.id===id);if(!l)return;const s=student(l.studentId);showModal('Подтвердить проведение занятия',`${s.name} · ${dateRu(l.date)} в ${l.time}`,`<div class="inline-note" style="margin-bottom:12px"><strong>После подтверждения:</strong> занятие перейдёт в статус «Проведено», с баланса спишется одно оплаченное занятие, а родитель получит уведомление. Если урок не состоялся, выберите отдельное действие.</div><form id="confirmLessonForm" data-id="${id}"><label class="field-label">Фактическая стоимость занятия, ₽</label><input class="field" type="number" name="earnedAmount" min="1" step="0.01" value="${Number(l.earnedAmount??l.rateSnapshot??s.rate)||1200}" required><label class="field-label">Что проходили на занятии?</label><input class="field" name="topic" value="${esc(l.note)}"><label class="field-label">Краткий результат для отчёта родителю</label><textarea class="field" name="result" rows="3" placeholder="Что получилось у ученика, какие темы закрепили"></textarea><label class="field-label">Что нужно повторить</label><textarea class="field" name="focus" rows="2" placeholder="Трудности или темы для повторения"></textarea><label class="field-label">Домашнее задание (необязательно)</label><input class="field" name="homework" placeholder="Например, упражнения 5–10"><div class="inline-note">Отчёт будет доступен в карточке занятия. Списание фиксируется в журнале.</div></form>`,`<button class="btn btn-soft" data-lesson-not-held="${id}">Занятие не состоялось</button><button class="btn btn-primary" type="submit" form="confirmLessonForm">Подтвердить проведение</button>`)}
 function confirmLesson(id){const l=lessons.find(x=>x.id===id);if(!l||l.status!=='awaiting')return;const form=$('#confirmLessonForm'),fd=new FormData(form||document.createElement('form')),s=student(l.studentId),earned=Number(fd.get('earnedAmount')||l.rateSnapshot||s.rate);if(!Number.isFinite(earned)||earned<=0){toast('Укажите корректную стоимость проведённого занятия');return}l.status='completed';l.completedAt=l.date;l.earnedAmount=earned;l.rateSnapshot=earned;l.report={topic:fd.get('topic')||l.note,result:fd.get('result')||'Занятие проведено.',focus:fd.get('focus')||'Не указано',homework:fd.get('homework')||'Не задано',date:dateRu(l.date)};const hadCredit=s.balance>0;if(hadCredit){s.balance--;ledger.unshift({date:dateRu(l.date),studentId:s.id,kind:'Списание',basis:`Занятие проведено · ${l.title}`,change:'−1 занятие',balance:String(s.balance)})}else{ledger.unshift({date:dateRu(l.date),studentId:s.id,kind:'Требует оплаты',basis:`Занятие проведено · ${l.title}`,change:'Баланс 0',balance:'0'})}const chat=chats.find(c=>c.studentId===s.id);if(chat){chat.messages.push({from:'teacher',text:`Занятие ${dateRu(l.date)} подтверждено. ${l.report.result}`,time:'Сейчас'});chat.last='Добавлен отчёт после занятия';chat.time='Сейчас'}notifications.unshift({title:'Занятие подтверждено',detail:`${s.name} · ${l.title}. Баланс обновлён.`,time:'Только что',read:false,page:'finance'});closeModal();renderAll();toast(hadCredit?'Проведение подтверждено, баланс обновлён.':'Проведение подтверждено. Баланс нулевой — отметка о необходимости оплаты добавлена.')}
 function markNotHeld(id){const l=lessons.find(x=>x.id===id);if(!l)return;showModal('Зафиксировать несостоявшееся занятие',`${student(l.studentId).name} · ${dateRu(l.date)}`,`<form id="notHeldForm" data-id="${id}"><label class="field-label">Причина</label><select class="field" name="reason"><option>Отмена преподавателем</option><option>Ученик не пришёл</option><option>Отмена по просьбе родителя</option><option>Технические проблемы</option></select><label class="field-label">Комментарий</label><textarea class="field" name="note" rows="2" placeholder="Дополнительная информация"></textarea><div class="inline-note">По умолчанию списание не выполняется. Если правила поздней отмены предусматривают оплату, преподаватель оформляет отдельную ручную операцию с указанием основания.</div></form>`,`<button class="btn btn-soft" data-modal-close>Назад</button><button class="btn btn-primary" type="submit" form="notHeldForm">Сохранить без списания</button>`)}
-function updatePayment(id){const p=payments.find(x=>x.id===id);if(!p||p.status!=='pending')return;const s=student(p.studentId);p.status='confirmed';p.confirmedAtISO=p.dateISO||demoToday;s.balance+=p.package;ledger.unshift({date:'30 ноября',studentId:s.id,kind:'Зачисление',basis:`Оплата пакета · ${p.package} занятий`,change:`+${p.package} занятия`,balance:String(s.balance)});const c=chats.find(x=>x.studentId===s.id);if(c){c.messages.push({from:'teacher',text:`Платёж подтверждён. На баланс зачислено ${p.package} занятий.`,time:'Сейчас'});c.last='Оплата подтверждена';c.time='Сейчас'}renderAll();toast(`Оплата подтверждена. Зачислено ${p.package} занятий.`)}
-function rejectPayment(id){const p=payments.find(x=>x.id===id);if(!p)return;showModal('Отклонить подтверждение оплаты',`${student(p.studentId).name} · ${money(p.amount)}`,`<form id="rejectPaymentForm" data-id="${id}"><label class="field-label">Причина отклонения</label><textarea class="field" name="reason" rows="3" required placeholder="Например, перевод не найден или сумма не совпадает"></textarea></form>`,`<button class="btn btn-soft" data-modal-close>Отмена</button><button class="btn btn-danger" type="submit" form="rejectPaymentForm">Отклонить</button>`)}
+function settlePayment(payment,status,reason=''){
+ if(!payment||payment.status!=='pending')return false;
+ const s=student(payment.studentId);
+ payment.status=status;
+ const confirmed=status==='confirmed';
+ if(confirmed){
+  payment.confirmedAtISO=payment.dateISO||demoToday;
+  s.balance+=payment.package;
+  ledger.unshift({date:dateRu(payment.confirmedAtISO),studentId:s.id,kind:'Зачисление',
+   basis:`Оплата пакета · ${countLabel(payment.package,'занятие','занятия','занятий')}`,
+   change:`+${payment.package}`,balance:String(s.balance)});
+ }else{
+  payment.rejectionReason=reason;
+ }
+ const chat=ensureChatForStudent(s.id);
+ if(chat){
+  const text=confirmed?`Платёж подтверждён. На баланс зачислено ${countLabel(payment.package,'занятие','занятия','занятий')}.`:`Не удалось подтвердить оплату: ${reason}`;
+  chat.messages.push({from:'teacher',text,time:'Сейчас'});chat.last=text;chat.time='Сейчас';
+ }
+ return true;
+}
+function decidePayment(control,payment,status,reason=''){
+ if(!payment||payment.status!=='pending')return;
+ if(payment.file){
+  publishPaymentDecision(control,payment,status,reason);
+ }else if(settlePayment(payment,status,reason)){
+  closeModal();renderAll();
+  toast(status==='confirmed'?'Оплата подтверждена':'Причина отклонения добавлена в демо-чат семьи');
+ }
+}
+function rejectPayment(id){const p=payments.find(x=>x.id===id);if(!p)return;showModal('Отклонить подтверждение оплаты',`${student(p.studentId).name} · ${money(p.amount)}`,`<form id="rejectPaymentForm" data-id="${id}"><label class="field-label">Причина отклонения</label><textarea class="field" name="reason" rows="3" maxlength="1000" required placeholder="Например, перевод не найден или сумма не совпадает"></textarea></form>`,`<button class="btn btn-soft" data-modal-close>Отмена</button><button class="btn btn-danger" type="submit" form="rejectPaymentForm">Отклонить</button>`)}
 function openLessonDetail(id){const l=lessons.find(x=>x.id===id);if(!l)return;const s=student(l.studentId);showModal(l.title,`${s.name} · ${dateRu(l.date)} · ${l.time}`,`<div class="task-row"><span class="row-icon">${icon('user')}</span><div class="row-copy"><strong>${esc(s.name)}</strong><small>${esc(s.parent)} · ${esc(s.parentEmail)}</small></div></div><div class="task-row"><span class="row-icon">${icon('clock')}</span><div class="row-copy"><strong>${l.duration} минут · ${l.format}</strong><small>${esc(l.note||'Тема не указана')}</small></div></div>${l.report?`<h4>Отчёт о занятии</h4><p><strong>Тема:</strong> ${esc(l.report.topic||'Не указана')}</p><p><strong>Итог:</strong> ${esc(l.report.result)}</p><p><strong>Что повторить:</strong> ${esc(l.report.focus)}</p><p><strong>Домашнее задание:</strong> ${esc(l.report.homework)}</p>`:''}<p class="small muted">Статус: ${l.status==='awaiting'?'Ожидает подтверждения':l.status==='completed'?'Проведено':l.status==='scheduled'?'Запланировано':'Отменено'}</p>`,`<button class="btn btn-soft" data-modal-close>Закрыть</button>${l.status==='awaiting'?`<button class="btn btn-primary" data-confirm-lesson="${id}">Подтвердить проведение</button>`:''}`)}
 function renderNotificationBadge(){
  const unread=notifications.filter(notification=>!notification.read).length;
@@ -3309,7 +3354,7 @@ document.addEventListener('click',e=>{
   const appDecision=e.target.closest('[data-application-decision]');
   if(appDecision){openApplicationDecision(appDecision.dataset.applicationId,appDecision.dataset.applicationDecision);return}
   const appConfirm=e.target.closest('[data-application-confirm]');
-  if(appConfirm){decideApplication(appConfirm.dataset.applicationId,appConfirm.dataset.applicationConfirm);return}
+  if(appConfirm){decideApplication(appConfirm,appConfirm.dataset.applicationId,appConfirm.dataset.applicationConfirm);return}
   const learningOpen=e.target.closest('[data-learning-open]');
   if(learningOpen){learningStudentId=learningOpen.dataset.learningOpen;selectedAnalyticsStudent=learningStudentId;learningDetailTab='overview';learningTaskFilter='all';renderLearning();saveDashboardState();return}
   const learningBack=e.target.closest('[data-learning-back]');
@@ -3350,7 +3395,7 @@ document.addEventListener('click',e=>{
   const confirm=e.target.closest('[data-confirm-lesson]');if(confirm){openConfirmLesson(confirm.dataset.confirmLesson);return}
   const notHeld=e.target.closest('[data-lesson-not-held]');if(notHeld){markNotHeld(notHeld.dataset.lessonNotHeld);return}
 
-  const pay=e.target.closest('[data-payment-confirm]');if(pay){updatePayment(pay.dataset.paymentConfirm);closeModal();return}
+  const pay=e.target.closest('[data-payment-confirm]');if(pay){decidePayment(pay,payments.find(row=>row.id===pay.dataset.paymentConfirm),'confirmed');return}
   const receipt=e.target.closest('[data-receipt]');if(receipt){openPaymentReceipt(receipt.dataset.receipt);return}
   const reject=e.target.closest('[data-payment-reject]');if(reject){rejectPayment(reject.dataset.paymentReject);return}
 
@@ -3430,10 +3475,7 @@ if(e.target.id==='rejectPaymentForm'){
  e.preventDefault();const p=payments.find(x=>x.id===e.target.dataset.id),reason=new FormData(e.target).get('reason').trim();
  if(!p||p.status!=='pending')return;
  if(!reason){toast('Укажите причину отклонения');return}
- p.status='rejected';p.rejectionReason=reason;
- const c=ensureChatForStudent(p.studentId);
- if(c){const text=`Не удалось подтвердить оплату: ${reason}`;c.messages.push({from:'teacher',text,time:'Сейчас'});c.last=text;c.time='Сейчас'}
- closeModal();renderAll();toast('Причина отклонения добавлена в демо-чат семьи');return
+ decidePayment(e.submitter,p,'rejected',reason);return
 }
 if(e.target.id==='incomeLessonForm'){
  e.preventDefault();
