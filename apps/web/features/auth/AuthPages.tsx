@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FormEvent, useState, useEffect, useRef } from "react";
+import { FormEvent, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { authApi, productApi, ApiError } from "../../shared/api/client";
 import type { User } from "../../shared/api/types";
 import { afterAuthentication, authHref, clearVerificationReturn, dashboardPath, isTutorInvitationDestination, rememberVerificationReturn, verificationReturn } from "../../shared/lib/auth-navigation";
@@ -37,7 +37,10 @@ function PublicShell({
   );
 }
 
+const subscribeToHydration = () => () => {};
+
 export function RegisterPage() {
+  const ready = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const router = useRouter();
   const search = useSearchParams();
   const returnTo = search.get("returnTo");
@@ -75,24 +78,24 @@ export function RegisterPage() {
         : telegramIntent === "student" ? "Подтвердите почту, чтобы продолжить подключение Telegram."
           : "Преподавательский доступ открывается по приглашению."}</p>
       {telegramIntent ? <p>Подключение Telegram · {telegramOnboardingRoles[telegramIntent]}</p> : null}
-      <form onSubmit={submit} className="form-stack">
-        <label>Имя и фамилия<input autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Как к вам обращаться" required /></label>
-        <label>Электронная почта<input autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" type="email" required /></label>
+      <form method="post" onSubmit={submit} className="form-stack">
+        <label>Имя и фамилия<input disabled={!ready} autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Как к вам обращаться" required /></label>
+        <label>Электронная почта<input disabled={!ready} autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" type="email" required /></label>
         <label>
           Пароль
           <span className="password-row">
-            <input autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Не менее 8 символов" type={showPassword ? "text" : "password"} minLength={8} required />
+            <input disabled={!ready} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Не менее 8 символов" type={showPassword ? "text" : "password"} minLength={8} required />
             <button type="button" className="password-toggle" aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"} onClick={() => setShowPassword((value) => !value)}>
               <Icon name="eye" />
             </button>
           </span>
         </label>
         <label className="check-row">
-          <input type="checkbox" checked={acceptTerms} onChange={(event) => setAcceptTerms(event.target.checked)} />
+          <input type="checkbox" disabled={!ready} checked={acceptTerms} onChange={(event) => setAcceptTerms(event.target.checked)} />
           <span>Я принимаю <Link href="/terms">условия использования</Link> и <Link href="/privacy">политику конфиденциальности</Link></span>
         </label>
         {error ? <p className="field-error" role="alert">{error}</p> : null}
-        <button type="submit" disabled={loading || !acceptTerms}>{loading ? "Создаём..." : "Создать аккаунт"}</button>
+        <button type="submit" disabled={!ready || loading || !acceptTerms}>{loading ? "Создаём..." : "Создать аккаунт"}</button>
       </form>
       <p className="centered"><Link className="button secondary" href={loginHref}>Уже есть аккаунт? Войти</Link></p>
     </PublicShell>

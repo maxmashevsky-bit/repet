@@ -37,9 +37,10 @@ function revealInvitation(layout: LayoutItem[]) {
     : layout;
 }
 
-export function TeacherDashboardLayout({ userID, heading, sections }: {
+export function TeacherDashboardLayout({ userID, heading, actions, sections }: {
   userID: string;
   heading: ReactNode;
+  actions: ReactNode;
   sections: Record<SectionID, ReactNode>;
 }) {
   const storageKey = `repet:teacher-dashboard:v1:${userID}`;
@@ -82,37 +83,38 @@ export function TeacherDashboardLayout({ userID, heading, sections }: {
     <section className={`dashboard-page ${styles.dashboard}`}>
       <header className={styles.heading}>
         <div>{heading}</div>
-        <details className={styles.customize}>
-          <summary>Настроить главную</summary>
-          <div className={styles.customizePanel}>
-            <p>Выберите блоки и их порядок в этом браузере.</p>
-            <ol className={styles.settingsRows}>
-              {layout.map((item, index) => (
-                <li key={item.id}
-                  onDragOver={event => { if (event.dataTransfer.types.includes(dragType)) event.preventDefault(); }}
-                  onDrop={event => {
-                    event.preventDefault();
-                    move(event.dataTransfer.getData(dragType), index);
-                  }}>
-                  <span className={styles.grip} draggable aria-hidden="true" title="Перетащить блок" onDragStart={event => {
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData(dragType, item.id);
-                  }}><Icon name="menu" size={16} /></span>
-                  <label>
-                    <input type="checkbox" checked={item.visible} onChange={() => apply(layout.map(row => row.id === item.id ? { ...row, visible: !row.visible } : row))} />
-                    {sectionNames[item.id]}
-                  </label>
-                  <button type="button" aria-label={`Выше — ${sectionNames[item.id]}`} disabled={index === 0} onClick={() => move(item.id, index - 1)}>↑</button>
-                  <button type="button" aria-label={`Ниже — ${sectionNames[item.id]}`} disabled={index === layout.length - 1} onClick={() => move(item.id, index + 1)}>↓</button>
-                </li>
-              ))}
-            </ol>
-            <button type="button" className={styles.listToggle} onClick={() => apply(standardLayout)}>Вернуть исходный вид</button>
-            {notice && <p role="status">{notice}</p>}
-          </div>
-        </details>
+        <div className={`actions ${styles.quickActions}`}>{actions}</div>
       </header>
       {layout.filter(item => item.visible).map(item => <Fragment key={item.id}>{sections[item.id]}</Fragment>)}
+      <details className={styles.customize}>
+        <summary>Настроить главную</summary>
+        <div className={styles.customizePanel}>
+          <p>Выберите блоки и их порядок в этом браузере.</p>
+          <ol className={styles.settingsRows}>
+            {layout.map((item, index) => (
+              <li key={item.id}
+                onDragOver={event => { if (event.dataTransfer.types.includes(dragType)) event.preventDefault(); }}
+                onDrop={event => {
+                  event.preventDefault();
+                  move(event.dataTransfer.getData(dragType), index);
+                }}>
+                <span className={styles.grip} draggable aria-hidden="true" title="Перетащить блок" onDragStart={event => {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData(dragType, item.id);
+                }}><Icon name="menu" size={16} /></span>
+                <label>
+                  <input type="checkbox" checked={item.visible} onChange={() => apply(layout.map(row => row.id === item.id ? { ...row, visible: !row.visible } : row))} />
+                  {sectionNames[item.id]}
+                </label>
+                <button type="button" aria-label={`Выше — ${sectionNames[item.id]}`} disabled={index === 0} onClick={() => move(item.id, index - 1)}>↑</button>
+                <button type="button" aria-label={`Ниже — ${sectionNames[item.id]}`} disabled={index === layout.length - 1} onClick={() => move(item.id, index + 1)}>↓</button>
+              </li>
+            ))}
+          </ol>
+          <button type="button" className={styles.listToggle} onClick={() => apply(standardLayout)}>Вернуть исходный вид</button>
+          {notice && <p role="status">{notice}</p>}
+        </div>
+      </details>
     </section>
   );
 }

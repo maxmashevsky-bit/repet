@@ -294,21 +294,23 @@ test("Telegram inline buttons and web payment actions share the same records", {
   await unlock(parent.page, parent.password);
   const billing = parent.page.locator("#billing");
   await expect(billing.getByText("На проверке", { exact: true })).toBeVisible();
-  await expect(billing.getByText("Баланс занятий 0", { exact: true })).toBeVisible();
+  await expect(billing.getByText("0 зан.", { exact: true })).toBeVisible();
 
-  const [download] = await Promise.all([owner.page.waitForEvent("download"), queue.getByRole("button", { name: "Скачать чек" }).click()]);
+  const receiptReview = owner.page.getByRole("dialog", { name: "Проверка оплаты" });
+  await queue.getByRole("button", { name: "Проверить чек" }).click();
+  const [download] = await Promise.all([owner.page.waitForEvent("download"), receiptReview.getByRole("link", { name: "Скачать чек" }).click()]);
   const downloaded = await readFile(await download.path());
   assert.equal(download.suggestedFilename(), "Чек.png");
   assert.deepEqual(downloaded.subarray(0, 8), png.subarray(0, 8));
   owner.page.once("dialog", dialog => dialog.dismiss());
-  await queue.getByRole("button", { name: "Подтвердить оплату" }).click();
+  await receiptReview.getByRole("button", { name: "Подтвердить оплату" }).click();
   await expect(queue.getByRole("heading", { name: student.user.display_name })).toHaveCount(1);
   owner.page.once("dialog", dialog => dialog.accept());
-  await queue.getByRole("button", { name: "Подтвердить оплату" }).click();
+  await receiptReview.getByRole("button", { name: "Подтвердить оплату" }).click();
   await expect(queue.getByText("Оплата подтверждена. Баланс обновлён.")).toBeVisible();
   await parent.page.bringToFront();
   await expect(billing.getByText("Подтверждён", { exact: true })).toBeVisible();
-  await expect(billing.getByText("Баланс занятий 2", { exact: true })).toBeVisible();
+  await expect(billing.getByText("2 зан.", { exact: true })).toBeVisible();
   if (process.env.REPET_QA_BUTTONS_DIR) {
     await parent.page.screenshot({ path: join(process.env.REPET_QA_BUTTONS_DIR, "receipt-confirmed-mobile.png"), fullPage: true });
   }
@@ -322,12 +324,13 @@ test("Telegram inline buttons and web payment actions share the same records", {
     message => /Новый чек/.test(message.text), 45_000);
   await open(owner.page, websiteAlert, "Открыть в Репете", "/family");
   await expect(queue.getByText(/Занятий 3/)).toBeVisible();
+  await queue.getByRole("button", { name: "Проверить чек" }).click();
   owner.page.once("dialog", dialog => dialog.accept());
-  await queue.getByRole("button", { name: "Отклонить чек" }).click();
+  await receiptReview.getByRole("button", { name: "Отклонить чек" }).click();
   await expect(queue.getByText("Чек отклонён.")).toBeVisible();
   await billing.getByRole("button", { name: "Обновить", exact: true }).click();
   await expect(billing.getByText("Отклонён", { exact: true })).toBeVisible();
-  await expect(billing.getByText("Баланс занятий 2", { exact: true })).toBeVisible();
+  await expect(billing.getByText("2 зан.", { exact: true })).toBeVisible();
   await open(parent.page, parentMenu, "Семейный кабинет", "/family");
   t.diagnostic("Чек JPEG с сайта вызвал уведомление в Telegram. После отклонения в обеих веб-ролях виден итог, баланс остался 2.");
 
@@ -341,10 +344,11 @@ test("Telegram inline buttons and web payment actions share the same records", {
   await press(photoConfirmation, "Подтвердить отправку", /Чек отправлен преподавателю/);
   const photoAlert = await receive(ownerID, websiteAlert.message_id, message => /Новый чек/.test(message.text), 45_000);
   await open(owner.page, photoAlert, "Открыть в Репете", "/family");
-  const [photoDownload] = await Promise.all([owner.page.waitForEvent("download"), queue.getByRole("button", { name: "Скачать чек" }).click()]);
+  await queue.getByRole("button", { name: "Проверить чек" }).click();
+  const [photoDownload] = await Promise.all([owner.page.waitForEvent("download"), receiptReview.getByRole("link", { name: "Скачать чек" }).click()]);
   assert.equal(photoDownload.suggestedFilename(), "Чек.jpg");
   owner.page.once("dialog", dialog => dialog.accept());
-  await queue.getByRole("button", { name: "Отклонить чек" }).click();
+  await receiptReview.getByRole("button", { name: "Отклонить чек" }).click();
   await expect(queue.getByText("Чек отклонён.")).toBeVisible();
   t.diagnostic("Проверена загрузка JPEG как фотографии в Telegram. После слишком крупной версии бот взял меньшую, а сайт скачал чек как JPG.");
 

@@ -9,7 +9,10 @@ import { ReviewPager } from "../learning-reviews/ReviewUI";
 import { EditorDialog } from "../material-library/EditorDialogs";
 import { usePolling } from "../messages/usePolling";
 import { guardianChildren } from "./guardian-access";
+import { BrandMark } from "../ui/Brand";
+import { Icon } from "../ui/Icon";
 import { FamilyError, familyDate } from "./FamilyUI";
+import styles from "./FamilyBilling.module.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", {style: "currency", currency: "RUB"});
 const money = (kopecks: number) => rubles.format(kopecks / 100);
@@ -135,22 +138,45 @@ function BillingAccount({account, guardian, refresh, onSent}: {account: FamilyBi
   const load = useCallback((signal: AbortSignal) => familyApi.payments(account.relation_id, offset, signal), [account.relation_id, offset]);
   const history = usePaymentData(load, 0, true);
   const latestPage = history?.data?.offset === 0 ? history.data : undefined;
+  const heading = guardian ? `Баланс · ${account.tutor_name}` : "Баланс занятий";
+  const historyID = `payment-history-${account.relation_id}`;
+  const formID = `top-up-${account.relation_id}`;
+  const canTopUp = guardian && account.price_kopecks !== null && latestPage && !latestPage.items.some(payment => payment.status === "pending");
+
   return <article className="family-billing-account">
-    {guardian ? <h3>{account.tutor_name}</h3> : null}
-    <p><strong>Баланс занятий {account.balance}</strong> · Оплачено {account.credited_lessons} · Проведено {account.used_lessons}</p>
-    {account.price_kopecks === null ? <p className="muted">Тариф за занятие ещё не задан.</p> : <p>Тариф {money(account.price_kopecks)} за занятие</p>}
-    {guardian && account.price_kopecks !== null && latestPage && !latestPage.items.some(payment => payment.status === "pending")
-      ? <PaymentForm relationID={account.relation_id} price={account.price_kopecks} onSent={onSent}/>
+    <div className={`hero-card ${styles.balance}`}>
+      <BrandMark decorative />
+      <div className="hero-content">
+        <h3 className="eyebrow">{heading}</h3>
+        <p className={styles.balanceValue}>{account.balance} <span>зан.</span></p>
+        <p className="hero-meta">Оплачено {account.credited_lessons} · Проведено {account.used_lessons}</p>
+        {account.price_kopecks === null
+          ? <p className="hero-topic">Тариф за занятие ещё не задан.</p>
+          : <p className="hero-topic">{money(account.price_kopecks)} за занятие</p>}
+        <div className="actions hero-actions">
+          {canTopUp && <a className="button hero-primary" href={`#${formID}`}><Icon name="plus" size={18} />Пополнить баланс</a>}
+          <a className={`button ${canTopUp ? "hero-secondary" : "hero-primary"}`} href={`#${historyID}`}>История оплат</a>
+        </div>
+      </div>
+    </div>
+    {canTopUp && account.price_kopecks !== null
+      ? <section className={styles.subsection} id={formID}>
+          <h3>Пополнение баланса</h3>
+          <PaymentForm relationID={account.relation_id} price={account.price_kopecks} onSent={onSent}/>
+        </section>
       : null}
-    {!history ? <p role="status">Загружаем историю оплат…</p> : null}
-    {history?.error ? <PaymentAccessError error={history.error} retry={refresh}/> : null}
-    {history?.data ? <>
-      {history.data.total ? <div className="family-rows">{history.data.items.map(payment => <article key={payment.id}>
-        <div><strong>{statusLabel[payment.status]}</strong><PaymentDetails payment={payment}/></div>
-        <ReceiptDownload paymentID={payment.id}/>
-      </article>)}</div> : <p className="muted">Чеков пока нет.</p>}
-      <ReviewPager page={history.data} label="Страницы истории оплат" change={setOffset}/>
-    </> : null}
+    <section className={styles.subsection} id={historyID}>
+      <h3>История оплат</h3>
+      {!history ? <p role="status">Загружаем историю оплат…</p> : null}
+      {history?.error ? <PaymentAccessError error={history.error} retry={refresh}/> : null}
+      {history?.data ? <>
+        {history.data.total ? <div className="family-rows">{history.data.items.map(payment => <article key={payment.id}>
+          <div><strong className={styles.status} data-status={payment.status}>{statusLabel[payment.status]}</strong><PaymentDetails payment={payment}/></div>
+          <ReceiptDownload paymentID={payment.id}/>
+        </article>)}</div> : <p className="muted">Чеков пока нет.</p>}
+        <ReviewPager page={history.data} label="Страницы истории оплат" change={setOffset}/>
+      </> : null}
+    </section>
   </article>;
 }
 
@@ -208,9 +234,18 @@ function PaymentForm({relationID, price, onSent, attached, onBusy}: {
 
   return <>
     <form className="family-invite-form family-payment-form" onSubmit={submit}>
+      <fieldset className={styles.packages} disabled={busy}>
+        <legend>Пакет занятий</legend>
+        <div>
+          {[1, 2, 4, 6, 8].map(size => <button key={size} type="button" className="secondary"
+            aria-pressed={count === size} onClick={() => { if (lessons !== String(size)) requestID.current = null; setLessons(String(size)); }}>
+            <strong>{size}</strong><span>{money(size * price)}</span>
+          </button>)}
+        </div>
+      </fieldset>
       <label>Количество занятий<input type="number" min={1} max={50} step={1} required value={lessons} disabled={busy}
         onChange={event => { requestID.current = null; setLessons(event.target.value); }}/></label>
-      {validCount ? <p>К оплате {money(count * price)}. Переведите сумму по СБП по реквизитам преподавателя и приложите чек.</p> : null}
+      {validCount ? <p className={styles.total}><strong>К оплате {money(count * price)}</strong>Переведите сумму по СБП по реквизитам преподавателя и приложите чек.</p> : null}
       {attached ? <p>Чек: <strong>{attached.name}</strong></p> :
         <label>Чек СБП (PNG или JPEG, до 512 КБ)<input name="receipt" type="file" accept="image/png,image/jpeg" required disabled={busy}
           onChange={() => { requestID.current = null; }}/></label>}
@@ -275,11 +310,17 @@ export function FamilyReceiptDialog({accountID, attached, onClose, onSent}: {
 
 export function PendingPayments({revision, refresh}: {revision: number; refresh: () => void}) {
   const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<PendingFamilyPayment>();
+  const [receiptRevision, setReceiptRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [message, setMessage] = useState("");
   const load = useCallback((signal: AbortSignal) => familyApi.pendingPayments(offset, signal), [offset]);
   const result = usePaymentData<CatalogPage<PendingFamilyPayment>>(load, revision, !busy);
+  const selectedID = selected?.id;
+  const loadReceipt = useCallback((signal: AbortSignal) =>
+    selectedID ? familyApi.downloadReceipt(selectedID, signal) : Promise.resolve(null), [selectedID]);
+  const receipt = usePaymentData(loadReceipt, receiptRevision);
 
   async function decide(payment: PendingFamilyPayment, status: FamilyPaymentDecision) {
     if (busy) return;
@@ -292,9 +333,16 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
       await familyApi.decidePayment(payment.id, status);
       setMessage(status === "confirmed" ? "Оплата подтверждена. Баланс обновлён." : "Чек отклонён.");
       setOffset(0);
+      setSelected(undefined);
       refresh();
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 409 ? new Error("По этому чеку уже принято решение. Обновите список.") : err);
+      if (err instanceof ApiError && err.status === 409) {
+        setMessage("По этому чеку уже принято решение. Список обновлён.");
+        setSelected(undefined);
+        refresh();
+      } else {
+        setError(err);
+      }
     } finally {
       setBusy(false);
     }
@@ -303,7 +351,6 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
   return <section className="family-section" id="payment-queue" tabIndex={-1} aria-labelledby="payment-queue-heading">
     <header><h2 id="payment-queue-heading">Чеки на проверку</h2><button type="button" className="secondary" onClick={refresh}>Обновить</button></header>
     {message ? <p role="status">{message}</p> : null}
-    {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
     {!result ? <p role="status">Загружаем чеки…</p> : null}
     {result?.error ? <PaymentAccessError error={result.error} retry={refresh}/> : null}
     {result?.data ? <>
@@ -311,14 +358,51 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
       <div className="family-links">{result.data.items.map(payment => <article key={payment.id}>
         <div><h3>{payment.student_name}</h3><PaymentDetails payment={payment}/></div>
         <div className="actions">
-          <ReceiptDownload paymentID={payment.id}/>
-          <button type="button" disabled={busy} onClick={() => void decide(payment, "confirmed")}>Подтвердить оплату</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void decide(payment, "rejected")}>Отклонить чек</button>
+          <button type="button" className="secondary" onClick={() => { setError(undefined); setSelected(payment); }}>Проверить чек</button>
         </div>
       </article>)}</div>
       <ReviewPager page={result.data} label="Страницы чеков на проверку" change={setOffset}/>
     </> : null}
+    {selected && <EditorDialog title="Проверка оплаты" busy={busy} close={() => setSelected(undefined)}>
+      <div className={styles.review}>
+        <section>
+          <h3>Скриншот перевода</h3>
+          {!receipt ? <p role="status">Загружаем чек…</p> : null}
+          {receipt?.error ? <PaymentAccessError error={receipt.error} retry={() => setReceiptRevision(value => value + 1)}/> : null}
+          {receipt?.data && <ReceiptImage blob={receipt.data}/>}
+        </section>
+        <section>
+          <h3>Зачисление занятий</h3>
+          <strong>{selected.student_name}</strong>
+          <PaymentDetails payment={selected}/>
+          <p>Сверьте сумму с поступлением в банке.</p>
+          {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
+          <div className="material-dialog-actions">
+            <button type="button" className="secondary" disabled={busy || !receipt?.data} onClick={() => void decide(selected, "rejected")}>Отклонить чек</button>
+            <button type="button" disabled={busy || !receipt?.data} onClick={() => void decide(selected, "confirmed")}>Подтвердить оплату</button>
+          </div>
+        </section>
+      </div>
+    </EditorDialog>}
   </section>;
+}
+
+function ReceiptImage({blob}: {blob: Blob}) {
+  const image = useRef<HTMLImageElement>(null);
+  const download = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(blob);
+    const imageEl = image.current;
+    const linkEl = download.current;
+    imageEl?.setAttribute("src", url);
+    linkEl?.setAttribute("href", url);
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return <figure className={styles.receiptImage}>
+    {/* eslint-disable-next-line @next/next/no-img-element -- private, in-memory receipt */}
+    <img ref={image} alt="Чек банковского перевода"/>
+    <figcaption><a ref={download} className="inline-link" download={blob.type === "image/jpeg" ? "Чек.jpg" : "Чек.png"}>Скачать чек</a></figcaption>
+  </figure>;
 }
 
 function PaymentDetails({payment}: {payment: FamilyPayment}) {

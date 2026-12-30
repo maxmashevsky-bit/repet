@@ -2,12 +2,14 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { productApi } from "../../shared/api/client";
+import type { Lesson } from "../../shared/api/types";
 import { useWorkspace } from "../app-shell/AppShell";
 import { dateInTimeZone, formatDateTime, formatTime, todayISO } from "../../shared/lib/date";
 import { BrandMark } from "../ui/Brand";
 import { Icon } from "../ui/Icon";
 import { TeacherTools } from "./TeacherTools";
 import { TeacherDashboardLayout } from "./TeacherDashboardLayout";
+import { TeacherDashboardSummary } from "./TeacherDashboardSummary";
 import styles from "./TeacherDashboard.module.css";
 
 const weekDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -17,11 +19,16 @@ export function DashboardPage() {
   return dashboard.user.role === "tutor" ? <TeacherDashboard key={dashboard.user.id} /> : <StudentDashboard />;
 }
 
-function LessonHero() {
-  const { dashboard } = useWorkspace();
-  const now = new Date();
-  const lesson = dashboard.lessons.filter(item => item.status === "scheduled" && Date.parse(item.ends_at) > now.getTime())
-    .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at))[0];
+function lessonHref(lesson: Lesson, timezone: string) {
+  return `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, timezone)}&lesson=${lesson.id}`;
+}
+
+function LessonHero({lesson, timezone, contact}: {
+  lesson?: Lesson;
+  timezone: string;
+  contact?: {label: string; href: string; name?: string};
+}) {
+  const date = lesson ? new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", timeZone: timezone}).format(new Date(lesson.starts_at)) : "";
 
   return (
     <article className="hero-card dashboard-hero">
@@ -29,10 +36,11 @@ function LessonHero() {
       <div className="hero-content">
         <p className="eyebrow">Ближайшее занятие</p>
         <h2>{lesson?.title ?? "Расписание свободно"}</h2>
-        {lesson ? <p className="hero-meta"><Icon name="calendar" size={19} />{formatDateTime(lesson.starts_at, dashboard.user.timezone)}</p> : null}
+        {lesson ? <p className="hero-meta"><Icon name="calendar" size={19} />{date} · {formatTime(lesson.starts_at, timezone)}–{formatTime(lesson.ends_at, timezone)}</p> : null}
+        {contact?.name && <p className="hero-topic">{contact.name}</p>}
         <div className="actions hero-actions">
-          <Link className="button hero-primary" href={lesson ? `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, dashboard.user.timezone)}&lesson=${lesson.id}` : "/calendar?view=day"}>{!lesson ? "Открыть календарь" : "Открыть занятие"}<Icon name="arrow" size={19} /></Link>
-          <Link className="button hero-secondary" href="/messages">Написать преподавателю</Link>
+          <Link className="button hero-primary" href={lesson ? lessonHref(lesson, timezone) : "/calendar?view=day"}>{lesson ? "Открыть занятие" : "Открыть календарь"}</Link>
+          {contact && <Link className="button hero-secondary" href={contact.href}>{contact.label}</Link>}
         </div>
       </div>
     </article>
@@ -54,7 +62,7 @@ function TodayCard() {
           <div key={lesson.id} className="today-row">
             <span className={index % 2 ? "event-dot orange" : "event-dot"} />
             <strong>{formatTime(lesson.starts_at, dashboard.user.timezone)}</strong>
-            <span><b>{lesson.title}</b><small>{formatTime(lesson.ends_at, dashboard.user.timezone)} · занятие</small></span>
+            <span><Link className="inline-link" href={lessonHref(lesson, dashboard.user.timezone)}>{lesson.title}</Link><small>До {formatTime(lesson.ends_at, dashboard.user.timezone)}</small></span>
           </div>
         ))}
       </div>
@@ -91,19 +99,31 @@ function StudentDashboard() {
   const { dashboard } = useWorkspace();
   const { open: currentTask, checked: checkedTask } = dashboard.assignment_summary;
   const lastConversation = dashboard.conversations[0];
+  const now = new Date();
+  const nextLesson = dashboard.lessons
+    .filter(lesson => lesson.status === "scheduled" && Date.parse(lesson.ends_at) > now.getTime())
+    .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at))[0];
+  const nextTutor = dashboard.conversations.find(conversation => conversation.tutor_id === nextLesson?.tutor_id);
 
   return (
     <section className="dashboard-page">
-      <div className="page-title">
-        <h1>Добрый день, {dashboard.user.display_name}!</h1>
+      <div className="page-title page-title-action">
+        <div><h1>Добрый день, {dashboard.user.display_name}!</h1></div>
+        <Link className="button secondary" href="/tasks/progress"><Icon name="chart" size={18} />Мой прогресс</Link>
       </div>
       <div className="dashboard-primary">
-        <LessonHero />
+        <LessonHero lesson={nextLesson} timezone={dashboard.user.timezone} contact={{
+          label: "Написать преподавателю", name: nextTutor?.tutor_name,
+          href: nextTutor ? `/messages?conversation=${nextTutor.id}` : "/messages",
+        }} />
         <TodayCard />
       </div>
-      <div className="dashboard-cards">
+      <div className="dashboard-primary">
         <article className="panel summary-card task-summary">
-          <div className="summary-heading"><span className="soft-icon terracotta-soft"><Icon name="task" /></span><h2>Нужно сделать</h2></div>
+          <div className="section-head summary-heading">
+            <h2>Что нужно сделать</h2>
+            <Link className="inline-link" href="/tasks">Все задания <Icon name="chevron" size={16} /></Link>
+          </div>
           {currentTask ? (
             <>
               <strong className="summary-title">{currentTask.title}</strong>
@@ -114,7 +134,7 @@ function StudentDashboard() {
           ) : <p className="empty">Заданий к выполнению пока нет.</p>}
         </article>
         <article className="panel summary-card">
-          <div className="summary-heading"><span className="soft-icon"><Icon name="chart" /></span><h2>Результаты</h2></div>
+          <div className="summary-heading"><h2>Последняя проверка</h2></div>
           {checkedTask ? <>
             <strong className="summary-title">{checkedTask.title}</strong>
             {checkedTask.score != null && <p>{checkedTask.score} из {checkedTask.max_score} баллов</p>}
@@ -122,13 +142,13 @@ function StudentDashboard() {
           </> : <p className="empty">Проверенных работ пока нет.</p>}
           <Link className="inline-link arrow-link" href="/tasks/review">Перейти к повторению <Icon name="arrow" size={18} /></Link>
         </article>
-        <article className="panel summary-card">
+      </div>
+      <WeekStrip />
+      <article className="panel summary-card">
           <div className="summary-heading"><span className="soft-icon"><Icon name="chat" /></span><h2>Сообщения</h2></div>
           {lastConversation ? <><strong className="summary-title">{lastConversation.tutor_name}</strong><p>{lastConversation.last_message || "Сообщений пока нет."}</p></> : <p className="empty">Диалог появится после подтверждения связи.</p>}
           <Link className="inline-link arrow-link" href={lastConversation ? `/messages?conversation=${lastConversation.id}` : "/messages"}>Открыть сообщения <Icon name="arrow" size={18} /></Link>
-        </article>
-      </div>
-      <WeekStrip />
+      </article>
     </section>
   );
 }
@@ -145,7 +165,8 @@ function TeacherDashboard() {
     .filter((lesson) => lesson.status === "scheduled" && new Date(lesson.ends_at) > now)
     .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at));
   const todayLessons = upcoming.filter((lesson) => dateInTimeZone(lesson.starts_at, user.timezone) === today);
-  const schedule = todayLessons.length ? todayLessons.slice(0, 3) : upcoming.slice(0, 1);
+  const nextLesson = upcoming[0];
+  const schedule = todayLessons.slice(0, 3);
   const { review, review_total: reviewTotal } = assignment_summary;
   const chats = new Map(conversations.map((conversation) => [conversation.student_id, conversation]));
   const students = relations.filter((relation) => relation.status === "active");
@@ -156,31 +177,41 @@ function TeacherDashboard() {
     .toLocaleLowerCase("ru").includes(studentQuery.trim().toLocaleLowerCase("ru")));
   const visibleStudents = showAllStudents ? filteredStudents : students.slice(0, 4);
 
+  const lessonChat = nextLesson && chats.get(nextLesson.student_id);
+  const unreadConversation = conversations.find(conversation => (conversation.unread_count ?? 0) > 0);
   const work = (
-    <div className={`panel ${styles.workspace}`}>
-      <section className={styles.workspaceSection} aria-labelledby="teacher-schedule">
+    <>
+    <div className="dashboard-primary">
+      <LessonHero lesson={nextLesson} timezone={user.timezone} contact={lessonChat ? {
+        label: "Написать ученику", name: lessonChat.student_name, href: `/messages?conversation=${lessonChat.id}`,
+      } : undefined} />
+      <section className={`panel ${styles.workspaceSection}`} aria-labelledby="teacher-schedule">
         <div className={styles.sectionHeader}>
-          <h2 id="teacher-schedule">Расписание</h2>
+          <div><h2 id="teacher-schedule">Сегодня</h2><p className={styles.dateLabel}>{todayLabel}</p></div>
           <Link className={styles.sectionLink} href={`/calendar?view=day&date=${today}`}>Календарь <Icon name="arrow" size={16} /></Link>
         </div>
         {schedule.length ? (
           <ul className={styles.rows}>
             {schedule.map((lesson) => (
               <li key={lesson.id}>
-                <Link className={styles.scheduleRow} href={`/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, user.timezone)}&lesson=${lesson.id}`}>
+                <Link className={styles.scheduleRow} href={lessonHref(lesson, user.timezone)}>
                   <time dateTime={lesson.starts_at}>{formatTime(lesson.starts_at, user.timezone)}</time>
                   <span className={styles.rowCopy}>
-                    <strong>{lesson.title}</strong>
-                    {!todayLessons.length ? <small>{formatDateTime(lesson.starts_at, user.timezone)}</small> : null}
+                    <strong>{chats.get(lesson.student_id)?.student_name ?? lesson.title}</strong>
+                    <small>{chats.has(lesson.student_id) ? lesson.title + " · " : ""}{Math.round((Date.parse(lesson.ends_at) - Date.parse(lesson.starts_at)) / 60000)} мин</small>
                   </span>
                   <Icon name="chevron" size={16} />
                 </Link>
               </li>
             ))}
           </ul>
-        ) : <p className={styles.empty}>Ближайших занятий нет.</p>}
+        ) : <p className={styles.empty}>На сегодня занятий нет.</p>}
       </section>
-
+    </div>
+    <TeacherDashboardSummary
+      todayCount={todayLessons.length} reviewCount={reviewTotal} studentCount={students.length}
+      today={today} latestUnread={unreadConversation} />
+    <div className={`panel ${styles.workspace}`}>
       <section className={styles.workspaceSection} aria-labelledby="teacher-review">
         <div className={styles.sectionHeader}>
           <h2 id="teacher-review">На проверке{reviewTotal ? <span className={styles.count}>{reviewTotal}</span> : null}</h2>
@@ -203,6 +234,7 @@ function TeacherDashboard() {
         ) : <p className={styles.empty}>Новых работ нет.</p>}
       </section>
     </div>
+    </>
   );
 
   const roster = (
@@ -244,12 +276,10 @@ function TeacherDashboard() {
   return (
     <TeacherDashboardLayout
       userID={user.id}
-      heading={<><h1>Добрый день, {user.display_name}!</h1><time dateTime={today}>{todayLabel}</time>
-        <div className="actions teacher-quick-actions">
-          {students.length ? <Link className="button" href="/calendar?view=day&action=create"><Icon name="plus" size={18} />Добавить занятие</Link> :
-            <a className="button" href="#invite-student"><Icon name="plus" size={18} />Пригласить ученика</a>}
-          {students.length ? <Link className="button secondary" href="/tasks#create-assignment">Создать задание</Link> : null}
-        </div>
+      heading={<><h1>Добрый день, {user.display_name}!</h1><time dateTime={today}>{todayLabel}</time></>}
+      actions={<>
+        <a className="button secondary" href="#invite-student"><Icon name="user" size={18} />Новый ученик</a>
+        {students.length > 0 && <Link className="button" href="/calendar?view=day&action=create"><Icon name="plus" size={18} />Новое занятие</Link>}
       </>}
       sections={{ work, students: roster, tools: <TeacherTools /> }}
     />

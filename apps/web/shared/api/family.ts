@@ -29,8 +29,8 @@ const post=(path:string,body:object={})=>request<unknown>(path,{method:"POST",bo
 const paymentsPath = "/api/v1/family/payments";
 const relationPaymentsPath = (id: string) => `/api/v1/family/relations/${encodeURIComponent(id)}/payments`;
 
-async function downloadReceipt(id: string) {
-  const response = await fetch(`${paymentsPath}/${encodeURIComponent(id)}/receipt`, {credentials: "include", cache: "no-store"});
+async function downloadReceipt(id: string, signal?: AbortSignal) {
+  const response = await fetch(`${paymentsPath}/${encodeURIComponent(id)}/receipt`, {credentials: "include", cache: "no-store", signal});
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     const code = payload?.error?.code;

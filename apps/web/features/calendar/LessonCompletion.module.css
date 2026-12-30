@@ -1,0 +1,13 @@
+.balancePreview { display: grid; margin-block: 16px; }
+.balancePreview div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-border);
+}
+.balancePreview dt { color: var(--color-muted); }
+.balancePreview dd { margin: 0; font-weight: 700; }
+.balancePreview div:last-child { background: var(--color-primary-soft); border-radius: var(--radius-sm); }
+.balancePreview div:last-child dt { color: var(--color-primary-dark); font-weight: 700; }

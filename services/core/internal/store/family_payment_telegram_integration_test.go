@@ -37,7 +37,8 @@ func TestFamilyPaymentTelegramAlertPostgres(t *testing.T) {
 	}
 	user := func(name string, role domain.Role, chatID int64) domain.User {
 		t.Helper()
-		account := domain.User{ID: uuid(), OrganizationID: DefaultOrganizationID, Email: name + "@example.test", DisplayName: name, Role: role}
+		id := uuid()
+		account := domain.User{ID: id, OrganizationID: DefaultOrganizationID, Email: id + "@example.test", DisplayName: name, Role: role}
 		exec(`insert into users(id,organization_id,email,display_name,role,email_verified_at) values($1,$2,$3,$4,$5,now())`,
 			account.ID, account.OrganizationID, account.Email, account.DisplayName, account.Role)
 		exec(`insert into learning_telegram_connections(account_id,telegram_user_id,chat_id) values($1,$2,$2)`, account.ID, chatID)
