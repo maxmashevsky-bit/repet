@@ -331,6 +331,10 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
 <body class="parent-prototype">
 <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
 <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="repet-brand" viewBox="0 0 48 48">
+ <path d="M18 7h12c8.3 0 14 5.1 14 12.5S38.3 32 30 32h-4v9h-8V7Zm8 7.5v10h4c3.9 0 6-1.8 6-5s-2.1-5-6-5h-4Z" fill="currentColor" fill-rule="evenodd"/>
+ <path d="M4 12.5a1 1 0 0 1 1.4-.9l8.6 4V41l-8.8-4.1A2 2 0 0 1 4 35.1V12.5Z" fill="var(--brand-accent)"/>
+</symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
@@ -353,25 +357,23 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
 </svg>
 <header class="topbar">
  <button class="icon-btn menu-toggle" id="menuToggle" aria-controls="nav" aria-expanded="false" aria-label="Открыть меню"><svg class="icon"><use href="#i-menu"/></svg></button>
- <a class="brand" href="#home" id="brandHome"><span class="brand-mark"><span>Р</span></span><span>Репет</span></a>
+ <a class="brand" href="#home" id="brandHome" aria-label="Репет, на главную"><svg class="brand-symbol" aria-hidden="true"><use href="#repet-brand"/></svg><span>Репет</span></a>
  <nav class="nav" id="nav" aria-label="Разделы кабинета родителя">
-  <button class="active" data-page="home">Главная</button>
-  <button data-page="progress">Успеваемость</button>
-  <button data-page="calendar">Календарь</button>
-  <button data-page="study">Задания и пробники</button>
-  <button data-page="billing">Оплата</button>
+  <button class="active" data-page="home">Главное</button>
   <button data-page="messages">Сообщения <span class="nav-badge" id="navUnread">2</span></button>
-  <button data-page="children">Мои дети</button>
+  <button data-page="calendar">Календарь</button>
+  <button data-page="study">Задания</button>
  </nav>
  <div class="top-actions">
   <button class="icon-btn" id="notificationsBtn" aria-label="Уведомления"><svg class="icon"><use href="#i-bell"/></svg><i class="dot"></i></button>
-  <button class="profile" id="profileBtn"><span class="avatar">ЕВ</span><span class="profile-copy"><strong>Елена Волкова</strong><small>Родитель</small></span><svg class="icon" style="width:14px"><use href="#i-down"/></svg></button>
+  <button class="profile" id="profileBtn" aria-label="Профиль родителя"><span class="avatar">ЕВ</span><span class="profile-copy"><strong>Елена Волкова</strong><small>Родитель</small></span><svg class="icon" style="width:14px"><use href="#i-down"/></svg></button>
  </div>
 </header>
 <div class="shell">
- <div class="page-head">
-  <div><div class="eyebrow">Личный кабинет родителя</div><h1 id="pageTitle">Здравствуйте, Елена!</h1></div>
+ <div class="page-head cabinet-heading">
+  <div><h1 id="pageTitle">Здравствуйте, Елена!</h1></div>
   <div class="head-controls">
+   <button class="btn btn-ghost" data-go="children">Мои дети</button>
    <div class="child-select">
     <button class="child-trigger" id="childTrigger" aria-controls="childDropdown" aria-expanded="false"><span class="child-avatar" id="childInitial">А</span><span class="child-meta"><strong id="childName">Александр · 9 класс</strong><small id="childSubject">Математика · подготовка к ОГЭ</small></span><svg class="icon" style="width:15px;color:#879087"><use href="#i-down"/></svg></button>
     <div class="dropdown" id="childDropdown">
@@ -385,30 +387,27 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
 
  <main>
   <section class="tab-page active" id="page-home" data-page="home">
-   <div class="hero-grid">
-    <article class="hero dashboard-hero">
-     <div class="hero-content">
-      <div class="hero-kicker"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg> Прогресс ученика</div>
-      <h2>Учёба <span id="heroChild">Александра</span></h2>
-      <p id="heroText">9 класс · Математика · подготовка к ОГЭ</p>
-      <div class="hero-actions">
-       <button class="btn btn-white" data-go="progress">Посмотреть отчёт</button>
-       <button class="btn btn-outline" data-go="messages">Написать преподавателю</button>
+   <div class="cabinet-primary">
+    <article class="lesson-hero">
+     <svg class="lesson-watermark" aria-hidden="true"><use href="#repet-brand"/></svg>
+     <div class="lesson-hero-content">
+      <p class="lesson-kicker">Ближайшее занятие</p>
+      <h2 id="nextSubject"></h2>
+      <p class="lesson-meta" id="parentNextMeta">
+       <span class="lesson-date-time"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg> <span><span id="nextDateLabel"></span> · <span id="nextTime"></span></span></span>
+       <span><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg> <span id="nextTeacher"></span></span>
+      </p>
+      <div class="cabinet-actions">
+       <button class="btn btn-white" data-go="calendar" data-calendar-next>Открыть календарь</button>
       </div>
      </div>
     </article>
-    <article class="next-card">
-     <div class="card-head">
-      <div><h3>Ближайшее занятие</h3><p id="nextDateLabel">Вторник, 1 декабря</p></div>
-      <span class="icon-tile"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span>
-     </div>
-     <div class="lesson-row">
-      <div class="date-block" aria-hidden="true"><strong id="nextDay">01</strong><span id="nextMonthLabel">Дек</span></div>
-      <div class="lesson-info"><strong id="nextSubject">Математика · геометрия</strong><span id="nextTime">18:00–19:00 · 60 минут</span></div>
-     </div>
-     <div class="teacher-line">
-      <span class="teacher-avatar" id="nextTeacherInitial" aria-hidden="true">АП</span><span id="nextTeacher">Алексей Петров</span>
-      <button class="btn btn-ghost" data-go="calendar" data-calendar-next>Календарь</button>
+    <article class="card cabinet-summary">
+     <h2>Учёба <span id="heroChild"></span></h2>
+     <p id="heroText"></p>
+     <div class="cabinet-actions">
+      <button class="btn btn-primary" data-go="progress">Посмотреть отчёт</button>
+      <button class="btn btn-ghost" data-go="messages">Написать преподавателю</button>
      </div>
     </article>
    </div>
@@ -538,13 +537,6 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
   <div><a href="teacher.html">Преподаватель</a><a href="student.html">Ученик</a><a href="parent.html?family=orlov">Семья Орловых</a><a href="parent.html">Семья Волковых</a></div>
  </footer>
 </div>
-<nav class="mobile-bottom" id="mobileNav" aria-label="Быстрый переход">
- <button class="active" data-page="home"><svg class="icon"><use href="#i-home"/></svg>Главная</button>
- <button data-page="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Календарь</button>
- <button data-page="study"><svg class="icon"><use href="#i-clipboard"/></svg>Задания</button>
- <button data-page="billing"><svg class="icon"><use href="#i-wallet"/></svg>Оплата</button>
- <button data-page="messages"><svg class="icon"><use href="#i-chat"/></svg>Чат</button>
-</nav>
 <div class="modal-backdrop" id="modalBackdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><div><h3 id="modalTitle">Заголовок</h3><p id="modalSubtitle"></p></div><button class="icon-btn" id="modalClose" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div class="modal-body" id="modalBody"></div><div class="modal-foot" id="modalFoot"></div></div></div>
 <div class="toast" id="toast" role="status"></div>
 
@@ -989,7 +981,7 @@ function setPage(key,historyMode='push'){
  const previousPage=activePage;
  activePage=key;
  $$('.tab-page').forEach(p=>p.classList.toggle('active',p.dataset.page===key));
- $$('.nav button,.mobile-bottom button').forEach(b=>b.classList.toggle('active',b.dataset.page===key));
+ $$('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===key));
  $('#pageTitle').textContent=pageTitles[key];
  document.title='Репет — '+(key==='home'?'Кабинет родителя':pageTitles[key]);
  $('#nav').classList.remove('open');
@@ -1067,13 +1059,10 @@ function renderHome(){
  $('#homeExam').textContent=d.exam;
  $('#homeExamFoot').textContent=d.examDate;
  const lessons=upcomingLessons(activeChild),next=lessons[0];
- const day=next?new Date(next.date+'T12:00:00'):null;
  $('#nextDateLabel').textContent=next?dateLabel(next.date).replace(/^./,letter=>letter.toUpperCase()):'Дата уточняется';
- $('#nextDay').textContent=next?next.date.slice(8,10):'—';
- $('#nextMonthLabel').textContent=day?new Intl.DateTimeFormat('ru-RU',{month:'short'}).format(day).replace('.',''):'';
+ $('#parentNextMeta').hidden=!next;
  $('#nextSubject').textContent=next?`${next.title} · ${next.detail.toLocaleLowerCase('ru-RU')}`:'Занятие пока не назначено';
  $('#nextTime').textContent=next?`${next.time}–${lessonEndTime(next)} · ${next.duration||60} минут`:'';
- $('#nextTeacherInitial').textContent=d.teacherInitial;
  $('#nextTeacher').textContent=next?.teacher||d.teacher;
  const recent=chats.find(chat=>chat.child===activeChild)?.messages.findLast(message=>message.from==='teacher');
  $('#homeTeacherName').textContent=d.teacher+(recent?' · '+recent.time:'');
@@ -1521,7 +1510,7 @@ function setStudyMode(mode){
  if(activePage==='study')history.replaceState({studyMode},'');
  saveParentState();
 }
-$$('.nav button,.mobile-bottom button').forEach(b=>b.addEventListener('click',()=>setPage(b.dataset.page)));
+$$('.nav button').forEach(b=>b.addEventListener('click',()=>setPage(b.dataset.page)));
 $('#brandHome').addEventListener('click',e=>{e.preventDefault();setPage('home')});
 $('#menuToggle').addEventListener('click',()=>$('#nav').classList.toggle('open'));
 $('#childTrigger').addEventListener('click',()=>$('#childDropdown').classList.toggle('open'));

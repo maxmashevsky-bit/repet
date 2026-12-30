@@ -1353,6 +1353,10 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
 <body class="teacher-prototype">
 <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
 <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="repet-brand" viewBox="0 0 48 48">
+ <path d="M18 7h12c8.3 0 14 5.1 14 12.5S38.3 32 30 32h-4v9h-8V7Zm8 7.5v10h4c3.9 0 6-1.8 6-5s-2.1-5-6-5h-4Z" fill="currentColor" fill-rule="evenodd"/>
+ <path d="M4 12.5a1 1 0 0 1 1.4-.9l8.6 4V41l-8.8-4.1A2 2 0 0 1 4 35.1V12.5Z" fill="var(--brand-accent)"/>
+</symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
@@ -1438,34 +1442,46 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
 </svg>
 <header class="topbar">
  <button class="icon-btn menu-toggle" id="menuToggle" aria-controls="nav" aria-expanded="false" aria-label="Открыть меню"><svg class="icon"><use href="#i-menu"/></svg></button>
- <a class="brand" href="#home" id="brandHome"><span class="brand-mark"><span>Р</span></span><span>Репет</span></a>
+ <a class="brand" href="#home" id="brandHome" aria-label="Репет, на главную"><svg class="brand-symbol" aria-hidden="true"><use href="#repet-brand"/></svg><span>Репет</span></a>
  <nav class="nav" id="nav" aria-label="Разделы кабинета преподавателя">
-  <button class="active" data-page="home">Главная</button>
-  <button data-page="calendar">Календарь</button>
-  <button data-page="assignments">Обучение <span class="nav-badge learning-nav-badge" id="learningNavBadge" hidden>0</span></button>
-  <button data-page="materials">Материалы</button>
-  <button data-page="finance">Финансы</button>
+  <button class="active" data-page="home">Главное</button>
   <button data-page="messages">Сообщения <span class="nav-badge" id="navUnread">3</span></button>
-  
+  <button data-page="calendar">Календарь</button>
+  <button data-page="assignments">Задания <span class="nav-badge learning-nav-badge" id="learningNavBadge" hidden>0</span></button>
  </nav>
  <div class="top-actions">
   <button class="icon-btn" id="notificationsBtn" aria-label="Уведомления"><svg class="icon"><use href="#i-bell"/></svg><i class="dot" id="notificationDot"></i></button>
-  <button class="profile" id="profileBtn"><span class="avatar">АП</span><span class="profile-copy"><strong>Алексей Петров</strong><small>Преподаватель</small></span><svg class="icon" style="width:14px"><use href="#i-down"/></svg></button>
+  <button class="profile" id="profileBtn" aria-label="Профиль преподавателя"><span class="avatar">АП</span><span class="profile-copy"><strong>Алексей Петров</strong><small>Преподаватель</small></span><svg class="icon" style="width:14px"><use href="#i-down"/></svg></button>
  </div>
 </header>
 <div class="shell">
  <main>
   <section class="tab-page active" id="page-home" data-page="home" aria-labelledby="pageTitle">
- <div class="home-actionbar dashboard-hero">
-  <div class="home-action-copy">
-   <div class="hero-kicker"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg> <time datetime="2026-12-01">Вторник, 1 декабря</time></div>
-   <h1 id="pageTitle">Добрый день, Алексей!</h1>
-   <p>Расписание и задачи преподавателя</p>
+ <div class="cabinet-heading">
+  <div><h1 id="pageTitle">Добрый день, Алексей!</h1><p id="homeOverview"></p></div>
+  <div class="cabinet-actions">
+   <button class="btn btn-secondary" id="homeAddStudentBtn"><svg class="icon" aria-hidden="true"><use href="#i-user-plus"/></svg> Новый ученик</button>
+   <button class="btn btn-primary" id="homeAddLessonBtn"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg> Новое занятие</button>
   </div>
-  <div class="home-action-buttons">
-   <button class="btn btn-outline" id="homeAddStudentBtn"><svg class="icon" aria-hidden="true"><use href="#i-user-plus"/></svg> Новый ученик</button>
-   <button class="btn btn-white" id="homeAddLessonBtn"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg> Новое занятие</button>
-  </div>
+ </div>
+ <div class="cabinet-primary">
+  <article class="lesson-hero">
+   <svg class="lesson-watermark" aria-hidden="true"><use href="#repet-brand"/></svg>
+   <div class="lesson-hero-content" id="teacherNextLesson"></div>
+  </article>
+  <article class="card cabinet-summary">
+   <div class="card-head">
+    <div><h2>Сегодня</h2><p id="homeScheduleDate">Сегодня · 1 декабря</p></div>
+    <span class="status info" id="homeScheduleCount">2 занятия</span>
+   </div>
+   <div id="homeSchedule"></div>
+   <div class="home-card-footer"><button class="btn btn-ghost" data-go="calendar" data-go-target="selectedDateTitle">Открыть календарь <svg class="icon"><use href="#i-arrow"/></svg></button></div>
+  </article>
+ </div>
+ <div class="cabinet-shortcuts" role="group" aria-label="Рабочие инструменты">
+  <button class="btn btn-ghost" data-go="students"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg> Мои ученики</button>
+  <button class="btn btn-ghost" data-go="materials"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg> Библиотека материалов</button>
+  <button class="btn btn-ghost" data-go="finance"><svg class="icon" aria-hidden="true"><use href="#i-wallet"/></svg> Финансы</button>
  </div>
 
  <div class="stats-grid home-stats-grid">
@@ -1477,7 +1493,7 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
   <button type="button" class="stat stat-link" data-go="assignments" data-go-target="learningDirectory">
    <span class="stat-top"><span class="stat-label">ДЗ на проверке</span><span class="stat-icon orange"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span></span>
    <span class="stat-value" id="statReviews">2</span>
-   <span class="stat-open">Открыть обучение</span>
+   <span class="stat-open">Открыть задания</span>
   </button>
   <button type="button" class="stat stat-link" data-go="finance" data-go-target="paymentQueue">
    <span class="stat-top"><span class="stat-label">Оплаты на проверке</span><span class="stat-icon yellow"><svg class="icon" aria-hidden="true"><use href="#i-wallet"/></svg></span></span>
@@ -1492,15 +1508,6 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
  </div>
 
  <div class="home-grid home-dashboard-grid">
-  <article class="card">
-   <div class="card-head">
-    <div><h3>Расписание на сегодня</h3><p id="homeScheduleDate">Сегодня · 1 декабря</p></div>
-    <span class="status info" id="homeScheduleCount">2 занятия</span>
-   </div>
-   <div id="homeSchedule"></div>
-   <div class="home-card-footer"><button class="btn btn-ghost" data-go="calendar" data-go-target="selectedDateTitle">Открыть календарь <svg class="icon"><use href="#i-arrow"/></svg></button></div>
-  </article>
-
   <article class="card home-unread-card">
    <div class="card-head">
     <div><h3>Непрочитанные сообщения</h3><p id="homeUnreadSummary">3 сообщения в 2 диалогах</p></div>
@@ -1509,9 +1516,7 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
    <div id="homeUnreadMessages"></div>
    <div class="home-card-footer"><button class="btn btn-ghost" data-go="messages" data-show-all-chats>Перейти ко всем сообщениям <svg class="icon"><use href="#i-arrow"/></svg></button></div>
   </article>
- </div>
 
- <div class="section-grid home-dashboard-grid-secondary">
   <article class="card home-applications-card">
    <div class="card-head"><div><h3>Новые заявки на обучение</h3></div><span class="application-total" id="homeApplicationCount">0</span></div>
    <div id="homeApplications"></div>
@@ -1598,10 +1603,11 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
  <div class="learning-page">
   <div class="learning-page-head">
    <div>
-    <h2>Обучение</h2>
+    <h2>Задания</h2>
     <p>Индивидуальный прогресс, домашние задания и результаты пробных экзаменов</p>
    </div>
    <div class="learning-page-actions">
+    <button class="btn btn-ghost" data-go="materials"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg> Библиотека материалов</button>
     <button class="btn btn-soft" id="createExamBtn" hidden><svg class="icon"><use href="#i-file-check"/></svg> Новый пробник</button>
     <button class="btn btn-primary" id="createAssignmentBtn"><svg class="icon"><use href="#i-plus"/></svg> Новое задание</button>
    </div>
@@ -1753,7 +1759,6 @@ table{width:100%;border-collapse:collapse;min-width:580px}th{text-align:left;col
   <div><a href="student.html">Ученик</a><a href="parent.html?family=orlov">Родитель Ивана</a><a href="parent.html">Семья Волковых</a></div>
  </footer>
 </div>
-<nav class="mobile-bottom" aria-label="Быстрый переход"><button class="active" data-page="home"><svg class="icon"><use href="#i-home"/></svg>Главная</button><button data-page="calendar"><svg class="icon"><use href="#i-calendar"/></svg>Календарь</button><button data-page="assignments"><svg class="icon"><use href="#i-clipboard"/></svg>Обучение</button><button data-page="materials"><svg class="icon"><use href="#i-folder"/></svg>Материалы</button><button data-page="finance"><svg class="icon"><use href="#i-wallet"/></svg>Финансы</button><button data-page="messages"><svg class="icon"><use href="#i-chat"/></svg>Чат</button></nav>
 <div id="folderContextMenu" class="resource-context-menu folder-context-menu" hidden>
  <button data-folder-context="rename"><svg class="icon"><use href="#i-edit"/></svg> Переименовать папку</button>
  <button data-folder-context="delete"><svg class="icon"><use href="#i-trash"/></svg> Удалить папку</button>
@@ -2108,8 +2113,8 @@ function setPage(key, targetId, replaceHistory=false){
  if(targetId==='learningDirectory')learningStudentId=null;
  activePage=key;
  $$('.tab-page').forEach(p=>p.classList.toggle('active',p.dataset.page===key));
- $$('.nav button,.mobile-bottom button').forEach(b=>b.classList.toggle('active',b.dataset.page===key));
- const titles={home:'Кабинет преподавателя',calendar:'Календарь',assignments:'Обучение',materials:'Библиотека материалов',finance:'Финансы',messages:'Сообщения'};
+ $$('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===key));
+ const titles={home:'Кабинет преподавателя',calendar:'Календарь',assignments:'Задания',materials:'Библиотека материалов',finance:'Финансы',messages:'Сообщения'};
  document.title='Репет — '+titles[key];
  if(location.hash!=='#'+key){if(replaceHistory)history.replaceState(null,'','#'+key);else history.pushState(null,'','#'+key);}
  $('#nav').classList.remove('open');
@@ -2242,7 +2247,22 @@ function decideApplication(id,decision){
   closeModal();renderAll();toast(`Заявка «${a.studentName}» отклонена`);
  }
 }
+function renderTeacherNextLesson(){
+ const next=lessons.filter(lesson=>lesson.date>=demoToday&&lesson.status==='scheduled')
+  .sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time))[0];
+ const kicker='<p class="lesson-kicker">Ближайшее занятие</p>';
+ $('#teacherNextLesson').innerHTML=next ? `${kicker}
+  <h2>${esc(next.title)}</h2>
+  <p class="lesson-meta">
+   <span>${icon('calendar')} ${dateRu(next.date)} · ${esc(next.time)} · ${next.duration} мин</span>
+   <span>${icon('user')} ${esc(student(next.studentId)?.name||'Ученик')}</span>
+  </p>
+  ${next.note?'<p class="lesson-topic">'+esc(next.note)+'</p>':''}
+  <div class="cabinet-actions"><button class="btn btn-white" data-lesson-detail="${esc(next.id)}">Открыть занятие</button></div>`
+  : kicker + '<h2>Занятий пока нет</h2><div class="cabinet-actions"><button class="btn btn-white" data-go="calendar" data-go-target="selectedDateTitle">Открыть календарь</button></div>';
+}
 function renderHome(){
+ renderTeacherNextLesson();
  const today=lessons.filter(l=>l.date===demoToday&&!['cancelled_teacher','cancelled'].includes(l.status)).sort((a,b)=>a.time.localeCompare(b.time));
  const pendingAssignments=assignments.filter(a=>a.status==='review');
  const pendingPayments=payments.filter(p=>p.status==='pending');
@@ -2251,12 +2271,13 @@ function renderHome(){
  const unreadTotal=unreadChats.reduce((n,c)=>n+c.unread,0);
  const activeStudents=students.filter(s=>s.status==='active');
 
+ $('#homeOverview').textContent=`Сегодня: ${countLabel(today.length,'занятие','занятия','занятий')} · ${countLabel(pendingAssignments.length,'работа','работы','работ')} на проверке`;
  $('#statToday').textContent=today.length;
  $('#statReviews').textContent=pendingAssignments.length;
  $('#statPayments').textContent=pendingPayments.length;
  $('#statMoves').textContent=pendingMoves.length;
 
- $('#homeScheduleDate').textContent='Сегодня · '+dateRu(demoToday);
+ $('#homeScheduleDate').textContent=dateRu(demoToday);
  $('#homeScheduleCount').textContent=countLabel(today.length,'занятие','занятия','занятий');
  $('#homeSchedule').innerHTML=today.map(l=>{
   const s=student(l.studentId)||{name:'Ученик'};
@@ -2264,8 +2285,8 @@ function renderHome(){
   const cls=l.status==='awaiting'?'warning':l.status==='completed'?'success':'info';
   return `<div class="home-schedule-row">
    <div class="home-time-block"><strong>${esc(l.time)}</strong><small>${l.duration} мин</small></div>
-   <div class="home-schedule-copy"><strong>${esc(s.name)} · ${esc(l.title)}</strong><small>${esc(l.note||'Тема не указана')} · ${esc(l.format||'Формат не указан')}</small></div>
-   <div class="home-schedule-actions"><span class="status ${cls}">${status}</span><button class="btn btn-ghost" data-lesson-detail="${l.id}">Открыть</button></div>
+   <div class="home-schedule-copy"><strong>${esc(s.name)} · ${esc(l.title)}</strong><small>${esc(l.note||'Тема не указана')} · ${esc(l.format||'Формат не указан')}</small><span class="status ${cls}">${status}</span></div>
+   <button class="btn btn-ghost" data-lesson-detail="${esc(l.id)}" aria-label="Открыть занятие: ${esc(s.name)}, ${esc(l.time)}">Открыть</button>
   </div>`;
  }).join('')||'<div class="empty-state">На сегодня занятий нет. Можно сразу запланировать новое.</div>';
 

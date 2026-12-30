@@ -1,7 +1,7 @@
 (() => {
   const menu = document.querySelector('#nav');
   const menuButton = document.querySelector('#menuToggle');
-  const navigation = document.querySelectorAll('.nav button, .mobile-bottom button');
+  const navigation = document.querySelectorAll('.nav button');
   const childPicker = document.querySelector('#childDropdown');
   const childButton = document.querySelector('#childTrigger');
   const backdrop = document.querySelector('#modalBackdrop');
@@ -9,7 +9,7 @@
   const dialogBody = document.querySelector('#modalBody');
   const dialogTitle = document.querySelector('#modalTitle');
   const closeButton = document.querySelector('#modalClose');
-  const behindDialog = document.querySelectorAll('.topbar, .shell, .mobile-bottom');
+  const behindDialog = document.querySelectorAll('.topbar, .shell');
   const isVisible = element => element?.getClientRects().length && getComputedStyle(element).visibility === 'visible';
   const menuIsVisible = () => Boolean(isVisible(menuButton));
   let modalOpen = false;
@@ -64,7 +64,7 @@
   observeClass([menu, ...navigation, ...(childPicker ? [childPicker] : [])], syncNavigation);
   observeClass([backdrop], syncDialog);
   new MutationObserver(syncDialog).observe(dialog, { childList: true, subtree: true });
-  window.matchMedia('(max-width: 1060px)').addEventListener('change', syncNavigation);
+  window.matchMedia('(max-width: 1180px)').addEventListener('change', syncNavigation);
 
   const uploadAreas = '.upload-box, .library-upload-picker, #chatForm';
   function handleFileDrop(event) {

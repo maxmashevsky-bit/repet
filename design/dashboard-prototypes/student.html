@@ -3,7 +3,7 @@
 <head>
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width, initial-scale=1">
- <meta name="theme-color" content="#f4f6f2">
+ <meta name="theme-color" content="#f5f7f7">
  <title>Репет — кабинет ученика</title>
  <link rel="stylesheet" href="student.css">
  <link rel="stylesheet" href="dashboard.css">
@@ -15,6 +15,10 @@
 <body class="student-prototype">
 <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
 <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="repet-brand" viewBox="0 0 48 48">
+ <path d="M18 7h12c8.3 0 14 5.1 14 12.5S38.3 32 30 32h-4v9h-8V7Zm8 7.5v10h4c3.9 0 6-1.8 6-5s-2.1-5-6-5h-4Z" fill="currentColor" fill-rule="evenodd"/>
+ <path d="M4 12.5a1 1 0 0 1 1.4-.9l8.6 4V41l-8.8-4.1A2 2 0 0 1 4 35.1V12.5Z" fill="var(--brand-accent)"/>
+</symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
@@ -42,13 +46,12 @@
 <a class="skip-link" href="#main">К содержимому</a>
 <header class="topbar">
  <button class="icon-btn menu-toggle" id="menuToggle" aria-controls="nav" aria-expanded="false" aria-label="Открыть меню"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
- <a class="brand" href="#home" data-go="home"><span class="brand-mark" aria-hidden="true"><span>Р</span></span>Репет</a>
+ <a class="brand" href="#home" data-go="home" aria-label="Репет, на главную"><svg class="brand-symbol" aria-hidden="true"><use href="#repet-brand"/></svg><span>Репет</span></a>
  <nav class="nav" id="nav" aria-label="Разделы кабинета ученика">
-  <button class="active" data-go="home" data-page="home">Главная</button>
-  <button data-go="learning" data-page="learning">Обучение <span class="nav-badge" id="taskBadge" hidden></span></button>
-  <button data-go="calendar" data-page="calendar">Календарь</button>
+  <button class="active" data-go="home" data-page="home">Главное</button>
   <button data-go="messages" data-page="messages">Сообщения <span class="nav-badge" id="messageBadge" hidden></span></button>
-  <button data-go="progress" data-page="progress">Прогресс</button>
+  <button data-go="calendar" data-page="calendar">Календарь</button>
+  <button data-go="learning" data-page="learning">Задания <span class="nav-badge" id="taskBadge" hidden></span></button>
  </nav>
  <div class="top-actions">
   <button class="icon-btn" id="notificationsBtn" aria-label="Уведомления"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span id="notificationDot" class="dot" hidden></span></button>
@@ -59,20 +62,21 @@
 <div class="shell">
  <main id="main" tabindex="-1">
   <section class="tab-page active" data-page="home" id="page-home" aria-labelledby="pageTitle">
-   <div class="student-overview">
-    <article class="dashboard-hero student-hero">
-     <div class="hero-kicker"><svg class="icon" aria-hidden="true"><use href="#i-book-open"/></svg> <span id="heroFocus">11 класс · Подготовка к ЕГЭ</span></div>
-     <h1 id="pageTitle">Привет, Иван!</h1>
-     <p id="heroSummary"></p>
-     <div class="hero-actions">
-      <button class="btn btn-white" data-go="learning">Открыть задания</button>
-      <button class="btn btn-outline" data-go="messages">Написать преподавателю</button>
-     </div>
-    </article>
-    <article class="card next-card" id="nextLesson"></article>
+   <div class="cabinet-heading">
+    <div><h1 id="pageTitle">Привет, Иван!</h1><p id="heroFocus"></p></div>
+    <button class="btn btn-secondary" data-go="progress">Мой прогресс</button>
    </div>
-
-   <div class="stats-grid student-stats-grid" id="homeStats"></div>
+   <div class="cabinet-primary">
+    <article class="lesson-hero">
+     <svg class="lesson-watermark" aria-hidden="true"><use href="#repet-brand"/></svg>
+     <div class="lesson-hero-content" id="nextLesson"></div>
+    </article>
+    <article class="card cabinet-summary">
+     <div class="card-head"><div><h2>Сегодня</h2><p id="studentTodayDate"></p></div></div>
+     <div id="studentToday"></div>
+     <div class="cabinet-actions"><button class="btn btn-ghost" data-go="calendar">Открыть календарь <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></div>
+    </article>
+   </div>
 
    <div class="student-home-grid">
     <article class="card">
@@ -84,11 +88,12 @@
      <div id="homeFeedback"></div>
     </article>
    </div>
+   <div class="stats-grid student-stats-grid" id="homeStats"></div>
   </section>
 
   <section class="tab-page" data-page="learning" id="page-learning" aria-labelledby="learningTitle">
    <div class="tab-intro">
-    <div><h1 id="learningTitle">Обучение</h1><p>Домашние задания, пробники и материалы</p></div>
+    <div><h1 id="learningTitle">Задания</h1><p>Домашние задания, пробники и материалы</p></div>
     <button class="btn btn-soft" data-compose="Вопрос по заданию">Задать вопрос</button>
    </div>
    <div class="filter-row" id="learningTabs" aria-label="Виды учебных работ">
@@ -172,13 +177,6 @@
  </footer>
 </div>
 
-<nav class="mobile-bottom" id="mobileNav" aria-label="Быстрая навигация">
- <button class="active" data-go="home" data-page="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Главная</button>
- <button data-go="learning" data-page="learning"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>Обучение</button>
- <button data-go="calendar" data-page="calendar"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Календарь</button>
- <button data-go="messages" data-page="messages"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Чат</button>
- <button data-go="progress" data-page="progress"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Прогресс</button>
-</nav>
 <div class="modal-backdrop" id="modalBackdrop">
  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="modal-head"><div><h2 id="modalTitle"></h2><p id="modalSubtitle"></p></div><button class="icon-btn" id="modalClose" aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>

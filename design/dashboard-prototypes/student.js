@@ -80,7 +80,11 @@ function setPage(next, {replace = false, focus = false} = {}) {
   renderPage();
   if (changed) {
     window.scrollTo({top:0, behavior:'instant'});
-    if (focus) section.querySelector('h1').focus({preventScroll:true});
+    if (focus) {
+      const heading = section.querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus({preventScroll:true});
+    }
   }
 }
 
@@ -96,11 +100,19 @@ function restorePage() {
 }
 
 function nextLessonCard(lesson) {
-  const heading = `<div class="card-head"><div><h2>Ближайшее занятие</h2><p>Расписание · МСК</p></div><span class="stat-icon">${icon('calendar')}</span></div>`;
-  if (!lesson) return heading + empty('В расписании пока нет предстоящих занятий.');
-  const month = new Intl.DateTimeFormat('ru-RU', {month:'short',timeZone:'Europe/Moscow'}).format(new Date(lesson.date + 'T12:00:00+03:00'));
-  return heading + `<div class="next-lesson-body"><div class="lesson-date"><strong>${lesson.date.slice(-2)}</strong>${escape(month)}</div><div><strong>${escape(lesson.note || lesson.title)}</strong><small>${escape(lesson.title)} · ${escape(lesson.time)} · ${lesson.duration} мин</small></div></div>
-  <div class="next-lesson-footer"><span>${escape(teacher)}</span><button class="btn btn-soft" data-lesson="${escape(lesson.id)}">Открыть занятие</button></div>`;
+  const kicker = '<p class="lesson-kicker">Ближайшее занятие</p>';
+  if (!lesson) return kicker + '<h2>Занятий пока нет</h2><div class="cabinet-actions"><button class="btn btn-white" data-go="calendar">Открыть календарь</button></div>';
+  return `${kicker}
+    <h2>${escape(lesson.title)}</h2>
+    <p class="lesson-meta">
+      <span>${icon('calendar')} ${escape(date(lesson.date))} · ${escape(lesson.time)} · ${lesson.duration} мин</span>
+      <span>${icon('clock')} МСК</span>
+    </p>
+    <p class="lesson-topic">${[lesson.note, teacher].filter(Boolean).map(escape).join(' · ')}</p>
+    <div class="cabinet-actions">
+      <button class="btn btn-white" data-lesson="${escape(lesson.id)}">Открыть занятие</button>
+      <button class="btn btn-outline" data-go="messages">Написать преподавателю</button>
+    </div>`;
 }
 
 function taskRow(task, action = 'Открыть') {
@@ -108,7 +120,7 @@ function taskRow(task, action = 'Открыть') {
 }
 
 function renderHome() {
-  const next = upcoming()[0];
+  const plannedLessons = upcoming();
   const queue = [...tasks.values()].filter(activeTask).sort(taskOrder);
   const checked = checkedTasks();
   const exam = checked.find(task => task.type === 'exam');
@@ -116,12 +128,24 @@ function renderHome() {
   const stats = [
     ['К сдаче', queue.length, queue[0] ? 'Ближайший срок · ' + due(queue[0]) : 'Все работы отправлены', 'clipboard', 'learning', 'orange'],
     ['На проверке', review, 'Отправленные работы', 'clock', 'learning', ''],
-    ['Занятия на неделе', upcoming().filter(lesson => lesson.date <= '2026-12-07').length, '1–7 декабря', 'calendar', 'calendar', ''],
+    ['Занятия на неделе', plannedLessons.filter(lesson => lesson.date <= '2026-12-07').length, '1–7 декабря', 'calendar', 'calendar', ''],
     ['Последний пробник', exam ? score(exam) : '—', exam?.subject || 'Результаты появятся после проверки', 'chart', 'progress', ''],
   ];
   $('#heroFocus').textContent = ivan.grade + ' · ' + (preferences.focus || 'Подготовка к ЕГЭ');
-  $('#heroSummary').textContent = queue[0] ? 'Ближайшая работа — «' + queue[0].title + '». Срок сдачи ' + due(queue[0]) + '.' : 'Все задания отправлены. Здесь появятся новые работы от преподавателя.';
-  $('#nextLesson').innerHTML = nextLessonCard(next);
+  $('#studentTodayDate').textContent = date(demoToday);
+  const agenda = [
+    ...plannedLessons.filter(lesson => lesson.date === demoToday).map(lesson => ({
+      time: lesson.time, title: lesson.title, detail: lesson.note || teacher, action: 'lesson', id: lesson.id,
+    })),
+    ...queue.filter(task => task.dueISO === demoToday).map(task => ({
+      time: task.dueTime, title: task.title, detail: 'Срок сдачи', action: 'task', id: task.id,
+    })),
+  ].sort((a,b) => a.time.localeCompare(b.time));
+  $('#studentToday').innerHTML = agenda.map(({time,title,detail,action,id}) => `
+    <button class="student-agenda-row" data-${action}="${escape(id)}">
+      <time>${escape(time)}</time><span><strong>${escape(title)}</strong><small>${escape(detail)}</small></span>
+    </button>`).join('') || empty('На сегодня занятий и сроков сдачи нет.');
+  $('#nextLesson').innerHTML = nextLessonCard(plannedLessons[0]);
   $('#homeStats').innerHTML = stats.map(([label,value,detail,glyph,target,accent],index) => `<button class="stat stat-link" data-go="${target}" ${index === 1 ? 'data-review-queue' : ''}><span class="stat-top"><span class="stat-label">${label}</span><span class="stat-icon ${accent}">${icon(glyph)}</span></span><strong class="stat-value">${escape(value)}</strong><span class="stat-foot">${escape(detail)}</span></button>`).join('');
   $('#homeAssignments').innerHTML = queue.slice(0,4).map(task => taskRow(task, task.status === 'revision' ? 'Доработать' : 'Выполнить')).join('') || empty('Открытых заданий пока нет.');
   const feedback = checked[0];
