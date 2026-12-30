@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ru">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="theme-color" content="#f4f6f2">
+ <title>Репет — кабинет ученика</title>
+ <link rel="stylesheet" href="student.css">
+ <link rel="stylesheet" href="dashboard.css">
+ <script src="dashboard-bridge.js" defer></script>
+ <script src="dashboard-sync.js" defer></script>
+ <script src="student.js" defer></script>
+ <script src="dashboard.js" defer></script>
+</head>
+<body class="student-prototype">
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19V5m0 14h17M8 15l4-5 3 2 5-7"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+<symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 9h8M8 13h8M8 17h5"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-9 8.5 9 9 0 0 1-4-.9L3 21l1.7-4.1A8 8 0 1 1 21 11.5z"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4zM22 2 11 13"/></symbol>
+<symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m8 12 7-7a4 4 0 0 1 6 6l-9 9a6 6 0 0 1-9-9l9-9"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+
+<symbol id="i-book-open" viewBox="0 0 24 24"><path d="M12 7v14M12 7C9 4 5 4 3 5v14c3-1 6-1 9 2m0-14c3-3 7-3 9-2v14c-3-1-6-1-9 2"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+
+
+
+
+<symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-9 8.5 9 9 0 0 1-4-.9L3 21l1.7-4.1A8 8 0 1 1 21 11.5z"/></symbol>
+
+</svg>
+<a class="skip-link" href="#main">К содержимому</a>
+<header class="topbar">
+ <button class="icon-btn menu-toggle" id="menuToggle" aria-controls="nav" aria-expanded="false" aria-label="Открыть меню"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+ <a class="brand" href="#home" data-go="home"><span class="brand-mark" aria-hidden="true"><span>Р</span></span>Репет</a>
+ <nav class="nav" id="nav" aria-label="Разделы кабинета ученика">
+  <button class="active" data-go="home" data-page="home">Главная</button>
+  <button data-go="learning" data-page="learning">Обучение <span class="nav-badge" id="taskBadge" hidden></span></button>
+  <button data-go="calendar" data-page="calendar">Календарь</button>
+  <button data-go="messages" data-page="messages">Сообщения <span class="nav-badge" id="messageBadge" hidden></span></button>
+  <button data-go="progress" data-page="progress">Прогресс</button>
+ </nav>
+ <div class="top-actions">
+  <button class="icon-btn" id="notificationsBtn" aria-label="Уведомления"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span id="notificationDot" class="dot" hidden></span></button>
+  <button class="profile" id="profileBtn" aria-label="Мой профиль"><span class="avatar" aria-hidden="true">ИО</span><span class="profile-copy"><strong>Иван Орлов</strong><small>Ученик</small></span><svg class="icon profile-chevron" aria-hidden="true"><use href="#i-down"/></svg></button>
+ </div>
+</header>
+
+<div class="shell">
+ <main id="main" tabindex="-1">
+  <section class="tab-page active" data-page="home" id="page-home" aria-labelledby="pageTitle">
+   <div class="student-overview">
+    <article class="dashboard-hero student-hero">
+     <div class="hero-kicker"><svg class="icon" aria-hidden="true"><use href="#i-book-open"/></svg> <span id="heroFocus">11 класс · Подготовка к ЕГЭ</span></div>
+     <h1 id="pageTitle">Привет, Иван!</h1>
+     <p id="heroSummary"></p>
+     <div class="hero-actions">
+      <button class="btn btn-white" data-go="learning">Открыть задания</button>
+      <button class="btn btn-outline" data-go="messages">Написать преподавателю</button>
+     </div>
+    </article>
+    <article class="card next-card" id="nextLesson"></article>
+   </div>
+
+   <div class="stats-grid student-stats-grid" id="homeStats"></div>
+
+   <div class="student-home-grid">
+    <article class="card">
+     <div class="card-head"><div><h2>Что нужно сделать</h2><p>Ближайшие сроки и работы на доработке</p></div><button class="btn btn-ghost" data-go="learning">Все задания <svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button></div>
+     <div id="homeAssignments"></div>
+    </article>
+    <article class="card">
+     <div class="card-head"><div><h2>Последняя проверка</h2><p>Комментарий преподавателя</p></div><span class="stat-icon"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg></span></div>
+     <div id="homeFeedback"></div>
+    </article>
+   </div>
+  </section>
+
+  <section class="tab-page" data-page="learning" id="page-learning" aria-labelledby="learningTitle">
+   <div class="tab-intro">
+    <div><h1 id="learningTitle">Обучение</h1><p>Домашние задания, пробники и материалы</p></div>
+    <button class="btn btn-soft" data-compose="Вопрос по заданию">Задать вопрос</button>
+   </div>
+   <div class="filter-row" id="learningTabs" aria-label="Виды учебных работ">
+    <button class="filter-chip active" data-kind="homework">Домашние задания</button>
+    <button class="filter-chip" data-kind="exam">Пробники</button>
+    <button class="filter-chip" data-kind="checked">Проверенные</button>
+    <button class="filter-chip" data-kind="materials">Материалы</button>
+   </div>
+   <div class="filters">
+    <label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="learningSearch" aria-label="Поиск по названию" placeholder="Поиск по названию"></label>
+    <select class="field" id="subjectFilter" aria-label="Предмет"><option value="">Все предметы</option></select>
+    <label class="check-option" id="favoritesFilter" hidden><input type="checkbox" id="favoritesOnly"> Только избранное</label>
+   </div>
+   <div class="item-grid" id="learningContent"></div>
+  </section>
+
+  <section class="tab-page" data-page="calendar" id="page-calendar" aria-labelledby="calendarTitle">
+   <div class="tab-intro">
+    <div><h1 id="calendarTitle">Календарь</h1><p>Занятия и сроки сдачи · московское время</p></div>
+    <button class="btn btn-soft" id="absenceButton">Сообщить об отсутствии</button>
+   </div>
+   <div class="calendar-layout">
+    <article class="card">
+     <div class="card-head calendar-toolbar">
+      <div class="calendar-nav"><button class="icon-btn" id="calendarPrev" aria-label="Назад">‹</button><h2 id="calendarMonth"></h2><button class="icon-btn" id="calendarNext" aria-label="Вперёд">›</button></div>
+      <div class="filter-row"><button class="filter-chip" id="calendarToday">Сегодня</button><button class="filter-chip active" data-view="month">Месяц</button><button class="filter-chip" data-view="week">Неделя</button></div>
+     </div>
+     <div id="calendarGrid" class="calendar-grid"></div>
+     <div class="calendar-legend"><span><i></i> Занятие</span><span><i class="deadline-dot"></i> Срок сдачи</span></div>
+    </article>
+    <aside class="calendar-side">
+     <article class="card"><div class="card-head"><h2 id="selectedDayTitle"></h2></div><div id="selectedDayEvents"></div></article>
+     <article class="card"><div class="card-head"><h2>Мои запросы</h2></div><div id="scheduleRequests"></div></article>
+    </aside>
+   </div>
+  </section>
+
+  <section class="tab-page" data-page="messages" id="page-messages" aria-labelledby="messagesTitle">
+   <div class="tab-intro">
+    <div><h1 id="messagesTitle">Сообщения</h1><p>Твоя переписка с преподавателем</p></div>
+   </div>
+   <div class="card chat-layout">
+    <aside class="chat-list"><h2>Диалоги</h2><div id="conversationList"></div></aside>
+    <div class="chat-window">
+     <div class="chat-head" id="chatHead"></div>
+     <div class="chat-stream" id="chatStream" aria-label="Переписка" tabindex="0"></div>
+     <div class="chat-quick"><button class="filter-chip" data-compose="Вопрос по теме">Задать вопрос</button><button class="filter-chip" data-compose="Дополнительная практика">Попросить задания</button></div>
+     <form class="chat-compose" id="chatForm">
+      <input id="chatInput" class="field" aria-label="Сообщение преподавателю" maxlength="5000" autocomplete="off" placeholder="Напиши сообщение">
+      <input type="file" id="chatFile" hidden multiple>
+      <button type="button" class="icon-btn" id="chatAttach" aria-label="Прикрепить файл"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+      <button type="submit" class="btn btn-primary" aria-label="Отправить сообщение"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+     </form>
+     <div id="chatFileQueue" class="file-queue" aria-live="polite"></div>
+    </div>
+   </div>
+  </section>
+
+  <section class="tab-page" data-page="progress" id="page-progress" aria-labelledby="progressTitle">
+   <div class="tab-intro">
+    <div><h1 id="progressTitle">Мой прогресс</h1><p>Баллы, комментарии и личные заметки</p></div>
+    <button class="btn btn-soft" data-compose="Обсудить результаты">Обсудить с преподавателем</button>
+   </div>
+   <div class="student-progress-grid">
+    <article class="card"><div class="card-head"><h2>Результаты пробников</h2></div><div id="examResults"></div></article>
+    <article class="card"><div class="card-head"><h2>Учебная цель</h2><button class="btn btn-ghost" data-profile>Изменить</button></div><div id="studyGoal"></div></article>
+    <article class="card"><div class="card-head"><h2>Проверенные задания</h2></div><div id="checkedResults"></div></article>
+    <article class="card"><div class="card-head"><div><h2>Личные заметки</h2><p>Сохраняются в этом браузере</p></div></div>
+     <form id="reflectionForm">
+      <label for="reflectionUnderstood">Что стало понятнее?</label><textarea class="field" id="reflectionUnderstood" name="understood" rows="2"></textarea>
+      <label for="reflectionQuestions">Что уточнить на занятии?</label><textarea class="field" id="reflectionQuestions" name="questions" rows="2"></textarea>
+      <button class="btn btn-primary" type="submit">Сохранить заметки</button>
+     </form>
+    </article>
+   </div>
+  </section>
+ </main>
+ <footer class="prototype-footer">
+  <span>Демонстрационный кабинет · <span class="sync-status" data-sync-status role="status">Подключаемся</span></span>
+  <div><a href="teacher.html">Преподаватель</a><a href="parent.html?family=orlov">Родитель</a></div>
+ </footer>
+</div>
+
+<nav class="mobile-bottom" id="mobileNav" aria-label="Быстрая навигация">
+ <button class="active" data-go="home" data-page="home"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Главная</button>
+ <button data-go="learning" data-page="learning"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>Обучение</button>
+ <button data-go="calendar" data-page="calendar"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Календарь</button>
+ <button data-go="messages" data-page="messages"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Чат</button>
+ <button data-go="progress" data-page="progress"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Прогресс</button>
+</nav>
+<div class="modal-backdrop" id="modalBackdrop">
+ <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-head"><div><h2 id="modalTitle"></h2><p id="modalSubtitle"></p></div><button class="icon-btn" id="modalClose" aria-label="Закрыть"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="modal-body" id="modalBody"></div><div class="modal-foot" id="modalFoot"></div>
+ </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+</body>
+</html>
