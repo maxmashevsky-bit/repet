@@ -181,7 +181,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	if len(accounts) != 1 || accounts[0].Balance != 0 || accounts[0].PriceKopecks == nil || *accounts[0].PriceKopecks != price {
 		t.Fatalf("pending payment changed balance or tariff: %+v", accounts)
 	}
-	confirmed := map[string]string{"status": "confirmed"}
+	confirmed := map[string]any{"status": "confirmed", "credited_lessons": 3, "received_kopecks": 3 * price}
 	call(otherTeacher, "PATCH", webPayment, confirmed, 404, nil)
 	call(parent, "PATCH", webPayment, confirmed, 403, nil)
 	call(nil, "PATCH", botPayment, confirmed, 404, nil)
@@ -190,9 +190,10 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	}
 	call(teacher, "PATCH", webPayment, confirmed, 403, nil)
 	call(teacher, "POST", reauthPath, correct, 204, nil)
+	call(teacher, "PATCH", webPayment, map[string]string{"status": "confirmed"}, 400, nil)
 	call(teacher, "PATCH", webPayment, confirmed, 200, nil)
 	call(teacher, "PATCH", webPayment, confirmed, 200, nil)
-	call(teacher, "PATCH", webPayment, map[string]string{"status": "rejected"}, 409, nil)
+	call(teacher, "PATCH", webPayment, map[string]string{"status": "rejected", "decision_reason": "Not received"}, 409, nil)
 	var history domain.CatalogPage[domain.FamilyPayment]
 	call(parent, "GET", historyPath, nil, 200, &history)
 	if history.Total != 1 || len(history.Items) != 1 || history.Items[0].Status != "confirmed" {
@@ -210,7 +211,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	input.RequestID, input.Receipt = id(), imageBytes.Bytes()
 	var declined struct{ ID string }
 	call(parent, "POST", historyPath, input, 201, &declined)
-	call(teacher, "PATCH", "family/payments/"+declined.ID, map[string]string{"status": "rejected"}, 200, nil)
+	call(teacher, "PATCH", "family/payments/"+declined.ID, map[string]string{"status": "rejected", "decision_reason": "Not received"}, 200, nil)
 	call(teacher, "GET", pendingPath, nil, 200, &pending)
 	if pending.Total != 0 || len(pending.Items) != 0 {
 		t.Fatal("a decision left the pending queue out of date")
@@ -252,7 +253,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	if includesReminder() {
 		t.Fatal("the topic reminder is still due after saving the topic")
 	}
-	call(teacher, "PATCH", workflowPath, map[string]any{"action": "finish", "revision": 2}, 200, nil)
+	call(teacher, "PATCH", workflowPath, map[string]any{"action": "finish", "revision": 2, "expected_kind": "paid", "expected_kopecks": price}, 200, nil)
 	call(parent, "GET", billingPath, nil, 200, &accounts)
 	if len(accounts) != 1 || accounts[0].Balance != 2 || accounts[0].UsedLessons != 1 {
 		t.Fatalf("wrong web balance after the lesson: %+v", accounts)
@@ -509,7 +510,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 		if accounts[0].Balance != 2 {
 			t.Fatal("Telegram submission changed the balance before approval")
 		}
-		call(teacher, "PATCH", path, confirmed, 200, nil)
+		call(teacher, "PATCH", path, map[string]any{"status": "confirmed", "credited_lessons": 2, "received_kopecks": 2 * price}, 200, nil)
 		call(parent, "GET", billingPath, nil, 200, &accounts)
 		if accounts[0].Balance != 4 {
 			t.Fatal("approved Telegram payment did not credit the balance")

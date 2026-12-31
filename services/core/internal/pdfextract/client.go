@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,6 +47,33 @@ func (c *Client) Validate(ctx context.Context, source []byte) error {
 	default:
 		return errors.New("PDF validation service unavailable")
 	}
+}
+
+func (c *Client) RenderPage(ctx context.Context, source []byte, page int) ([]byte, int, error) {
+	if !validPDFEnvelope(source) || page < 1 || page > maxAttachmentPages {
+		return nil, 0, ErrInvalidPDF
+	}
+	response, err := c.request(ctx, "/page?page="+strconv.Itoa(page), source)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnprocessableEntity {
+		return nil, 0, ErrInvalidPDF
+	}
+	if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "image/png" {
+		return nil, 0, errors.New("PDF preview service unavailable")
+	}
+	pages, err := strconv.Atoi(response.Header.Get("X-PDF-Pages"))
+	if err != nil || pages < page || pages > maxAttachmentPages {
+		return nil, 0, ErrInvalidPDF
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	png, err := NormalizePNG(raw)
+	return png, pages, err
 }
 
 func (c *Client) Extract(ctx context.Context, source []byte) (Result, error) {

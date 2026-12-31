@@ -62,7 +62,7 @@ function TodayCard() {
           <div key={lesson.id} className="today-row">
             <span className={index % 2 ? "event-dot orange" : "event-dot"} />
             <strong>{formatTime(lesson.starts_at, dashboard.user.timezone)}</strong>
-            <span><Link className="inline-link" href={lessonHref(lesson, dashboard.user.timezone)}>{lesson.title}</Link><small>До {formatTime(lesson.ends_at, dashboard.user.timezone)}</small></span>
+            <span><Link className="inline-link" href={lessonHref(lesson, dashboard.user.timezone)}>{lesson.title}</Link><small>{lesson.status === "completed" ? "Завершено" : lesson.status === "cancelled" ? "Отменено" : "До " + formatTime(lesson.ends_at, dashboard.user.timezone)}</small></span>
           </div>
         ))}
       </div>
@@ -109,7 +109,10 @@ function StudentDashboard() {
     <section className="dashboard-page">
       <div className="page-title page-title-action">
         <div><h1>Добрый день, {dashboard.user.display_name}!</h1></div>
-        <Link className="button secondary" href="/tasks/progress"><Icon name="chart" size={18} />Мой прогресс</Link>
+        <div className="actions">
+          <Link className="button secondary" href="/family#billing">Оплата и баланс</Link>
+          <Link className="button secondary" href="/tasks/progress"><Icon name="chart" size={18} />Мой прогресс</Link>
+        </div>
       </div>
       <div className="dashboard-primary">
         <LessonHero lesson={nextLesson} timezone={dashboard.user.timezone} contact={{

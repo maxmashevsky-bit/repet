@@ -67,7 +67,7 @@ export type ChatUpdates = {
 };
 
 export type ChatFile = { id:string;filename:string;content_type:string;size_bytes:number };
-export type ChatAttachment = { kind:"file"|"assignment"|"lesson";id?:string;title?:string;available:boolean;file?:ChatFile };
+export type ChatAttachment = { kind:"file"|"assignment"|"lesson";id?:string;title?:string;available:boolean;homework_attempt?:number;file?:ChatFile };
 export type MessageAttachmentInput = { file_id?:string;assignment_id?:string;lesson_id?:string };
 
 export type AssignmentFile = {
@@ -83,7 +83,7 @@ export type AssignmentFile = {
 export type Assignment = {
   files?: AssignmentFile[];
   html?: {lesson_id:string;version_id:string};
-  kind: "text" | "material";
+  kind: "text" | "material" | "file";
   material?: {
     lesson_id:string; version_id:string; exercise_ids:string[];
     calendar_lesson_id:string|null; repeat_of:string|null; mode:"practice"|"exam";

@@ -17,14 +17,15 @@ import (
 
 const lessonWorkflowQuery = `
 	select l.status,l.actual_started_at,l.actual_finished_at,l.session_topic,
-	       l.homework_sent_at,l.homework_due_at,l.workflow_revision,l.starts_at,l.ends_at
+	       l.homework_sent_at,l.homework_due_at,l.workflow_revision,l.starts_at,l.ends_at,l.relation_id,l.student_id,l.homework_skipped,
+ coalesce((select kind from lesson_billing_entries where lesson_id=l.id),''),coalesce((select amount_kopecks from lesson_billing_entries where lesson_id=l.id),0)
 	from lessons l join relations r on r.id=l.relation_id and r.organization_id=l.organization_id
 	  and r.tutor_id=l.tutor_id and r.student_id=l.student_id and r.status='active'
 	where l.id=$1 and l.organization_id=$2 and l.tutor_id=$3`
 
 func scanLessonWorkflow(row pgx.Row) (domain.LessonWorkflow, error) {
 	var w domain.LessonWorkflow
-	err := row.Scan(&w.Status, &w.StartedAt, &w.FinishedAt, &w.Topic, &w.HomeworkSentAt, &w.HomeworkDueAt, &w.Revision, &w.ScheduledStartAt, &w.ScheduledEndAt)
+	err := row.Scan(&w.Status, &w.StartedAt, &w.FinishedAt, &w.Topic, &w.HomeworkSentAt, &w.HomeworkDueAt, &w.Revision, &w.ScheduledStartAt, &w.ScheduledEndAt, &w.Relation, &w.Student, &w.HomeworkSkipped, &w.Charge, &w.Amount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return w, apperr.ErrNotFound
 	}
@@ -45,7 +46,11 @@ func (s *Store) GetLessonWorkflow(ctx context.Context, actor domain.User, lesson
 	if err := validateWorkflowActor(actor, lessonID); err != nil {
 		return domain.LessonWorkflow{}, err
 	}
-	return scanLessonWorkflow(s.db.QueryRow(ctx, lessonWorkflowQuery, lessonID, actor.OrganizationID, actor.ID))
+	w, err := scanLessonWorkflow(s.db.QueryRow(ctx, lessonWorkflowQuery, lessonID, actor.OrganizationID, actor.ID))
+	if err == nil {
+		err = chargePreview(ctx, s.db, w.Relation, &w)
+	}
+	return w, err
 }
 
 func advanceLessonWorkflow(current domain.LessonWorkflow, input domain.LessonWorkflowInput, now time.Time) (domain.LessonWorkflow, error) {
@@ -91,8 +96,14 @@ func advanceLessonWorkflow(current domain.LessonWorkflow, input domain.LessonWor
 			return current, apperr.ErrInvalidState
 		}
 		current.Topic = topic
+	case "homework_none":
+		if current.Status != "completed" || current.FinishedAt == nil || current.HomeworkSentAt != nil || current.HomeworkSkipped {
+			return current, apperr.ErrInvalidState
+		}
+		current.HomeworkSkipped = true
+		current.HomeworkDueAt = nil
 	case "homework_sent", "homework_later":
-		if current.Status != "completed" || current.FinishedAt == nil || current.HomeworkSentAt != nil {
+		if current.Status != "completed" || current.FinishedAt == nil || current.HomeworkSentAt != nil || current.HomeworkSkipped {
 			return current, apperr.ErrInvalidState
 		}
 		if input.Action == "homework_sent" {
@@ -126,9 +137,16 @@ func (s *Store) ChangeLessonWorkflow(ctx context.Context, actor domain.User, les
 	if err != nil {
 		return domain.LessonWorkflow{}, err
 	}
-	_, err = tx.Exec(ctx, `update lessons set status=$2,actual_started_at=$3,actual_finished_at=$4,session_topic=$5,
+	if input.Action == "start" || input.Action == "finish" {
+		if err = recordLesson(ctx, tx, actor, lessonID, &next, input); err != nil {
+			return domain.LessonWorkflow{}, err
+		}
+	} else if err = chargePreview(ctx, tx, next.Relation, &next); err != nil {
+		return domain.LessonWorkflow{}, err
+	}
+	_, err = tx.Exec(ctx, `update lessons set homework_skipped=$11,status=$2,actual_started_at=$3,actual_finished_at=$4,session_topic=$5,
 		homework_sent_at=$6,homework_due_at=$7,workflow_revision=$8,starts_at=$9,ends_at=$10 where id=$1`,
-		lessonID, next.Status, next.StartedAt, next.FinishedAt, next.Topic, next.HomeworkSentAt, next.HomeworkDueAt, next.Revision, next.ScheduledStartAt, next.ScheduledEndAt)
+		lessonID, next.Status, next.StartedAt, next.FinishedAt, next.Topic, next.HomeworkSentAt, next.HomeworkDueAt, next.Revision, next.ScheduledStartAt, next.ScheduledEndAt, next.HomeworkSkipped)
 	if err != nil {
 		return domain.LessonWorkflow{}, err
 	}

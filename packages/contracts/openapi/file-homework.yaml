@@ -1,0 +1,336 @@
+openapi: 3.1.0
+info:
+  title: Repet File Homework
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /homework-templates:
+    get:
+      summary: Search the authenticated tutor's library and drafts
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 160}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 100000}}
+      responses:
+        '200':
+          description: A page of the tutor's templates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [templates, has_more]
+                properties:
+                  templates: {type: array, items: {$ref: '#/components/schemas/Template'}}
+                  has_more: {type: boolean}
+  /homework-templates/{templateID}:
+    parameters: [{$ref: '#/components/parameters/TemplateID'}]
+    get:
+      summary: Read the current or historical tutor-owned document
+      parameters:
+        - {name: revision, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {$ref: '#/components/responses/Template'}
+    post:
+      summary: Save a new version of the tutor's document using the expected revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TemplateInput'}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: {type: string, contentMediaType: application/json, contentSchema: {$ref: '#/components/schemas/TemplateInput'}}
+                files: {type: array, maxItems: 1, items: {type: string, format: binary}}
+      responses:
+        '200': {$ref: '#/components/responses/Template'}
+        '409': {description: Stale version or template ID already used}
+  /homework-templates/{templateID}/copy:
+    parameters: [{$ref: '#/components/parameters/TemplateID'}]
+    post:
+      summary: Create a private copy with fresh question identifiers
+      responses:
+        '201': {$ref: '#/components/responses/Template'}
+  /homework-templates/{templateID}/issue:
+    parameters: [{$ref: '#/components/parameters/TemplateID'}]
+    post:
+      summary: Assign a frozen template revision to students with active teaching relationships
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, student_ids, due_at, request_id]
+              properties:
+                revision: {type: integer, minimum: 1}
+                student_ids: {type: array, minItems: 1, maxItems: 30, uniqueItems: true, items: {type: string, format: uuid}}
+                due_at: {type: string, format: date-time}
+                request_id: {type: string, format: uuid}
+                lesson_id: {type: string, format: uuid, description: One student only. Closing the lesson reminder is atomic with issuance.}
+      responses:
+        '201':
+          description: Assignment identifiers returned again on an identical retry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assignment_ids]
+                properties:
+                  assignment_ids: {type: array, items: {type: string, format: uuid}}
+        '409': {description: Stale revision, lesson already linked or mismatching retry}
+  /homework-templates/{templateID}/files/{fileID}:
+    parameters:
+      - {$ref: '#/components/parameters/TemplateID'}
+      - {$ref: '#/components/parameters/FileID'}
+      - {$ref: '#/components/parameters/PDFPage'}
+    get:
+      summary: Download a private worksheet or render a PDF page as PNG
+      responses:
+        '200': {$ref: '#/components/responses/File'}
+  /assignments/{assignmentID}/file-homework:
+    parameters: [{$ref: '#/components/parameters/AssignmentID'}]
+    get:
+      summary: Read assigned work, authorized drafts and finalized attempt history
+      responses:
+        '200': {$ref: '#/components/responses/Work'}
+        '404': {description: Work unavailable to the active user}
+  /assignments/{assignmentID}/file-homework/draft:
+    parameters: [{$ref: '#/components/parameters/AssignmentID'}]
+    post:
+      summary: Save the assigned student's current draft and ordered private files
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DraftInput'}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload: {type: string, contentMediaType: application/json, contentSchema: {$ref: '#/components/schemas/DraftInput'}}
+                files: {type: array, maxItems: 5, items: {type: string, format: binary}}
+      responses:
+        '200':
+          description: New revision and saved draft
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, draft]
+                properties:
+                  revision: {type: integer, minimum: 1}
+                  draft: {$ref: '#/components/schemas/Answers'}
+        '409': {description: Draft revision or active attempt changed}
+  /assignments/{assignmentID}/file-homework/submit:
+    parameters: [{$ref: '#/components/parameters/AssignmentID'}]
+    post:
+      summary: Finalize the current saved draft and reveal finalized test keys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, attempt, request_id]
+              properties:
+                revision: {type: integer, minimum: 0}
+                attempt: {type: integer, minimum: 0}
+                request_id: {type: string, format: uuid}
+      responses:
+        '200': {$ref: '#/components/responses/Work'}
+        '409': {description: Draft revision or attempt changed}
+  /assignments/{assignmentID}/file-homework/report:
+    parameters: [{$ref: '#/components/parameters/AssignmentID'}]
+    post:
+      summary: Save or publish the assigned tutor's report for the current attempt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt, revision, publish, report]
+              properties:
+                attempt: {type: integer, minimum: 1}
+                revision: {type: integer, minimum: 0}
+                publish: {type: boolean}
+                report: {$ref: '#/components/schemas/Report'}
+      responses:
+        '200': {$ref: '#/components/responses/Work'}
+        '409': {description: Attempt or report revision changed}
+  /assignments/{assignmentID}/file-homework/files/{fileID}:
+    parameters:
+      - {$ref: '#/components/parameters/AssignmentID'}
+      - {$ref: '#/components/parameters/FileID'}
+      - {$ref: '#/components/parameters/PDFPage'}
+    get:
+      summary: Download an authorized condition or solution file
+      responses:
+        '200': {$ref: '#/components/responses/File'}
+        '404': {description: File unavailable to the active user}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: tutor_session}
+  parameters:
+    TemplateID: {name: templateID, in: path, required: true, schema: {type: string, format: uuid}}
+    AssignmentID: {name: assignmentID, in: path, required: true, schema: {type: string, format: uuid}}
+    FileID: {name: fileID, in: path, required: true, schema: {type: string, format: uuid}}
+    PDFPage: {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+  responses:
+    Template:
+      description: Tutor-owned document and version
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Template'}
+    Work:
+      description: Role-specific projection. Guardians use the family report.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Work'}
+    File:
+      description: Private file or rendered PNG. Original PDF is served as a download.
+      headers:
+        X-PDF-Pages: {description: Present for a rendered PDF page, schema: {type: integer, minimum: 1}}
+      content:
+        application/pdf: {schema: {type: string, format: binary}}
+        image/png: {schema: {type: string, format: binary}}
+        image/jpeg: {schema: {type: string, format: binary}}
+  schemas:
+    File:
+      type: object
+      required: [id, name, content_type]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        content_type: {type: string, enum: [application/pdf, image/png, image/jpeg]}
+    Document:
+      type: object
+      additionalProperties: false
+      required: [title, note, first, questions]
+      properties:
+        title: {type: string, maxLength: 160}
+        note: {type: string, maxLength: 2000}
+        first: {type: integer, minimum: 1, maximum: 9999}
+        questions:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, type, prompt]
+            properties:
+              id: {type: string, format: uuid}
+              type: {type: string, enum: [numeric, text, long_text]}
+              prompt: {type: string, maxLength: 1000}
+              key: {type: string, maxLength: 250, description: Present only in the tutor's authoring document.}
+    IssueDraft:
+      type: object
+      properties:
+        due_at: {type: string, format: date-time}
+        student_ids: {type: array, maxItems: 30, items: {type: string, format: uuid}}
+    Template:
+      type: object
+      required: [id, revision, document, settings, in_library, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        revision: {type: integer, minimum: 1}
+        document: {$ref: '#/components/schemas/Document'}
+        settings: {$ref: '#/components/schemas/IssueDraft'}
+        in_library: {type: boolean}
+        updated_at: {type: string, format: date-time}
+        file: {$ref: '#/components/schemas/File'}
+    TemplateInput:
+      type: object
+      additionalProperties: false
+      required: [revision, document]
+      properties:
+        revision: {type: integer, minimum: 0, description: Use 0 for a new ID.}
+        document: {$ref: '#/components/schemas/Document'}
+        settings: {$ref: '#/components/schemas/IssueDraft'}
+        library: {type: boolean}
+        remove_file: {type: boolean}
+    Answers:
+      type: object
+      properties:
+        answers: {type: object, additionalProperties: {type: string, maxLength: 250}}
+        written: {type: object, additionalProperties: {type: string, maxLength: 3000}}
+        comment: {type: string, maxLength: 3000}
+        discuss: {type: array, items: {type: string, format: uuid}}
+        files: {type: array, maxItems: 5, items: {$ref: '#/components/schemas/File'}}
+    DraftInput:
+      type: object
+      additionalProperties: false
+      required: [revision, attempt]
+      properties:
+        revision: {type: integer, minimum: 0}
+        attempt: {type: integer, minimum: 0}
+        answers: {$ref: '#/components/schemas/Answers/properties/answers'}
+        written: {$ref: '#/components/schemas/Answers/properties/written'}
+        comment: {$ref: '#/components/schemas/Answers/properties/comment'}
+        discuss: {$ref: '#/components/schemas/Answers/properties/discuss'}
+        file_ids: {type: array, maxItems: 5, items: {type: string, format: uuid}}
+    Report:
+      type: object
+      required: [text, marks]
+      properties:
+        text: {type: string, maxLength: 8000}
+        marks:
+          type: [object, 'null']
+          additionalProperties:
+            type: object
+            required: [status, comment]
+            properties:
+              status: {type: string, enum: ['', correct, partial, wrong, redo, discuss]}
+              comment: {type: string, maxLength: 2000}
+              score: {type: integer, minimum: 0, maximum: 1000}
+    TestResult:
+      type: object
+      required: [correct, total, items]
+      properties:
+        correct: {type: integer, minimum: 0}
+        total: {type: integer, minimum: 1}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, number, answer, key, status]
+            properties:
+              id: {type: string, format: uuid}
+              number: {type: integer, minimum: 1}
+              answer: {type: string}
+              key: {type: string, description: Revealed only after final submission of the test.}
+              status: {type: string, enum: [correct, incorrect, blank]}
+    Attempt:
+      type: object
+      required: [number, submission, submitted_at]
+      properties:
+        number: {type: integer, minimum: 1}
+        submission: {$ref: '#/components/schemas/Answers'}
+        test: {$ref: '#/components/schemas/TestResult'}
+        report: {$ref: '#/components/schemas/Report'}
+        report_draft: {$ref: '#/components/schemas/Report'}
+        report_revision: {type: integer, minimum: 1}
+        submitted_at: {type: string, format: date-time}
+        published_at: {type: string, format: date-time}
+    Work:
+      type: object
+      required: [id, status, due_at, document, revision, attempt, history]
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [assigned, overdue, submitted, revision, done]}
+        due_at: {type: string, format: date-time}
+        document: {$ref: '#/components/schemas/Document'}
+        condition: {$ref: '#/components/schemas/File'}
+        draft: {$ref: '#/components/schemas/Answers'}
+        revision: {type: integer, minimum: 0}
+        attempt: {type: integer, minimum: 0}
+        history: {type: array, items: {$ref: '#/components/schemas/Attempt'}}

@@ -77,7 +77,7 @@ paths:
                   id: {type: string, format: uuid}
                   title: {type: string}
                   body: {type: string}
-                  kind: {type: string, enum: [text, material]}
+                  kind: {type: string, enum: [text, material, file]}
                   status: {type: string}
                   due_at: {type: string, format: date-time}
         '404': {description: Wrong pair, draft, archived or revoked access}
@@ -105,4 +105,5 @@ components:
         available: {type: boolean, description: False omits ID/title after reference access is revoked}
         id: {type: string, format: uuid}
         title: {type: string}
+        homework_attempt: {type: integer, minimum: 1, description: Submission or report attempt referenced by the card}
         file: {$ref: '#/components/schemas/File'}

@@ -113,7 +113,11 @@ paths:
               additionalProperties: false
               required: [action, revision]
               properties:
-                action: {type: string, enum: [start, finish, reschedule, cancel, topic, homework_sent, homework_later]}
+                action: {type: string, enum: [start, finish, reschedule, cancel, topic, homework_sent, homework_later, homework_none]}
+                expected_kind: {type: string, enum: [paid, free, awaiting]}
+                expected_balance: {type: integer}
+                expected_kopecks: {type: integer, minimum: 0}
+                free: {type: boolean}
                 revision: {type: integer, minimum: 0}
                 topic: {type: string, description: Provided only for the topic action}
                 starts_at: {type: string, format: date-time, description: Required for rescheduling}
@@ -222,6 +226,12 @@ components:
         started_at: {type: [string, 'null'], format: date-time}
         finished_at: {type: [string, 'null'], format: date-time}
         topic: {type: string}
+        charge: {type: string}
+        amount_kopecks: {type: integer}
+        next_kopecks: {type: integer}
+        tariff_kopecks: {type: integer}
+        balance: {type: integer}
+        homework_skipped: {type: boolean}
         homework_sent_at: {type: [string, 'null'], format: date-time}
         homework_due_at: {type: [string, 'null'], format: date-time, description: Tutor's reminder to assign homework}
         revision: {type: integer, minimum: 0}

@@ -27,7 +27,7 @@ export function parseFamilyReport(v:unknown):FamilyReport{
 }
 
 export function parseFamilySection(v:unknown,section:FamilySection):FamilySectionReport{
- const fields=section==="header"?"":section==="overview"?overviewFields:section;
+ const fields=section==="next_lesson"?"lessons":section==="header"?"":section==="overview"?overviewFields:section;
  return parseFamilyProjection(v,fields);
 }
 

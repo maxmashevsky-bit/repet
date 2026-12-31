@@ -1,9 +1,9 @@
 "use client";
 
 import {useEffect, useState, type FormEvent} from "react";
+import Link from "next/link";
 import {calendarApi, type LessonWorkflow, type LessonWorkflowUpdate} from "../../shared/api/calendar";
 import {ApiError} from "../../shared/api/client";
-import {familyApi, type FamilyBillingAccount} from "../../shared/api/family";
 import type { Lesson } from "../../shared/api/types";
 import {formatDateTime} from "../../shared/lib/date";
 import {EditorDialog} from "../material-library/EditorDialogs";
@@ -25,7 +25,10 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState<"reschedule" | "cancel" | "finish">();
-  const [billing, setBilling] = useState<{account?: FamilyBillingAccount; error?: true}>();
+  const [preview, setPreview] = useState<LessonWorkflow>();
+  const [free, setFree] = useState(false);
+  const amount = free ? 0 : (preview?.next_kopecks || preview?.tariff_kopecks || 0);
+  const kind = !amount ? "free" : preview?.next_kopecks ? "paid" : "awaiting";
   const [dateError, setDateError] = useState("");
   const [reload, setReload] = useState(0);
   const canEditSchedule = workflow?.status === "scheduled" && !workflow.started_at && Boolean(workflow.scheduled_start_at && workflow.scheduled_end_at);
@@ -45,13 +48,18 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
   useEffect(() => {
     if (form !== "finish") return;
     const controller = new AbortController();
-    familyApi.billing(lesson.student_id, controller.signal).then(accounts => {
-      if (!controller.signal.aborted) setBilling({account: accounts.find(account => account.relation_id === lesson.relation_id)});
+    calendarApi.workflow(lessonID, controller.signal).then(current => {
+      if (controller.signal.aborted) return;
+      if (current.status !== "scheduled" || !current.started_at || current.revision !== workflow?.revision) {
+        setError("Состояние занятия изменилось. Закройте окно и обновите данные.");
+        return;
+      }
+      setPreview(current);
     }).catch(() => {
-      if (!controller.signal.aborted) setBilling({error:true});
+      if (!controller.signal.aborted) setError("Не удалось получить расчёт. Закройте окно и попробуйте снова.");
     });
     return () => controller.abort();
-  }, [form, lesson.student_id, lesson.relation_id]);
+  }, [form, lessonID, workflow?.revision]);
 
   async function update(change: LessonWorkflowUpdate) {
     if (!workflow || busy) return;
@@ -64,7 +72,8 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
       if (change.action === "reschedule" || change.action === "cancel" || change.action === "finish") setForm(undefined);
       onUpdate(lessonID, next);
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 409 ? "Занятие уже изменилось. Загрузите актуальное состояние." : "Не удалось обновить занятие.");
+      if (change.action === "finish") setPreview(undefined);
+      setError(err instanceof ApiError && err.status === 409 ? "Занятие или баланс изменились. Обновите состояние и проверьте расчёт." : "Не удалось обновить занятие.");
     } finally {
       setBusy(false);
     }
@@ -95,7 +104,8 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
       {workflow.started_at ? <p>Начато {formatDateTime(workflow.started_at, timezone)}</p> : null}
       <button type="button" disabled={busy || Boolean(form)} onClick={() => {
         if (workflow.started_at) {
-          setBilling(undefined);
+          setPreview(undefined);
+          setFree(false);
           setError("");
           setForm("finish");
         } else {
@@ -108,17 +118,24 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
     {form === "finish" && workflow?.status === "scheduled" ? <EditorDialog title="Завершить занятие?" busy={busy} close={() => setForm(undefined)}>
       <p className="muted">{formatDateTime(lesson.starts_at, timezone)}</p>
       <p><strong>{lesson.title}</strong></p>
-      {!billing ? <p role="status">Загружаем баланс…</p> : null}
-      {billing?.account?.started_at ? <dl className={styles.balancePreview}>
-        <div><dt>Текущий баланс</dt><dd>{billing.account.balance} зан.</dd></div>
-        <div><dt>Учесть по завершении</dt><dd>1 занятие</dd></div>
-        <div><dt>Останется</dt><dd>{billing.account.balance - 1} зан.</dd></div>
-      </dl> : <p className="muted">{billing?.error ? "Баланс сейчас недоступен." : billing ? "Для этого занятия ещё нет оплаченного пакета." : ""}</p>}
+      {!preview && !error && <p role="status">Загружаем расчёт…</p>}
+      {preview && <>
+        <dl className={styles.balancePreview}>
+          <div><dt>Текущий баланс</dt><dd>{preview.balance} зан.</dd></div>
+          <div><dt>{kind === "awaiting" ? "К оплате" : "Списание"}</dt><dd>{rub(amount)}</dd></div>
+          <div><dt>Останется</dt><dd>{preview.balance - (kind === "paid" ? 1 : 0)} зан.</dd></div>
+        </dl>
+        {kind === "awaiting" && <p>Пакет исчерпан. Урок будет ожидать оплаты.</p>}
+        {!preview.next_kopecks && !preview.tariff_kopecks && <p>Тариф не установлен. Для платного занятия сначала задайте цену.</p>}
+        <label><input type="checkbox" checked={free} disabled={busy} onChange={event=>setFree(event.target.checked)}/> Бесплатное занятие</label>
+      </>}
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="material-dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={() => setForm(undefined)}>Отмена</button>
-        <button type="button" disabled={busy || !billing} onClick={() => void update({action:"finish"})}>
-          {billing?.account?.started_at ? "Завершить и списать" : "Завершить занятие"}
+        <button type="button" disabled={busy || !preview || (!amount && !free)} onClick={() => preview && void update({
+          action:"finish", free, expected_kind:kind, expected_kopecks:amount, expected_balance:preview.balance,
+        })}>
+          {kind === "paid" ? "Завершить и списать" : kind === "awaiting" ? "Завершить с долгом" : "Завершить бесплатно"}
         </button>
       </div>
     </EditorDialog> : null}
@@ -148,13 +165,18 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
     </form> : null}
     {workflow?.finished_at ? <div>
       <p>Завершено {formatDateTime(workflow.finished_at, timezone)}</p>
-      {workflow.homework_sent_at ? <p>Домашнее задание отмечено как отправленное.</p> : <>
+      {workflow.charge && <p>{workflow.charge==="paid"?"Списано за урок":workflow.charge==="awaiting"?"Ожидает оплаты":"Без списания"} · {rub(workflow.amount_kopecks)}</p>}
+      {workflow.homework_skipped ? <p>Занятие без домашнего задания.</p> : workflow.homework_sent_at ? <p>Домашнее задание отмечено как отправленное.</p> : <>
         {workflow.homework_due_at ? <p>Напоминание преподавателю выдать ДЗ {formatDateTime(workflow.homework_due_at, timezone)}</p> : null}
         <div className="actions">
-          <button type="button" disabled={busy} onClick={() => void update({action: "homework_sent"})}>Отметить отправку ДЗ</button>
+          <Link className="button" href={`/tasks?fromLesson=${lesson.id}&student=${lesson.student_id}#create-assignment`}>Выдать ДЗ</Link>
+          <button type="button" className="secondary" disabled={busy} onClick={()=>{if(window.confirm("Оставить урок без домашнего задания?"))void update({action:"homework_none"})}}>Без ДЗ</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void update({action: "homework_sent"})}>ДЗ отправлено вне сайта</button>
           <button type="button" className="secondary" disabled={busy} onClick={() => void update({action: "homework_later"})}>Напомнить через 30 минут</button>
         </div>
       </>}
     </div> : null}
   </div>;
 }
+
+const rub=(n:number)=>new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB"}).format(n/100);

@@ -5,6 +5,7 @@ import { Select } from "../ui/Select";
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import {calendarApi} from "../../shared/api/calendar";
 import { ApiError, productApi } from "../../shared/api/client";
 import type { Assignment } from "../../shared/api/types";
 import { formatDateTime } from "../../shared/lib/date";
@@ -97,7 +98,7 @@ function StudentTasks() {
           <p className="eyebrow">{assignmentLabels[selected.status]}</p>
           <h2>{selected.title}</h2>
           {selected ? <p className="hero-meta"><Icon name="user" size={18} />{selected.topic}<span>·</span><Icon name="calendar" size={18} />Сдать до {formatDateTime(selected.due_at, dashboard.user.timezone)}</p> : null}
-          <div className="actions hero-actions"><Link className="button hero-primary" href={selected.kind==="material"||hasHTML?`/tasks/${selected.id}`:"#task-work"}>Открыть задание <Icon name="arrow" size={18} /></Link></div>
+          <div className="actions hero-actions"><Link className="button hero-primary" href={selected.kind!=="text"||hasHTML?`/tasks/${selected.id}`:"#task-work"}>Открыть задание <Icon name="arrow" size={18} /></Link></div>
         </div>
       </article> : null}
       <section className="panel">
@@ -116,8 +117,8 @@ function StudentTasks() {
         {!selected ? <p className="empty">Выберите задание.</p>
           : !current ? <p role="status" className="muted">Загружаем задание…</p>
           : current.error ? <div className="actions"><p role="alert">{current.error}</p><button type="button" className="secondary" onClick={() => { setDetail(undefined); setDetailRetry(value => value + 1); }}>Повторить</button></div>
-          : selectedDetail?.kind === "material" ? <>
-            <p>{selectedDetail.body}</p><p className="muted">{selectedDetail.material?.exercise_ids.length} упражнений · {selectedDetail.material?.mode==="exam"?"Контрольная":"Тренировка"}</p>
+          : selectedDetail && selectedDetail.kind !== "text" ? <>
+            <p>{selectedDetail.body}</p>{selectedDetail.kind === "material" ? <p className="muted">{selectedDetail.material?.exercise_ids.length} упражнений · {selectedDetail.material?.mode==="exam"?"Контрольная":"Тренировка"}</p> : null}
             <Link className="button" href={`/tasks/${selectedDetail.id}`}>{selectedDetail.status==="done"||selectedDetail.status==="submitted"?"Посмотреть результат":"Решать задание"}<Icon name="arrow" size={17}/></Link>
           </> : selectedDetail ? (
           <>
@@ -149,8 +150,22 @@ function TeacherTasks() {
   const [files, setFiles] = useState<File[]>([]);
   const [dueAt, setDueAt] = useState("");
   const [maxScore, setMaxScore] = useState(100);
-  const [studentID, setStudentID] = useState(dashboard.relations[0]?.student_id ?? "");
   const [error, setError] = useState("");
+  const selectedLesson=search.get("fromLesson");
+  const selectedStudent=dashboard.relations.find(r=>r.student_id===search.get("student"))?.student_id;
+  const [studentID, setStudentID] = useState(selectedStudent??dashboard.relations[0]?.student_id??"");
+  const [linked,setLinked]=useState(true);
+  const sourceLesson=linked&&studentID===selectedStudent?selectedLesson:undefined;
+  useEffect(()=>{
+    if(!sourceLesson)return;
+    const c=new AbortController();
+    calendarApi.workflow(sourceLesson,c.signal).then(w=>{
+      if(c.signal.aborted)return;
+      setTopic(old=>old||Array.from(w.topic).slice(0,30).join(""));
+      setTitle(old=>old||("ДЗ · "+Array.from(w.topic||"После занятия").slice(0,40).join("")));
+    }).catch(()=>{if(!c.signal.aborted)setError("Проверьте связь с занятием.");});
+    return ()=>c.abort();
+  },[sourceLesson]);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(false);
   const [reviewAssignment, setReviewAssignment] = useState<Assignment | null>(null);
@@ -172,6 +187,7 @@ function TeacherTasks() {
     setError("");
     try {
       await productApi.createAssignment({
+        sourceLessonID:sourceLesson||undefined,
         studentID,
         title,
         subject,
@@ -181,6 +197,7 @@ function TeacherTasks() {
         maxScore,
         files
       });
+      setLinked(false);
       allPage.reload();
       await refresh("notifications");
       setTitle("");
@@ -249,7 +266,7 @@ function TeacherTasks() {
 
   return (
     <section className="tasks-layout teacher">
-      <div className="page-title full page-title-action"><div><h1>Задания</h1><p>Создавайте задания, проверяйте работы и следите за результатами учеников.</p></div><a className="button" href="#create-assignment"><Icon name="plus" />Создать задание</a></div>
+      <div className="page-title full page-title-action"><div><h1>Задания</h1><p>Создавайте задания, проверяйте работы и следите за результатами учеников.</p></div><div className="actions"><Link className="button" href={sourceLesson ? `/tasks/homework?fromLesson=${encodeURIComponent(sourceLesson)}&student=${encodeURIComponent(studentID)}` : "/tasks/homework"}><Icon name="plus" />Работа из файла</Link><a className="button secondary" href="#create-assignment">Создать задание</a></div></div>
       <section className="panel" id="review-assignments">
         <h2>Нужно проверить</h2>
         {reviewError ? <p className="field-error" role="alert">{reviewError}</p> : null}
@@ -265,7 +282,7 @@ function TeacherTasks() {
               <label>Баллы<input type="number" min={0} max={opened.max_score} disabled={reviewBusy} value={score} onChange={(event) => setScore(Number(event.target.value))} /></label>
               <label>Комментарий<textarea disabled={reviewBusy} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label>
               <div className="actions"><button type="button" disabled={reviewBusy || reviewStale} onClick={() => void grade(false)}>Принять</button><button type="button" className="secondary" disabled={reviewBusy || reviewStale} onClick={() => void grade(true)}>На исправление</button><button type="button" className="secondary" disabled={reviewBusy} onClick={() => void loadReview(item.id, true)}>Перечитать ответ</button></div>
-            </> : <button type="button" disabled={reviewBusy} onClick={() => void loadReview(item.id)}>Проверить</button>}
+            </> : item.kind === "file" ? <Link className="button" href={`/tasks/${item.id}`}>Проверить</Link> : <button type="button" disabled={reviewBusy} onClick={() => void loadReview(item.id)}>Проверить</button>}
           </div>
           );
         })}
@@ -274,6 +291,7 @@ function TeacherTasks() {
       <MaterialAssignmentComposer onAssigned={allPage.reload}/>
       <section className="panel" id="create-assignment">
         <h2>Домашнее задание</h2>
+        {sourceLesson&&<p>После выдачи напоминание по этому уроку будет закрыто. <Link className="inline-link" href={`/tasks/homework?fromLesson=${encodeURIComponent(sourceLesson)}&student=${encodeURIComponent(studentID)}`}>Выдать работу из файла</Link> <button className="secondary" type="button" onClick={()=>setLinked(false)}>Отвязать от урока</button></p>}
         <form className="form-stack" onSubmit={create} aria-busy={creating}>
           <label>Ученик<Select value={studentID} onChange={(event) => setStudentID(event.target.value)} required>{dashboard.relations.map((relation) => <option key={relation.id} value={relation.student_id}>{dashboard.conversations.find((item) => item.student_id === relation.student_id)?.student_name ?? relation.student_id}</option>)}</Select></label>
           <label>Название<input value={title} onChange={(event) => setTitle(event.target.value)} required /></label>

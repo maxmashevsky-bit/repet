@@ -207,6 +207,7 @@ export const productApi = {
     ),
   assignment: (assignmentID: string, signal?: AbortSignal) => request<Assignment>(`/api/v1/assignments/${encodeURIComponent(assignmentID)}`, { signal }),
   createAssignment: (input: {
+    sourceLessonID?: string;
     studentID: string;
     title: string;
     subject: string;
@@ -217,6 +218,7 @@ export const productApi = {
     files?: File[];
   }) =>
     postAssignment("/api/v1/assignments", {
+      source_lesson_id: input.sourceLessonID,
       student_id: input.studentID,
       title: input.title,
       subject: input.subject,

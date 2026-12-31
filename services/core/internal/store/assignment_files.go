@@ -145,3 +145,20 @@ func (s *Store) DownloadAssignmentFile(ctx context.Context, actor domain.User, a
 	}
 	return file, data, tx.Commit(ctx)
 }
+
+func (s *Store) RenderHomeworkPDF(ctx context.Context, data []byte, page int) ([]byte, int, error) {
+	renderer, ok := s.pdf.(interface {
+		RenderPage(context.Context, []byte, int) ([]byte, int, error)
+	})
+	if !ok {
+		return nil, 0, apperr.ErrAttachmentValidationUnavailable
+	}
+	image, pages, err := renderer.RenderPage(ctx, data, page)
+	if errors.Is(err, pdfextract.ErrInvalidPDF) {
+		return nil, 0, apperr.ErrBadRequest
+	}
+	if err != nil {
+		return nil, 0, apperr.ErrAttachmentValidationUnavailable
+	}
+	return image, pages, nil
+}

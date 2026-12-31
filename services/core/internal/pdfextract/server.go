@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -19,7 +20,7 @@ func Handler(extractor Extractor) http.Handler {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/extract" && r.URL.Path != "/validate" {
+		if r.Method != http.MethodPost || r.URL.Path != "/extract" && r.URL.Path != "/validate" && r.URL.Path != "/page" {
 			http.NotFound(w, r)
 			return
 		}
@@ -40,6 +41,22 @@ func Handler(extractor Extractor) http.Handler {
 		source, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxPDFBytes))
 		if err != nil {
 			http.Error(w, "PDF size limit exceeded", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if r.URL.Path == "/page" {
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			png, pages, err := extractor.RenderPage(ctx, source, page)
+			if err != nil {
+				status := http.StatusServiceUnavailable
+				if errors.Is(err, ErrInvalidPDF) {
+					status = http.StatusUnprocessableEntity
+				}
+				http.Error(w, "PDF page unavailable", status)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("X-PDF-Pages", strconv.Itoa(pages))
+			_, _ = w.Write(png)
 			return
 		}
 		if r.URL.Path == "/validate" {

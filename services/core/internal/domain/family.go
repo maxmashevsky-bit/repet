@@ -68,6 +68,7 @@ const (
 	FamilyHeader      FamilySection = "header"
 	FamilyOverview    FamilySection = "overview"
 	FamilyExams       FamilySection = "exams"
+	FamilyNextLesson  FamilySection = "next_lesson"
 	FamilyLessons     FamilySection = "lessons"
 	FamilyAssignments FamilySection = "assignments"
 	FamilyNotes       FamilySection = "notes"

@@ -266,7 +266,7 @@ test("Telegram inline buttons and web payment actions share the same records", {
   await press(draft, "Отменить", /Форма отправки закрыта/);
   const selection = await send(parentID, "/receipt", /Выберите ребёнка/);
   await press(selection, target, /Сколько занятий оплачено/);
-  await send(parentID, "51", /от 1 до 50/);
+  await send(parentID, "1001", /от 1 до 1000/);
   await send(parentID, "2", /3001,00 ₽/);
   await send(parentID, { document: { file_id: "not-a-receipt", mime_type: "application/pdf", file_size: 100 } }, /PNG или JPEG/);
   await fixture("/file", { id: "buttons-png", extension: "png", base64: png.toString("base64"), fail_once: true });
@@ -302,6 +302,8 @@ test("Telegram inline buttons and web payment actions share the same records", {
   const downloaded = await readFile(await download.path());
   assert.equal(download.suggestedFilename(), "Чек.png");
   assert.deepEqual(downloaded.subarray(0, 8), png.subarray(0, 8));
+  await receiptReview.getByLabel("Фактически поступило, ₽").fill("3001");
+  await receiptReview.getByLabel("Зачислить занятий").fill("2");
   owner.page.once("dialog", dialog => dialog.dismiss());
   await receiptReview.getByRole("button", { name: "Подтвердить оплату" }).click();
   await expect(queue.getByRole("heading", { name: student.user.display_name })).toHaveCount(1);
@@ -326,6 +328,7 @@ test("Telegram inline buttons and web payment actions share the same records", {
   await expect(queue.getByText(/Занятий 3/)).toBeVisible();
   await queue.getByRole("button", { name: "Проверить чек" }).click();
   owner.page.once("dialog", dialog => dialog.accept());
+  await receiptReview.getByLabel("Причина расхождения или отказа").fill("Платёж не найден");
   await receiptReview.getByRole("button", { name: "Отклонить чек" }).click();
   await expect(queue.getByText("Чек отклонён.")).toBeVisible();
   await billing.getByRole("button", { name: "Обновить", exact: true }).click();
@@ -348,6 +351,7 @@ test("Telegram inline buttons and web payment actions share the same records", {
   const [photoDownload] = await Promise.all([owner.page.waitForEvent("download"), receiptReview.getByRole("link", { name: "Скачать чек" }).click()]);
   assert.equal(photoDownload.suggestedFilename(), "Чек.jpg");
   owner.page.once("dialog", dialog => dialog.accept());
+  await receiptReview.getByLabel("Причина расхождения или отказа").fill("Платёж не найден");
   await receiptReview.getByRole("button", { name: "Отклонить чек" }).click();
   await expect(queue.getByText("Чек отклонён.")).toBeVisible();
   t.diagnostic("Проверена загрузка JPEG как фотографии в Telegram. После слишком крупной версии бот взял меньшую, а сайт скачал чек как JPG.");

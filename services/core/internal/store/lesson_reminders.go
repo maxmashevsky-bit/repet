@@ -13,6 +13,12 @@ import (
 //go:embed lesson_reminders.sql
 var dueLessonRemindersSQL string
 
+//go:embed upcoming_billing.sql
+var billingReminderSQL string
+
+//go:embed homework_reminders.sql
+var homeworkReminderSQL string
+
 // EnqueueLessonReminders writes due events to the same inbox used by the web app.
 func (s *Store) EnqueueLessonReminders(ctx context.Context, now time.Time) error {
 	day, err := lessonReminderDate(now)
@@ -25,6 +31,12 @@ func (s *Store) EnqueueLessonReminders(ctx context.Context, now time.Time) error
 		from reminders r
 		where not exists (select from notifications n where n.user_id=r.recipient and n.idempotency_key='lesson-reminder:' || r.event_key)
 		on conflict (user_id, idempotency_key) do nothing`, now, day, nil, nil)
+	if err == nil {
+		_, err = s.db.Exec(ctx, billingReminderSQL, now)
+	}
+	if err == nil {
+		_, err = s.db.Exec(ctx, homeworkReminderSQL, now)
+	}
 	return err
 }
 

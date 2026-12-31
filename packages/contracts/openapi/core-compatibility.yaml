@@ -8,6 +8,26 @@ servers:
 security:
   - session: []
 paths:
+  /homework-templates:
+    $ref: './file-homework.yaml#/paths/~1homework-templates'
+  /homework-templates/{templateID}:
+    $ref: './file-homework.yaml#/paths/~1homework-templates~1{templateID}'
+  /homework-templates/{templateID}/copy:
+    $ref: './file-homework.yaml#/paths/~1homework-templates~1{templateID}~1copy'
+  /homework-templates/{templateID}/issue:
+    $ref: './file-homework.yaml#/paths/~1homework-templates~1{templateID}~1issue'
+  /homework-templates/{templateID}/files/{fileID}:
+    $ref: './file-homework.yaml#/paths/~1homework-templates~1{templateID}~1files~1{fileID}'
+  /assignments/{assignmentID}/file-homework:
+    $ref: './file-homework.yaml#/paths/~1assignments~1{assignmentID}~1file-homework'
+  /assignments/{assignmentID}/file-homework/draft:
+    $ref: './file-homework.yaml#/paths/~1assignments~1{assignmentID}~1file-homework~1draft'
+  /assignments/{assignmentID}/file-homework/submit:
+    $ref: './file-homework.yaml#/paths/~1assignments~1{assignmentID}~1file-homework~1submit'
+  /assignments/{assignmentID}/file-homework/report:
+    $ref: './file-homework.yaml#/paths/~1assignments~1{assignmentID}~1file-homework~1report'
+  /assignments/{assignmentID}/file-homework/files/{fileID}:
+    $ref: './file-homework.yaml#/paths/~1assignments~1{assignmentID}~1file-homework~1files~1{fileID}'
   /teaching-preferences:
     $ref: './teaching.yaml#/paths/~1teaching-preferences'
   /tutor-planner:
@@ -28,6 +48,8 @@ paths:
     $ref: './family.yaml#/paths/~1family~1billing~1reauthenticate'
   /family/students/{studentID}/billing:
     $ref: './family.yaml#/paths/~1family~1students~1{studentID}~1billing'
+  /family/relations/{relationID}/billing:
+    $ref: './family.yaml#/paths/~1family~1relations~1{relationID}~1billing'
   /family/relations/{relationID}/payments:
     $ref: './family.yaml#/paths/~1family~1relations~1{relationID}~1payments'
   /family/payments/pending:
@@ -1096,7 +1118,7 @@ components:
       type: object
       required: [id, tutor_id, student_id, student_name, title, subject, topic, body, status, due_at, max_score, feedback, answer, submission_revision, created_at, kind]
       properties:
-        kind: { type: string, enum: [text, material] }
+        kind: { type: string, enum: [text, material, file] }
         read_only: { type: boolean, readOnly: true, description: A historical text assignment with an inactive teaching relationship }
         material: { $ref: './material-assignments.yaml#/components/schemas/Material' }
         files: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/AssignmentFile' }, description: Attachment metadata on the assignment detail and mutation responses when accessible. }

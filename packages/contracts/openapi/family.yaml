@@ -37,11 +37,34 @@ paths:
         '401': {description: Live session required}
         '403': {$ref: '#/components/responses/BillingForbidden'}
         '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/relations/{relationID}/billing:
+    parameters: [{name: relationID, in: path, required: true, schema: {type: string, format: uuid}}]
+    patch:
+      summary: Configure instructions and enable self payment for the current pupil
+      description: Requires recent billing reauthentication and the active tutor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [billing_revision, self_payment, payment_instructions]
+              properties:
+                billing_revision: {type: integer, minimum: 0}
+                self_payment: {type: boolean}
+                payment_instructions: {type: string, maxLength: 400}
+      responses:
+        '200': {description: Saved}
+        '400': {description: Invalid settings}
+        '401': {description: Authentication required}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '409': {description: Inaccessible relationship or stale revision}
   /family/relations/{relationID}/payments:
     parameters: [{name: relationID, in: path, required: true, schema: {type: string, format: uuid}}]
     get:
       summary: List the active relationship's payment history
-      description: Requires recent billing reauthentication. The guardian sees their own requests and the relationship's tutor sees all requests for that relationship.
+      description: Requires recent billing reauthentication. The payer sees their own requests and the relationship's tutor sees all requests for that relationship.
       parameters: [{$ref: '#/components/parameters/PaymentOffset'}]
       responses:
         '200':
@@ -60,7 +83,7 @@ paths:
         '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
     post:
       summary: Submit a receipt for the tutor to review
-      description: Requires recent billing reauthentication and an active guardian grant and teaching relationship. An identical request_id replay returns the same payment ID. The balance changes only after confirmation.
+      description: Requires recent billing reauthentication and an active teaching relationship plus guardian access or enabled self payment. An identical request_id replay returns the same payment ID. The balance changes only after confirmation.
       requestBody:
         required: true
         content:
@@ -72,6 +95,7 @@ paths:
               properties:
                 request_id: {type: string, format: uuid}
                 lessons: {$ref: '#/components/schemas/LessonQuantity'}
+                declared_kopecks: {type: integer, minimum: 1, maximum: 1000000000000}
                 expected_price_kopecks: {type: integer, format: int64, minimum: 1, description: Expected price per lesson from the billing account}
                 filename: {type: string, minLength: 1, maxLength: 120, description: Basename with a matching PNG or JPEG extension}
                 receipt: {$ref: '#/components/schemas/ReceiptImage'}
@@ -138,7 +162,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/PaymentDecision'}
+            schema: {$ref: '#/components/schemas/PaymentReconciliation'}
       responses:
         '200':
           description: Saved decision
@@ -237,6 +261,7 @@ paths:
         - {name: to, in: query, schema: {type: string, format: date}}
         - {name: topic_offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
         - {name: exam_offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
+        - {name: section, in: query, description: 'Optional partial projection. next_lesson returns the lessons page with at most one ongoing or future scheduled lesson up to the end of the range, before history pagination.', schema: {type: string, enum: [header, overview, exams, lessons, next_lesson, assignments, notes, events, results]}}
         - {name: lesson_offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
         - {name: assignment_offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
         - {name: note_offset, in: query, schema: {$ref: '#/components/schemas/Offset'}}
@@ -292,7 +317,7 @@ components:
       content: {application/json: {schema: {type: object, additionalProperties: false, required: [token], properties: {token: {type: string, minLength: 32, maxLength: 128}}}}}
   schemas:
     Offset: {type: integer, minimum: 0, maximum: 100000, default: 0}
-    LessonQuantity: {type: integer, minimum: 1, maximum: 50}
+    LessonQuantity: {type: integer, minimum: 1, maximum: 1000}
     ReceiptImage:
       type: string
       contentEncoding: base64
@@ -306,6 +331,14 @@ components:
         tutor_name: {type: string}
         price_kopecks: {type: [integer, 'null'], format: int64, minimum: 1, description: Price per lesson when configured}
         credited_lessons: {type: integer, minimum: 0}
+        self_payment: {type: boolean}
+        payment_instructions: {type: string}
+        billing_revision: {type: integer}
+        remaining_kopecks: {type: integer}
+        debt_kopecks: {type: integer}
+        pending_kopecks: {type: integer}
+        unpaid: {type: integer}
+        history: {type: array, maxItems: 30, items: {type: object}}
         used_lessons: {type: integer, minimum: 0}
         balance: {type: integer, description: Credited lessons minus used lessons}
         started_at: {type: [string, 'null'], format: date-time, description: First payment confirmation when present}
@@ -325,6 +358,11 @@ components:
         lessons: {$ref: '#/components/schemas/LessonQuantity'}
         price_kopecks: {type: integer, format: int64, minimum: 1, description: Price per lesson at submission}
         status: {type: string, enum: [pending, confirmed, rejected]}
+        declared_kopecks: {type: [integer, 'null']}
+        received_kopecks: {type: [integer, 'null']}
+        credited_lessons: {type: [integer, 'null']}
+        decision_reason: {type: string}
+        settle_count: {type: integer}
         created_at: {type: string, format: date-time}
         decided_at: {type: [string, 'null'], format: date-time}
     PendingPayment:
@@ -334,8 +372,24 @@ components:
           properties:
             relation_id: {type: string, format: uuid}
             student_name: {type: string}
+            unpaid: {type: integer}
+            balance: {type: integer}
+            payer_name: {type: string}
             status: {const: pending}
             decided_at: {type: 'null'}
+    PaymentReconciliation:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: Confirm with received amount and credited lessons. Require a reason on rejection and for any mismatch. Settle only explicit unpaid lessons at the same rate.
+      properties:
+        status: {type: string, enum: [confirmed, rejected]}
+        expected_balance: {type: integer, description: 'Balance when the teacher opened the request. May include a negative legacy balance.'}
+        expected_unpaid: {type: integer, minimum: 0}
+        decision_reason: {type: string, maxLength: 240}
+        received_kopecks: {type: integer, minimum: 0, maximum: 1000000000000}
+        credited_lessons: {type: integer, minimum: 0, maximum: 1000}
+        settle_count: {type: integer, minimum: 0, maximum: 1000}
     PaymentDecision:
       type: object
       additionalProperties: false

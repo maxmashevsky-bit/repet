@@ -149,16 +149,35 @@ func TestFamilyPaymentTelegramAlertPostgres(t *testing.T) {
 	if len(claim(tg)) != 0 {
 		t.Fatal("replayed upload created a duplicate Telegram delivery")
 	}
-	if err := st.DecideFamilyPayment(ctx, tutor, id, "rejected"); err != nil {
+	checkRejection := func() {
+		t.Helper()
+		expand(tg)
+		jobs := claim(tg)
+		if len(jobs) != 1 || jobs[0].kind != "payment_rejected" {
+			t.Fatalf("missing decision: %+v", jobs)
+		}
+		deliver(jobs[0])
+		select {
+		case msg := <-alerts:
+			if msg.ChatID != 1003 || !msg.ProtectContent {
+				t.Fatal("wrong rejection recipient")
+			}
+		default:
+			t.Fatal("missing decision message")
+		}
+	}
+	if err := st.ReconcilePayment(ctx, tutor, id, domain.PaymentDecision{Status: "rejected", Reason: "Transfer not found"}); err != nil {
 		t.Fatal(err)
 	}
+	checkRejection()
 	input.RequestID = uuid()
 	id = submit(input)
 	alreadyReviewed := onlyAlert()
-	if err := st.DecideFamilyPayment(ctx, tutor, id, "rejected"); err != nil {
+	if err := st.ReconcilePayment(ctx, tutor, id, domain.PaymentDecision{Status: "rejected", Reason: "Transfer not found"}); err != nil {
 		t.Fatal(err)
 	}
 	deliver(alreadyReviewed)
+	checkRejection()
 	input.RequestID = uuid()
 	submit(input)
 	endedRelation := onlyAlert()

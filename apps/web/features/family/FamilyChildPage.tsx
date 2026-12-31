@@ -68,13 +68,11 @@ function FamilyOverview({studentID, timezone}: {studentID: string; timezone: str
   useEffect(() => {
     const controller = new AbortController();
     const range = familyRange();
-    const today = new Date().toISOString();
-    familyApi.report(studentID, {...range, from:todayISO(timezone)}, controller.signal, "lessons")
-      .then(value => parseFamilySection(value, "lessons"))
+    familyApi.report(studentID, {...range, from:todayISO(timezone)}, controller.signal, "next_lesson")
+      .then(value => parseFamilySection(value, "next_lesson"))
       .then(report => {
         if (controller.signal.aborted || report.student.id !== studentID) return;
-        const lesson = report.lessons?.items.filter(item => item.status === "scheduled" && Date.parse(item.ends_at) > Date.parse(today))
-          .sort((first, second) => Date.parse(first.starts_at) - Date.parse(second.starts_at))[0];
+        const lesson = report.lessons?.items[0];
         setAgenda({studentID, lesson});
       })
       .catch(() => { if (!controller.signal.aborted) setAgenda({studentID, error:true}); });

@@ -217,7 +217,7 @@ func receiptStep(draft domain.TelegramReceiptDraft) botReply {
 		return portalReply(receiptParties(draft)+"\nК оплате "+receiptMoney(draft.Price*int64(draft.Lessons))+
 			". Пришлите скриншот чека в PNG или JPEG до 512 КБ.", receiptCancel(draft.ID))
 	}
-	return portalReply(receiptParties(draft)+"\nСколько занятий оплачено? Пришлите число от 1 до 50.\nЦена за занятие: "+
+	return portalReply(receiptParties(draft)+"\nСколько занятий оплачено? Пришлите число от 1 до 1000.\nЦена за занятие: "+
 		receiptMoney(draft.Price)+".", receiptCancel(draft.ID))
 }
 
@@ -241,8 +241,8 @@ func (bot *Bot) receiptMessage(ctx context.Context, m *botMessage) botReply {
 		return receiptConfirmation(draft)
 	}
 	if numberErr == nil {
-		if count < 1 || count > 50 {
-			return portalReply("Пришлите число от 1 до 50.", receiptCancel(draft.ID))
+		if count < 1 || count > 1000 {
+			return portalReply("Пришлите число от 1 до 1000.", receiptCancel(draft.ID))
 		}
 		draft, err = bot.receiptAction(ctx, chatID, domain.TelegramReceiptAction{Action: "quantity", DraftID: draft.ID, Lessons: count})
 		if err != nil {
@@ -251,7 +251,7 @@ func (bot *Bot) receiptMessage(ctx context.Context, m *botMessage) botReply {
 		return receiptStep(draft)
 	}
 	if draft.Lessons == 0 {
-		return portalReply("Сначала пришлите количество оплаченных занятий от 1 до 50.", receiptCancel(draft.ID))
+		return portalReply("Сначала пришлите количество оплаченных занятий от 1 до 1000.", receiptCancel(draft.ID))
 	}
 	fileID, filename := receiptAttachment(m)
 	if fileID == "" {

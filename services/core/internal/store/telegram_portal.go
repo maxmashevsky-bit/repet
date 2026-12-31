@@ -154,7 +154,7 @@ func telegramReceiptTransition(ctx context.Context, tx pgx.Tx, actor domain.User
 	case "status":
 		return out, nil
 	case "quantity":
-		if input.Lessons < 1 || input.Lessons > 50 || out.FileID != "" || out.PaymentID != "" {
+		if input.Lessons < 1 || input.Lessons > 1000 || out.FileID != "" || out.PaymentID != "" {
 			return out, apperr.ErrBadRequest
 		}
 		out.Lessons = input.Lessons

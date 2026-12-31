@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import type { CatalogPage } from "../../shared/api/catalog";
 import { ApiError } from "../../shared/api/client";
-import { familyApi, type FamilyBillingAccount, type FamilyPayment, type FamilyPaymentDecision, type PendingFamilyPayment } from "../../shared/api/family";
+import { familyApi, type FamilyBillingAccount, type FamilyPayment, type Reconciliation, type PendingFamilyPayment } from "../../shared/api/family";
 import { ReviewPager } from "../learning-reviews/ReviewUI";
 import { EditorDialog } from "../material-library/EditorDialogs";
 import { usePolling } from "../messages/usePolling";
@@ -115,7 +115,7 @@ function usePaymentData<T>(load: (signal: AbortSignal) => Promise<T>, revision: 
   return current;
 }
 
-export function FamilyBilling({studentID, guardian, revision = 0}: {studentID: string; guardian?: boolean; revision?: number}) {
+export function FamilyBilling({studentID, guardian, self, revision = 0}: {studentID: string; guardian?: boolean; self?: boolean; revision?: number}) {
   const [refreshCount, setRefreshCount] = useState(0);
   const [sent, setSent] = useState(false);
   const refresh = () => setRefreshCount(count => count + 1);
@@ -128,20 +128,20 @@ export function FamilyBilling({studentID, guardian, revision = 0}: {studentID: s
     {!result ? <p role="status">Загружаем баланс…</p> : null}
     {result?.error ? <PaymentAccessError error={result.error} retry={refresh}/> : null}
     {result?.data?.length === 0 ? <p className="muted">Активных занятий с преподавателями пока нет.</p> : null}
-    {result?.data?.map(account => <BillingAccount key={account.relation_id} account={account} guardian={guardian} refresh={refresh}
+    {result?.data?.map(account => <BillingAccount key={account.relation_id} account={account} guardian={guardian} self={self} refresh={refresh}
       onSent={() => { setSent(true); refresh(); }}/>) }
   </section>;
 }
 
-function BillingAccount({account, guardian, refresh, onSent}: {account: FamilyBillingAccount; guardian?: boolean; refresh: () => void; onSent: () => void}) {
+function BillingAccount({account, guardian, self, refresh, onSent}: {account: FamilyBillingAccount; guardian?: boolean; self?: boolean; refresh: () => void; onSent: () => void}) {
   const [offset, setOffset] = useState(0);
   const load = useCallback((signal: AbortSignal) => familyApi.payments(account.relation_id, offset, signal), [account.relation_id, offset]);
   const history = usePaymentData(load, 0, true);
   const latestPage = history?.data?.offset === 0 ? history.data : undefined;
-  const heading = guardian ? `Баланс · ${account.tutor_name}` : "Баланс занятий";
+  const heading = guardian || self ? `Баланс · ${account.tutor_name}` : "Баланс занятий";
   const historyID = `payment-history-${account.relation_id}`;
   const formID = `top-up-${account.relation_id}`;
-  const canTopUp = guardian && account.price_kopecks !== null && latestPage && !latestPage.items.some(payment => payment.status === "pending");
+  const canTopUp = (guardian || (self && account.self_payment)) && account.price_kopecks !== null && latestPage && !latestPage.items.some(payment => payment.status === "pending");
 
   return <article className="family-billing-account">
     <div className={`hero-card ${styles.balance}`}>
@@ -150,6 +150,7 @@ function BillingAccount({account, guardian, refresh, onSent}: {account: FamilyBi
         <h3 className="eyebrow">{heading}</h3>
         <p className={styles.balanceValue}>{account.balance} <span>зан.</span></p>
         <p className="hero-meta">Оплачено {account.credited_lessons} · Проведено {account.used_lessons}</p>
+        <p className="hero-meta">Остаток {money(account.remaining_kopecks)}</p>
         {account.price_kopecks === null
           ? <p className="hero-topic">Тариф за занятие ещё не задан.</p>
           : <p className="hero-topic">{money(account.price_kopecks)} за занятие</p>}
@@ -159,10 +160,17 @@ function BillingAccount({account, guardian, refresh, onSent}: {account: FamilyBi
         </div>
       </div>
     </div>
+    {account.unpaid>0 && <p>Ожидают оплаты · {account.unpaid} на сумму {money(account.debt_kopecks)}</p>}
+    {account.pending_kopecks>0 && <p role="status">На проверке {money(account.pending_kopecks)}. Повторно переводить не нужно.</p>}
+    {!guardian && !self && <AccountSettings key={account.billing_revision} account={account} refresh={refresh}/>}
+    {self && !account.self_payment && <p className="muted">Самостоятельную оплату может подключить преподаватель.</p>}
+    {account.history?.length>0 && <details><summary>Последние занятия и списания</summary>
+      {account.history.map(h=><p key={h.lesson_id}>{familyDate(h.at)} · {h.kind==="free"?"Без списания":h.kind==="paid"?"Списано "+money(h.amount_kopecks):"К оплате "+money(h.amount_kopecks)}</p>)}
+    </details>}
     {canTopUp && account.price_kopecks !== null
       ? <section className={styles.subsection} id={formID}>
           <h3>Пополнение баланса</h3>
-          <PaymentForm relationID={account.relation_id} price={account.price_kopecks} onSent={onSent}/>
+          <PaymentForm key={account.billing_revision+"-"+account.price_kopecks} account={account} relationID={account.relation_id} price={account.price_kopecks} onSent={onSent}/>
         </section>
       : null}
     <section className={styles.subsection} id={historyID}>
@@ -182,7 +190,8 @@ function BillingAccount({account, guardian, refresh, onSent}: {account: FamilyBi
 
 export type AttachedReceipt = {name: string; load: () => Promise<File>};
 
-function PaymentForm({relationID, price, onSent, attached, onBusy}: {
+function PaymentForm({account, relationID, price, onSent, attached, onBusy}: {
+  account: FamilyBillingAccount;
   relationID: string;
   price: number;
   onSent: () => void;
@@ -195,18 +204,24 @@ function PaymentForm({relationID, price, onSent, attached, onBusy}: {
   const requestID = useRef<string | null>(null);
   const sending = useRef(false);
   const count = Number(lessons);
-  const validCount = Number.isInteger(count) && count >= 1 && count <= 50;
+  const validCount = Number.isInteger(count) && count >= 1 && count <= 1000;
+  const [amount, setAmount] = useState("");
+  const declared = amount.trim() === "" ? count * price : kopecks(amount);
+  const [copied,setCopied]=useState(false);
+  const [another,setAnother]=useState(false);
+  if(account.pending_kopecks>0 && !another) return <button type="button" className="secondary" onClick={()=>setAnother(true)}>Это другой перевод</button>;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sending.current || !validCount) return;
+    if (sending.current || !validCount || !declared) return;
     const selected = attached ? null : new FormData(event.currentTarget).get("receipt");
     sending.current = true;
     setBusy(true);
     onBusy?.(true);
     setError(undefined);
     try {
-      const receipt = attached ? await attached.load() : selected;
+      const original = attached ? await attached.load() : selected;
+      const receipt = original instanceof File ? await shrinkReceipt(original) : original;
       if (!(receipt instanceof File) || !receipt.size || receipt.size > 512 * 1024 || !["image/png", "image/jpeg"].includes(receipt.type)) {
         setError(new Error("Выберите изображение чека в формате PNG или JPEG размером до 512 КБ."));
         return;
@@ -218,7 +233,7 @@ function PaymentForm({relationID, price, onSent, attached, onBusy}: {
         raw += String.fromCharCode(...bytes.subarray(offset, offset + 16_384));
       }
       await familyApi.submitPayment(relationID, {
-        request_id: requestID.current, lessons: count, expected_price_kopecks: price, filename: receipt.name, receipt: btoa(raw)
+        request_id: requestID.current, declared_kopecks:declared, lessons: count, expected_price_kopecks: price, filename: receipt.name, receipt: btoa(raw)
       });
       onSent();
     } catch (err) {
@@ -237,19 +252,33 @@ function PaymentForm({relationID, price, onSent, attached, onBusy}: {
       <fieldset className={styles.packages} disabled={busy}>
         <legend>Пакет занятий</legend>
         <div>
-          {[1, 2, 4, 6, 8].map(size => <button key={size} type="button" className="secondary"
-            aria-pressed={count === size} onClick={() => { if (lessons !== String(size)) requestID.current = null; setLessons(String(size)); }}>
+          {[1, 2, 3, 4, 8, 16].map(size => <button key={size} type="button" className="secondary"
+            aria-label={String(size)} aria-pressed={count === size} onClick={() => { if (lessons !== String(size)) requestID.current = null; setAmount(""); setLessons(String(size)); }}>
             <strong>{size}</strong><span>{money(size * price)}</span>
           </button>)}
+          <button type="button" className="secondary" onClick={event => {
+            requestID.current = null;
+            setAmount("");
+            setLessons("");
+            event.currentTarget.form?.querySelector<HTMLInputElement>('[name=lessonCount]')?.focus();
+          }}>Другое</button>
         </div>
       </fieldset>
-      <label>Количество занятий<input type="number" min={1} max={50} step={1} required value={lessons} disabled={busy}
-        onChange={event => { requestID.current = null; setLessons(event.target.value); }}/></label>
+      <label>Количество занятий<input name="lessonCount" type="number" min={1} max={1000} step={1} required value={lessons} disabled={busy}
+        onChange={event => { requestID.current = null; setAmount("");setLessons(event.target.value); }}/></label>
       {validCount ? <p className={styles.total}><strong>К оплате {money(count * price)}</strong>Переведите сумму по СБП по реквизитам преподавателя и приложите чек.</p> : null}
+      {validCount && !account.unpaid && <p>После подтверждения по тарифу · {account.balance+count} {lessonWord(account.balance+count)}</p>}
+      {account.payment_instructions ? <div className="form-stack">
+        <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{account.payment_instructions}</p>
+        <button type="button" className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(account.payment_instructions);setCopied(true)}catch{setError(new Error("Выделите и скопируйте реквизиты вручную."))}}}>{copied?"Скопировано":"Скопировать реквизиты"}</button>
+      </div>:<p>Перед переводом уточните реквизиты у преподавателя.</p>}
+      <label>Переведено, ₽<input disabled={busy} inputMode="decimal" value={amount} placeholder={validCount?String(count*price/100):""}
+         onChange={event=>{requestID.current=null;setAmount(event.target.value)}}/></label>
+      {amount&&!declared?<p role="alert">Введите положительную сумму с точностью до копейки.</p>:null}
       {attached ? <p>Чек: <strong>{attached.name}</strong></p> :
-        <label>Чек СБП (PNG или JPEG, до 512 КБ)<input name="receipt" type="file" accept="image/png,image/jpeg" required disabled={busy}
+        <label>Чек СБП (PNG или JPEG до 10 МБ, сжатие до 512 КБ)<input name="receipt" type="file" accept="image/png,image/jpeg" required disabled={busy}
           onChange={() => { requestID.current = null; }}/></label>}
-      <button type="submit" disabled={busy || !validCount}>{busy ? "Отправляем…" : "Отправить чек на проверку"}</button>
+      <button type="submit" disabled={busy || !validCount || !declared}>{busy ? "Отправляем…" : "Отправить чек на проверку"}</button>
     </form>
     {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
   </>;
@@ -301,7 +330,7 @@ export function FamilyReceiptDialog({accountID, attached, onClose, onSent}: {
           <option value="">Выберите преподавателя</option>
           {available.map(item => <option key={item.relation_id} value={item.relation_id}>{item.tutor_name}</option>)}
         </select></label> : null}
-        {account?.price_kopecks != null ? <PaymentForm key={account.relation_id} relationID={account.relation_id} price={account.price_kopecks}
+        {account?.price_kopecks != null ? <PaymentForm account={account} key={account.relation_id} relationID={account.relation_id} price={account.price_kopecks}
           attached={attached} onBusy={setBusy} onSent={() => { setSent(true); onSent?.(); }}/>: null}
       </div> : null}
     </>}
@@ -322,22 +351,23 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
     selectedID ? familyApi.downloadReceipt(selectedID, signal) : Promise.resolve(null), [selectedID]);
   const receipt = usePaymentData(loadReceipt, receiptRevision);
 
-  async function decide(payment: PendingFamilyPayment, status: FamilyPaymentDecision) {
+  async function decide(payment: PendingFamilyPayment, input: Reconciliation) {
+    const status=input.status;
     if (busy) return;
-    const prompt = status === "confirmed" ? `Подтвердить поступление ${money(payment.lessons * payment.price_kopecks)}?` : "Отклонить этот чек?";
+    const prompt = status === "confirmed" ? `Поступило ${money(input.received_kopecks)}. Зачислить ${input.credited_lessons} занятий, погасить ${input.settle_count}. Новый остаток — ${payment.balance+input.credited_lessons-input.settle_count}. Подтвердить?` : "Отклонить этот чек?";
     if (!window.confirm(prompt)) return;
     setBusy(true);
     setError(undefined);
     setMessage("");
     try {
-      await familyApi.decidePayment(payment.id, status);
+      await familyApi.decidePayment(payment.id, input);
       setMessage(status === "confirmed" ? "Оплата подтверждена. Баланс обновлён." : "Чек отклонён.");
       setOffset(0);
       setSelected(undefined);
       refresh();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setMessage("По этому чеку уже принято решение. Список обновлён.");
+        setMessage("Данные изменились или не совпадает цена прошлых уроков. Список обновлён. Проверьте сумму и остаток.");
         setSelected(undefined);
         refresh();
       } else {
@@ -377,10 +407,7 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
           <PaymentDetails payment={selected}/>
           <p>Сверьте сумму с поступлением в банке.</p>
           {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
-          <div className="material-dialog-actions">
-            <button type="button" className="secondary" disabled={busy || !receipt?.data} onClick={() => void decide(selected, "rejected")}>Отклонить чек</button>
-            <button type="button" disabled={busy || !receipt?.data} onClick={() => void decide(selected, "confirmed")}>Подтвердить оплату</button>
-          </div>
+          <ReviewPayment key={selected.id} payment={selected} busy={busy || !receipt?.data} decide={input=>void decide(selected,input)}/>
         </section>
       </div>
     </EditorDialog>}
@@ -406,5 +433,85 @@ function ReceiptImage({blob}: {blob: Blob}) {
 }
 
 function PaymentDetails({payment}: {payment: FamilyPayment}) {
-  return <><p>Занятий {payment.lessons} · {money(payment.lessons * payment.price_kopecks)}</p><time dateTime={payment.created_at}>{familyDate(payment.created_at)}</time></>;
+  return <><p>Занятий {payment.lessons} · {money(payment.lessons * payment.price_kopecks)}</p>{payment.declared_kopecks!=null&&payment.declared_kopecks!==payment.lessons*payment.price_kopecks&&<p>Заявлено {money(payment.declared_kopecks)}</p>}
+    {payment.credited_lessons!=null&&<p>Подтверждено {money(payment.received_kopecks??0)} · {payment.credited_lessons} {lessonWord(payment.credited_lessons)}. Из них за прошедшие уроки — {payment.settle_count}.</p>}
+    {payment.decision_reason&&<p>{payment.decision_reason}</p>}<time dateTime={payment.created_at}>{familyDate(payment.created_at)}</time></>;
+}
+
+function lessonWord(n:number) {
+  const form=new Intl.PluralRules("ru").select(n);
+  return form==="one"?"занятие":form==="few"?"занятия":"занятий";
+}
+function kopecks(text:string) {
+  const m=/^(\d{1,11})(?:[,.](\d{1,2}))?$/.exec(text.trim());
+  if(!m)return 0;
+  const n=Number(m[1])*100+Number((m[2]??"").padEnd(2,"0"));
+  return n<=1_000_000_000_000?n:0;
+}
+async function shrinkReceipt(file:File){
+  if(!["image/jpeg","image/png"].includes(file.type)||file.size>10*1024*1024)throw new Error("Выберите скриншот PNG или JPEG до 10 МБ.");
+  const img=await createImageBitmap(file);
+  try{
+    if(img.width*img.height<=4194304&&file.size<=512*1024)return file;
+    const canvas=document.createElement("canvas");
+    const scale=Math.min(1,2000/Math.max(img.width,img.height));
+    canvas.width=Math.max(1,Math.round(img.width*scale));
+    canvas.height=Math.max(1,Math.round(img.height*scale));
+    const ctx=canvas.getContext("2d");
+    if(!ctx)throw new Error("Не удалось обработать файл.");
+    ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    for(const quality of [.91,.84,.76,.68]){
+      const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+      if(blob&&blob.size<=512*1024)return new File([blob],"receipt.jpg",{type:"image/jpeg"});
+    }
+    throw new Error("Обрежьте скриншот до нужной операции и повторите.");
+  }finally{img.close()}
+}
+
+function AccountSettings({account,refresh}:{account:FamilyBillingAccount;refresh:()=>void}){
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState<unknown>();
+  async function save(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(busy)return;
+    const data=new FormData(e.currentTarget);
+    if(!window.confirm("Обновить реквизиты и способ оплаты этого ученика?"))return;
+    setBusy(true);
+    try{
+      await familyApi.setBillingSettings(account.relation_id,{billing_revision:account.billing_revision,
+        payment_instructions:String(data.get("instruction")??"").trim(),self_payment:data.has("self")});
+      refresh();
+    }catch(error){setError(error)}finally{setBusy(false)}
+  }
+  return <details><summary>Реквизиты и самостоятельная оплата</summary>
+    <form className="form-stack" onSubmit={save}>
+      <label>Инструкция для перевода<textarea name="instruction" rows={3} maxLength={400} placeholder="Получатель, банк, номер телефона для СБП" defaultValue={account.payment_instructions}/></label>
+      <label><input name="self" type="checkbox" defaultChecked={account.self_payment}/> Ученик может оплачивать сам</label>
+      <small>Проверьте получателя. Реквизиты увидят подключённые плательщики этого ученика.</small>
+      <button disabled={busy}>Сохранить настройки</button>
+      {error?<PaymentAccessError error={error} retry={refresh}/>:null}
+    </form>
+  </details>;
+}
+function ReviewPayment({payment:p,busy,decide}:{payment:PendingFamilyPayment;busy:boolean;decide:(input:Reconciliation)=>void}){
+  const [paid,setPaid]=useState("");
+  const [count,setCount]=useState("");
+  const [reason,setReason]=useState("");
+  const [settle,setSettle]=useState("0");
+  const amount=kopecks(paid),n=Number(count),cover=Number(settle);
+  const difference=n!==p.lessons || amount!==n*p.price_kopecks || amount!==(p.declared_kopecks??p.lessons*p.price_kopecks);
+  const valid=Number.isInteger(n)&&n>=1&&n<=1000&&amount>=n&&(!difference||!!reason.trim())&&Number.isInteger(cover)&&cover>=0&&cover<=Math.min(n,p.unpaid)&&(!cover||(p.balance===0&&amount===n*p.price_kopecks));
+  return <div className="form-stack">
+    <p>Плательщик · {p.payer_name}</p>
+    <label>Фактически поступило, ₽<input inputMode="decimal" value={paid} disabled={busy} onChange={e=>setPaid(e.target.value)}/></label>
+    <label>Зачислить занятий<input type="number" min={1} max={1000} value={count} disabled={busy} onChange={e=>setCount(e.target.value)}/></label>
+    {p.unpaid>0&&<label>В счёт прошлых уроков (ожидают оплаты · {p.unpaid})<input type="number" min={0} max={Math.min(n,p.unpaid)} disabled={busy} value={settle} onChange={e=>setSettle(e.target.value)}/></label>}
+    {amount>0 && n>0 && <p>По тарифу {money(n*p.price_kopecks)}. После зачисления останется {p.balance+n-cover} {lessonWord(p.balance+n-cover)}.</p>}
+    {difference&&paid&&count&&<p>Проверьте расхождение. Вся указанная сумма будет распределена на пакет. Для частичного перевода сначала согласуйте условия.</p>}
+    <label>Причина расхождения или отказа<input disabled={busy} maxLength={240} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+    <div className="actions">
+      <button type="button" disabled={busy||!valid} onClick={()=>decide({status:"confirmed",expected_balance:p.balance,expected_unpaid:p.unpaid,received_kopecks:amount,credited_lessons:n,decision_reason:reason.trim(),settle_count:cover})}>Подтвердить оплату</button>
+      <button type="button" className="secondary" disabled={busy||!reason.trim()} onClick={()=>decide({status:"rejected",received_kopecks:0,credited_lessons:0,decision_reason:reason.trim(),settle_count:0})}>Отклонить чек</button>
+    </div>
+  </div>;
 }

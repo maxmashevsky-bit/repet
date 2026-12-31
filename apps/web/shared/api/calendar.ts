@@ -4,12 +4,14 @@ import type { Lesson } from "./types";
 export type CalendarRange = { from: string; to: string };
 export type CalendarLessonsPage = { lessons: Lesson[]; has_more: boolean; next_offset: number };
 export type LessonWorkflow = {
+  balance:number;next_kopecks:number;tariff_kopecks:number;charge:string;amount_kopecks:number;homework_skipped:boolean;
   status: Lesson["status"]; started_at: string | null; finished_at: string | null; topic: string;
   homework_sent_at: string | null; homework_due_at: string | null; revision: number;
   scheduled_start_at?: string; scheduled_end_at?: string;
 };
 export type LessonWorkflowUpdate =
-  | { action: "start" | "finish" | "homework_sent" | "homework_later" | "cancel" }
+  | { action: "start" | "homework_none" | "homework_sent" | "homework_later" | "cancel" }
+  | {action:"finish"; free:boolean; expected_kind:string; expected_kopecks:number; expected_balance:number}
   | { action: "topic"; topic: string }
   | { action: "reschedule"; starts_at: string; ends_at: string };
 const workflowPath = (lessonID: string) => `/api/v1/lessons/${encodeURIComponent(lessonID)}/workflow`;

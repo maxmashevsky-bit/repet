@@ -63,7 +63,7 @@ export function TeacherDashboardSummary({todayCount, reviewCount, studentCount, 
             <Link className={styles.studentRow} href={financeHref}>
               <span className={styles.avatar} aria-hidden="true">{payment.student_name.slice(0, 1)}</span>
               <span className={styles.rowCopy}><strong>{payment.student_name}</strong><small>Занятий в пакете {payment.lessons}</small></span>
-              <strong>{rubles.format(payment.lessons * payment.price_kopecks / 100)}</strong>
+              <strong>{rubles.format((payment.declared_kopecks ?? payment.lessons * payment.price_kopecks) / 100)}</strong>
             </Link>
           </li>)}
         </ul> : <p className={styles.empty} role="status">{paymentError === "locked" ? "Подтвердите пароль в разделе оплаты, чтобы увидеть чеки." : paymentError ? "Список чеков недоступен." : payments ? "Нет оплат на проверке." : "Загружаем оплаты…"}</p>}

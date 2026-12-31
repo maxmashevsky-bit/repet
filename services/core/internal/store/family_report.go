@@ -42,7 +42,7 @@ var familyReportSections = []domain.FamilySection{
 }
 
 func ValidateFamilyFilter(f domain.FamilyFilter) error {
-	if f.Section != "" && f.Section != domain.FamilyHeader && !slices.Contains(familyReportSections, f.Section) {
+	if f.Section != "" && f.Section != domain.FamilyHeader && f.Section != domain.FamilyNextLesson && !slices.Contains(familyReportSections, f.Section) {
 		return apperr.ErrBadRequest
 	}
 	if f.FocusID != "" && (!platform.ValidUUID(f.FocusID) || (f.Section != domain.FamilyLessons && f.Section != domain.FamilyAssignments)) {
@@ -128,8 +128,20 @@ func loadFamilySection(ctx context.Context, tx pgx.Tx, out *domain.FamilyReport,
 		out.Results, err = catalogJSON[domain.CatalogPage[domain.FamilyResult]](ctx, tx, familyResultsQuery, append(args[:6:6], f.ResultOffset)...)
 	case domain.FamilyExams:
 		out.Exams, err = familyPage[domain.AnalyticsExam](ctx, tx, `select ss.id,la.started_at at,jsonb_build_object('id',ss.id,'title',es.title,'started_at',la.started_at,'completed_at',la.completed_at,'points',(select coalesce(sum(case when last.status='correct' then (ss.exercise_points->>last.exercise_key::text)::int else 0 end),0) from(select distinct on(e.exercise_key) e.exercise_key,ea.status from exercise_attempts ea join exercises e on e.id=ea.exercise_id where ea.learning_attempt_id=la.id order by e.exercise_key,ea.attempt_number desc)last),'max_points',(select sum(value::int) from jsonb_each_text(ss.exercise_points)),'pending',(select count(*) from(select distinct on(exercise_id) status from exercise_attempts where learning_attempt_id=la.id order by exercise_id,attempt_number desc)last where status='needs_review')) item`+analyticsRunFrom+`where `+familyRunScope+` and la.mode='exam' and ss.id is not null and la.completed_at is not null and la.started_at >= $5 and la.started_at < $6`, args, f.ExamOffset)
-	case domain.FamilyLessons:
+	case domain.FamilyLessons, domain.FamilyNextLesson:
 		lessons := `select l.id,l.starts_at at,jsonb_build_object('id',l.id,'title',l.title,'tutor_name',t.display_name,'starts_at',l.starts_at,'ends_at',l.ends_at,'status',l.status) item from lessons l join users t on t.id=l.tutor_id where l.student_id=$1 and l.organization_id=$2 and ` + familyGrant
+		if section == domain.FamilyNextLesson {
+			// Search before pagination. Use actual timestamps, including lessons
+			// that started before midnight and are still in progress.
+			out.Lessons, err = familyPage[domain.FamilyLesson](ctx, tx, lessons+`
+              and l.status='scheduled' and l.ends_at > statement_timestamp()
+              and l.starts_at < $6
+              and exists (select 1 from relations r where r.id=l.relation_id
+                and r.organization_id=l.organization_id and r.student_id=l.student_id
+                and r.tutor_id=l.tutor_id and r.status='active')
+              order by l.starts_at,l.id limit 1`, args, 0)
+			return err
+		}
 		if f.FocusID != "" {
 			out.Lessons, err = familyPage[domain.FamilyLesson](ctx, tx, lessons+` and l.id=$8::uuid`, args, 0, f.FocusID)
 			break

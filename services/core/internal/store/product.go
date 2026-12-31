@@ -200,17 +200,17 @@ func listConversationMessages(ctx context.Context, q interface {
 			and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
 		), messages_page as materialized (
 			select m.id,m.conversation_id,m.author_id,m.body,m.created_at,m.sequence,
-			       m.file_id,m.assignment_id,m.learning_lesson_id,false as reference_only
+			       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt,false as reference_only
 			from messages m
 			where m.organization_id=$1 and m.conversation_id=$2 and exists(select 1 from authorized)`+sequenceFilter+`
 			order by m.sequence `+order+`
 			limit 80 offset $3
 		), recent_references as (
 			select id,conversation_id,author_id,'' as body,created_at,sequence,file_id,
-			       assignment_id,learning_lesson_id,true as reference_only
+			       assignment_id,learning_lesson_id,homework_attempt,true as reference_only
 			from (
 				select m.id,m.conversation_id,m.author_id,m.created_at,m.sequence,
-				       m.file_id,m.assignment_id,m.learning_lesson_id
+				       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt
 				from messages m
 				where $5::bigint is not null and m.organization_id=$1 and m.conversation_id=$2
 				  and exists(select 1 from authorized)
@@ -235,7 +235,7 @@ func listConversationMessages(ctx context.Context, q interface {
 		)
 		select p.id::text, p.conversation_id::text, p.author_id::text, p.body, p.created_at, p.sequence, p.reference_only, p.kind,
 		       coalesce(f.id::text,a.id::text,l.id::text,''),
-		       coalesce(f.filename,a.title,v.title,''), coalesce(f.content_type,''), coalesce(f.size_bytes,0)
+		       coalesce(f.filename,a.title,v.title,''), coalesce(f.content_type,''), coalesce(f.size_bytes,0), case when p.reference_available then coalesce(p.homework_attempt,0) else 0 end
 		from attachments p
 		left join chat_files f on f.id=p.file_id and f.conversation_id=p.conversation_id and f.attached_at is not null
 		left join assignments a on a.id=p.assignment_id and p.reference_available
@@ -255,7 +255,7 @@ func listConversationMessages(ctx context.Context, q interface {
 		var contentType string
 		var size int64
 		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &referenceOnly,
-			&attachment.Kind, &attachment.ID, &attachment.Title, &contentType, &size); err != nil {
+			&attachment.Kind, &attachment.ID, &attachment.Title, &contentType, &size, &attachment.HomeworkAttempt); err != nil {
 			return out, err
 		}
 		if attachment.Kind != "" {
@@ -426,7 +426,7 @@ type AssignmentCardsPage struct {
 const assignmentPageSize = 100
 const assignmentListFilter = assignmentListAccess + `
 	and ($5='' or a.status=$5 or ($5='open' and a.status in ('assigned','revision','overdue'))
-		or ($5='review' and a.status='submitted' and a.kind='text'))
+		or ($5='review' and a.status='submitted' and a.kind in ('text','file')))
 	and ($6='' or strpos(lower(a.title),lower($6))>0)`
 
 func validateAssignmentList(actor domain.User, offset int, filter, query string) error {
@@ -522,6 +522,13 @@ func (s *Store) searchAssignments(ctx context.Context, actor domain.User, offset
 }
 
 func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, studentID, title, subject, topic, body string, dueAt time.Time, maxScore int, files ...AssignmentFileInput) (domain.Assignment, error) {
+	return s.CreateLessonAssignment(ctx, actor, "", studentID, title, subject, topic, body, dueAt, maxScore, files...)
+}
+
+func (s *Store) CreateLessonAssignment(ctx context.Context, actor domain.User, lessonID, studentID, title, subject, topic, body string, dueAt time.Time, maxScore int, files ...AssignmentFileInput) (domain.Assignment, error) {
+	if lessonID != "" && (!platform.ValidUUID(lessonID) || actor.Role != domain.RoleTutor) {
+		return domain.Assignment{}, apperr.ErrBadRequest
+	}
 	if actor.Role != domain.RoleTutor && actor.Role != domain.RoleAdmin {
 		return domain.Assignment{}, apperr.ErrForbidden
 	}
@@ -549,12 +556,17 @@ func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, student
 	if err := lockActiveTeachingRelation(ctx, tx, actor.OrganizationID, actor.ID, studentID); err != nil {
 		return domain.Assignment{}, err
 	}
+	if lessonID != "" {
+		if err := markLessonHomeworkIssued(ctx, tx, actor, lessonID, studentID); err != nil {
+			return domain.Assignment{}, err
+		}
+	}
 	var item domain.Assignment
 	err = tx.QueryRow(ctx, `
-		insert into assignments (id, organization_id, tutor_id, student_id, title, subject, topic, body, status, due_at, max_score)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, 'assigned', $9, $10)
+		insert into assignments (id, organization_id, tutor_id, student_id, title, subject, topic, body, status, due_at, max_score,source_lesson_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, 'assigned', $9, $10,nullif($11::text,'')::uuid)
 		returning id::text, tutor_id::text, student_id::text, title, subject, topic, body, status, due_at, max_score, created_at
-	`, id, actor.OrganizationID, actor.ID, studentID, limit(title, 180), limit(subject, 80), limit(topic, 120), limit(body, 4000), dueAt, maxScore).Scan(&item.ID, &item.TutorID, &item.StudentID, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.CreatedAt)
+	`, id, actor.OrganizationID, actor.ID, studentID, limit(title, 180), limit(subject, 80), limit(topic, 120), limit(body, 4000), dueAt, maxScore, lessonID).Scan(&item.ID, &item.TutorID, &item.StudentID, &item.Title, &item.Subject, &item.Topic, &item.Body, &item.Status, &item.DueAt, &item.MaxScore, &item.CreatedAt)
 	if err != nil {
 		return domain.Assignment{}, err
 	}
@@ -571,6 +583,17 @@ func (s *Store) CreateAssignment(ctx context.Context, actor domain.User, student
 		return domain.Assignment{}, catalogError(err)
 	}
 	return s.getAssignmentForActor(ctx, actor, item.ID)
+}
+
+func markLessonHomeworkIssued(ctx context.Context, tx pgx.Tx, actor domain.User, lessonID, studentID string) error {
+	tag, err := tx.Exec(ctx, `update lessons set homework_sent_at=clock_timestamp(),homework_due_at=null,workflow_revision=workflow_revision+1 where id=$1 and organization_id=$2 and tutor_id=$3 and student_id=$4 and status='completed' and actual_finished_at is not null and homework_sent_at is null and not homework_skipped and exists(select from relations r where r.id=lessons.relation_id and r.status='active')`, lessonID, actor.OrganizationID, actor.ID, studentID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return apperr.ErrConflict
+	}
+	return nil
 }
 
 func (s *Store) SubmitAssignment(ctx context.Context, actor domain.User, assignmentID, answer string) (domain.Assignment, error) {

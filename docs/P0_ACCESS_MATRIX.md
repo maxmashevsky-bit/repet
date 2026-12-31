@@ -39,6 +39,11 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/api/v1/account/export-profile` | С | Свои записи по текущим ACL. Метаданные собственных чеков требуют подтверждённого сеанса оплаты |
 | core | GET | `/api/v1/assignments` | С | Преподаватель собственного назначения или связи. Ученику доступны задания по ACL после публикации |
 | core | GET | `/api/v1/assignments/{assignmentID}` | С | История текстового задания по ACL. Ученику задание доступно после публикации. Для связанных учебных материалов требуется активная связь |
+| core | GET | `/api/v1/assignments/{assignmentID}/file-homework` | С | Назначенный преподаватель и ученик с активной связью. Ключи только в итогах сданного теста. Черновики видны их авторам |
+| core | GET | `/api/v1/assignments/{assignmentID}/file-homework/files/{fileID}` | С | Назначенный преподаватель и ученик с активной связью. Вложения черновика сдачи доступны только ученику |
+| core | GET | `/api/v1/homework-templates` | С | Преподаватель читает только собственные варианты |
+| core | GET | `/api/v1/homework-templates/{templateID}` | С | Преподаватель читает версии только собственного варианта |
+| core | GET | `/api/v1/homework-templates/{templateID}/files/{fileID}` | С | Преподаватель скачивает или просматривает файл только собственного варианта |
 | core | GET | `/api/v1/assignments/{assignmentID}/files/{fileID}` | С | Участник собственного активного назначения и связи. Ученику вложения доступны после публикации задания |
 | core | GET | `/api/v1/assignments/{assignmentID}/learning-results` | С | Преподаватель собственного назначения или связи. Чтение доступно участникам по ACL |
 | core | GET | `/api/v1/auth/sessions` | С | Собственный аккаунт и разрешённые записи. Выдача роли — только по приглашению владельца |
@@ -70,8 +75,8 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/api/v1/family/links` | С | Участник семейной связи или преподаватель конкретной активной связи, с учётом состояния приглашения и авторства |
 | core | GET | `/api/v1/family/payments/pending` | Ф | Преподаватель своих активных связей |
 | core | GET | `/api/v1/family/payments/{paymentID}/receipt` | Ф | Преподаватель активной связи или родитель, отправивший чек, с действующим семейным доступом |
-| core | GET | `/api/v1/family/relations/{relationID}/payments` | Ф | Преподаватель активной связи или родитель со своим чеком и действующим семейным доступом |
-| core | GET | `/api/v1/family/students/{studentID}/billing` | Ф | Преподаватель активной связи или родитель с действующим семейным доступом |
+| core | GET | `/api/v1/family/relations/{relationID}/payments` | Ф | Плательщик видит свои чеки, преподаватель видит чеки активной связи |
+| core | GET | `/api/v1/family/students/{studentID}/billing` | Ф | Свой баланс ученика, преподаватель или подключённый родитель |
 | core | GET | `/api/v1/family/students/{studentID}/notes` | С | Участник семейной связи или преподаватель конкретной активной связи, с учётом состояния приглашения и авторства |
 | core | GET | `/api/v1/html-lessons` | С | Доступная публикация, назначение, собственная версия или явный grant |
 | core | GET | `/api/v1/html-lessons/{htmlID}` | С | Доступная публикация, назначение, собственная версия или явный grant |
@@ -110,11 +115,18 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/metrics` | О | Внутренняя сеть Compose |
 | core | GET | `/readyz` | О | Доступность PostgreSQL |
 | core | PATCH | `/api/v1/family/payments/{paymentID}` | Ф | Решение принимает только преподаватель активной связи |
+| core | PATCH | `/api/v1/family/relations/{relationID}/billing` | Ф | Настройки меняет преподаватель активной связи по актуальной версии |
 | core | PATCH | `/api/v1/lessons/{lessonID}/workflow` | С | Преподаватель активной собственной связи |
 | core | PATCH | `/api/v1/tutor-applications/{applicationID}` | С | Преподаватель и собственный либо отдельно разрешённый ресурс |
 | core | POST | `/api/v1/account/deletion-request` | С | Подтверждённый идемпотентный запрос от текущего аккаунта |
 | core | POST | `/api/v1/assignments` | С | Преподаватель собственного назначения или связи. Чтение доступно участникам по ACL |
 | core | POST | `/api/v1/assignments/material` | С | Преподаватель собственного назначения или связи. Чтение доступно участникам по ACL |
+| core | POST | `/api/v1/assignments/{assignmentID}/file-homework/draft` | С | Назначенный ученик с активной связью и актуальной ревизией |
+| core | POST | `/api/v1/assignments/{assignmentID}/file-homework/submit` | С | Назначенный ученик с активной связью и актуальной ревизией сдачи |
+| core | POST | `/api/v1/assignments/{assignmentID}/file-homework/report` | С | Назначенный преподаватель с активной связью и актуальной ревизией отчёта |
+| core | POST | `/api/v1/homework-templates/{templateID}` | С | Преподаватель создаёт или сохраняет новую версию собственного варианта |
+| core | POST | `/api/v1/homework-templates/{templateID}/copy` | С | Преподаватель копирует собственный вариант |
+| core | POST | `/api/v1/homework-templates/{templateID}/issue` | С | Преподаватель назначает собственный вариант ученикам с действующей связью |
 | core | POST | `/api/v1/assignments/{assignmentID}/grade` | С | Преподаватель своего назначения с активной связью. Администратор по ACL текстовых заданий с активной связью |
 | core | POST | `/api/v1/assignments/{assignmentID}/learning-attempt` | С | Ученик своего опубликованного назначения с активной связью |
 | core | POST | `/api/v1/assignments/{assignmentID}/repeat` | С | Преподаватель повторяет собственное интерактивное задание для ученика с активной связью |
@@ -158,7 +170,7 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | POST | `/api/v1/family/notes` | С | Участник семейной связи или преподаватель конкретной активной связи, с учётом состояния приглашения и авторства |
 | core | POST | `/api/v1/family/notes/{noteID}/withdraw` | С | Участник семейной связи или преподаватель конкретной активной связи, с учётом состояния приглашения и авторства |
 | core | POST | `/api/v1/family/billing/reauthenticate` | С | Повторная проверка пароля для финансовых операций в активном веб-сеансе |
-| core | POST | `/api/v1/family/relations/{relationID}/payments` | Ф | Родитель с действующим семейным разрешением и активная учебная связь |
+| core | POST | `/api/v1/family/relations/{relationID}/payments` | Ф | Родитель с активным доступом или сам ученик с разрешённой самооплатой |
 | core | POST | `/api/v1/family/students/{studentID}/requests` | С | Участник семейной связи или преподаватель конкретной активной связи, с учётом состояния приглашения и авторства |
 | core | POST | `/api/v1/html-lessons` | С | Право преподавателя на конкретный ресурс, версию или закрытые данные |
 | core | POST | `/api/v1/html-lessons/{htmlID}/archive` | С | Право преподавателя на конкретный ресурс, версию или закрытые данные |

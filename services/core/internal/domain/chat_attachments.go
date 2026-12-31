@@ -8,11 +8,12 @@ type ChatFile struct {
 }
 
 type ChatAttachment struct {
-	Kind      string    `json:"kind"`
-	ID        string    `json:"id,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	Available bool      `json:"available"`
-	File      *ChatFile `json:"file,omitempty"`
+	Kind            string    `json:"kind"`
+	ID              string    `json:"id,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	Available       bool      `json:"available"`
+	HomeworkAttempt int       `json:"homework_attempt,omitempty"`
+	File            *ChatFile `json:"file,omitempty"`
 }
 
 type MessageInput struct {

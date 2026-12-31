@@ -15,9 +15,27 @@ import (
 	"tutor-platform/services/core/internal/store"
 )
 
+func homeworkUpload(r *http.Request) bool {
+	path := r.URL.Path
+	return r.Method == http.MethodPost &&
+		(strings.HasPrefix(path, "/api/v1/homework-templates/") && strings.Count(path, "/") == 4 ||
+			strings.HasPrefix(path, "/api/v1/assignments/") && strings.HasSuffix(path, "/file-homework/draft"))
+}
+
+func assignmentUploadPayloadLimit(r *http.Request) int64 {
+	if homeworkUpload(r) || r.Method == http.MethodPost &&
+		strings.HasPrefix(r.URL.Path, "/api/v1/assignments/") && strings.HasSuffix(r.URL.Path, "/file-homework/report") {
+		return 2 << 20
+	}
+	if assignmentUpload(r) {
+		return 64 << 10
+	}
+	return 0
+}
+
 func assignmentUpload(r *http.Request) bool {
 	path := r.URL.Path
-	return r.Method == http.MethodPost && (path == "/api/v1/assignments" ||
+	return homeworkUpload(r) || r.Method == http.MethodPost && (path == "/api/v1/assignments" ||
 		strings.HasPrefix(path, "/api/v1/assignments/") && strings.HasSuffix(path, "/submit"))
 }
 
@@ -66,12 +84,12 @@ func decodeAssignmentRequest(r *http.Request, target any) ([]store.AssignmentFil
 		}
 		switch part.FormName() {
 		case "payload":
-			const limit = 64 << 10
+			limit := assignmentUploadPayloadLimit(r)
 			if payload != nil || part.FileName() != "" {
 				return nil, ErrBadRequest
 			}
 			payload, err = io.ReadAll(io.LimitReader(part, limit+1))
-			if err != nil || len(payload) > limit {
+			if err != nil || int64(len(payload)) > limit {
 				return nil, ErrBadRequest
 			}
 		case "files":
@@ -107,12 +125,20 @@ func (s *Server) downloadAssignmentFile(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, err)
 		return
 	}
+	writeAssignmentFile(w, file, data, false)
+}
+
+func writeAssignmentFile(w http.ResponseWriter, file domain.AssignmentFile, data []byte, inline bool) {
+	disposition := "attachment"
+	if inline {
+		disposition = "inline"
+	}
 	w.Header().Set("Content-Type", file.ContentType)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": file.Filename}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": file.Filename}))
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("Cache-Control", "private, no-store")
-	_, _ = w.Write(data) // #nosec G705 -- The response forces an attachment with nosniff and a sandbox CSP.
+	_, _ = w.Write(data) // #nosec G705 -- The response serves validated content with nosniff and a sandbox CSP.
 }

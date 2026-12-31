@@ -1,0 +1,44 @@
+.page { display: grid; gap: 18px; min-width: 0; }
+.heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.heading h1 { margin: 0 0 6px; overflow-wrap: anywhere; }
+.heading p { margin: 0; }
+.columns, .work { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: 18px; }
+.work { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stack { display: grid; gap: 14px; min-width: 0; align-content: start; }
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.spread { justify-content: space-between; }
+.counter { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px; align-items: stretch; }
+.counter button { padding-inline: 12px; }
+.counter input { text-align: center; font-weight: 700; min-width: 0; }
+.summary { padding: 20px; border-radius: 12px; }
+.summary p { margin: 0; }
+.total { font-size: 2.5rem; font-weight: 700; line-height: 1.1; }
+.numberMap { display: flex; flex-wrap: wrap; gap: 6px; }
+.numberMap button, .badge { display: inline-grid; place-items: center; border: 0; border-radius: 7px; color: #295943; background: #e9f1e9; min-width: 34px; min-height: 34px; padding: 4px 8px; font-weight: 700; }
+.numberMap .manual, .manual { color: #934621; background: #f9ece1; }
+.numberMap .selected { outline: 2px solid currentColor; outline-offset: 1px; }
+.list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 9px 10px; border: 1px solid #dfe6dd; border-radius: 8px; overflow-wrap: anywhere; }
+.row > :first-child { flex: 1 1 120px; }
+.row a, .row button { max-width: 100%; }
+.row p { margin: 0; white-space: pre-wrap; }
+.answerGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.answer { align-items: center; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px; }
+.answer input { min-width: 0; }
+.checkbox { display: flex; gap: 6px; align-items: center; width: fit-content; }
+.checkbox input { width: auto; margin: 0; }
+.mobileTabs { display: none; }
+.previewImage { width: 100%; height: auto; object-fit: contain; border-radius: 8px; }
+.note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.quizScore { font-size: 1.5rem; font-weight: 700; color: #295943; }
+.checks { margin: 0; padding: 0; border: 0; }
+.checks legend { margin-bottom: 6px; }
+@media (max-width: 760px) {
+  .columns, .work { grid-template-columns: minmax(0, 1fr); }
+  .mobileTabs { display: flex; }
+  .mobileHidden { display: none !important; }
+}
+@media (max-width: 360px) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+}

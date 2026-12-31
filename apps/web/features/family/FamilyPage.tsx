@@ -38,6 +38,7 @@ export function FamilyPage() {
     </section>}
     {tutor && <PendingPayments revision={revision} refresh={refresh}/>}
     {tutor && studentID && <FamilyBilling key={studentID} studentID={studentID} revision={revision}/>}
+    {!tutor && dashboard.user.role==="student" && dashboard.relations.length>0 && <FamilyBilling key={dashboard.user.id} studentID={dashboard.user.id} self revision={revision}/>}
     <FamilyLinks revision={revision} refresh={refresh}/>
     {dashboard.user.role === "student" && <section className="family-section">
       <h2>Доступ к моим результатам</h2><GuardianForm onCreated={refresh}/>

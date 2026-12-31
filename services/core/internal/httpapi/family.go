@@ -28,6 +28,7 @@ func (s *Server) familyRoutes(r chi.Router) {
 	r.Group(func(billing chi.Router) {
 		billing.Use(s.requireFamilyBillingSession)
 		billing.Get("/api/v1/family/students/{studentID}/billing", s.familyBilling)
+		billing.Patch("/api/v1/family/relations/{relationID}/billing", s.setBillingSettings)
 		billing.Get("/api/v1/family/relations/{relationID}/payments", s.familyPaymentHistory)
 		billing.Post("/api/v1/family/relations/{relationID}/payments", s.requestFamilyPayment)
 		billing.Get("/api/v1/family/payments/pending", s.pendingFamilyPayments)
@@ -225,7 +226,7 @@ func (s *Server) familyReport(w http.ResponseWriter, r *http.Request) {
 		section["summary"], section["topics"], section["timeline"] = out.Summary, out.Topics, out.Timeline
 	case domain.FamilyExams:
 		section["exams"] = out.Exams
-	case domain.FamilyLessons:
+	case domain.FamilyLessons, domain.FamilyNextLesson:
 		section["lessons"] = out.Lessons
 	case domain.FamilyAssignments:
 		section["assignments"] = out.Assignments

@@ -9,20 +9,28 @@ export type FamilyEvent={id:string;kind:"lesson"|"assignment"|"submitted"|"grade
 export type FamilyResult={id:string;lesson_title:string;prompt:string;status:"correct"|"incorrect"|"needs_review";attempts:number;created_at:string};
 export type FamilyReport={student:AnalyticsStudent;from:string;to:string;generated_at:string;summary:AnalyticsMetric;topics:CatalogPage<AnalyticsTopic>;timeline:AnalyticsDay[];exams:CatalogPage<AnalyticsExam>;lessons:CatalogPage<FamilyLesson>;assignments:CatalogPage<FamilyAssignment>;notes:CatalogPage<GuardianNote>;events:CatalogPage<FamilyEvent>;results:CatalogPage<FamilyResult>;unread:number};
 type FamilyHeader=Pick<FamilyReport,"student"|"from"|"to"|"generated_at"|"unread">;
-export type FamilySection="header"|"overview"|"exams"|"lessons"|"assignments"|"notes"|"events"|"results";
+export type FamilySection="next_lesson"|"header"|"overview"|"exams"|"lessons"|"assignments"|"notes"|"events"|"results";
 export type FamilySectionReport=FamilyHeader & Partial<Omit<FamilyReport,keyof FamilyHeader>>;
 export type FamilyQuery={from:string;to:string;topic_offset:number;exam_offset:number;lesson_offset:number;assignment_offset:number;note_offset:number;event_offset:number;result_offset:number};
-export type FamilyBillingAccount = {
+export type Reconciliation = {expected_balance?: number; expected_unpaid?: number; status: FamilyPaymentDecision; received_kopecks: number; credited_lessons: number; decision_reason: string; settle_count: number};
+export type BillingSettings = {self_payment: boolean; payment_instructions: string; billing_revision: number};
+export type FamilyBillingAccount = BillingSettings & {
+  remaining_kopecks: number; pending_kopecks: number; unpaid: number; debt_kopecks: number;
+  history: {lesson_id:string; kind:"paid"|"free"|"awaiting"; at:string; amount_kopecks:number}[];
+
   relation_id: string; tutor_name: string; price_kopecks: number | null;
   credited_lessons: number; used_lessons: number; balance: number; started_at: string | null;
 };
 export type FamilyPaymentDecision = "confirmed" | "rejected";
 export type FamilyPayment = {
+  declared_kopecks:number|null; received_kopecks:number|null; credited_lessons:number|null; decision_reason:string; settle_count:number;
+
   id: string; lessons: number; price_kopecks: number; status: "pending" | FamilyPaymentDecision;
   created_at: string; decided_at: string | null;
 };
-export type PendingFamilyPayment = FamilyPayment & {relation_id: string; student_name: string};
+export type PendingFamilyPayment = FamilyPayment & {relation_id: string; student_name: string; payer_name:string; unpaid:number; balance:number};
 type FamilyPaymentInput = {
+  declared_kopecks?: number;
   request_id: string; lessons: number; expected_price_kopecks: number; filename: string; receipt: string;
 };
 const post=(path:string,body:object={})=>request<unknown>(path,{method:"POST",body:JSON.stringify(body)});
@@ -66,6 +74,8 @@ export const familyApi={
    request<CatalogPage<PendingFamilyPayment>>(`${paymentsPath}/pending?offset=${offset}`, {signal}),
  submitPayment: (relationID: string, input: FamilyPaymentInput) => post(relationPaymentsPath(relationID), input),
  downloadReceipt,
- decidePayment: (id: string, status: FamilyPaymentDecision) =>
-   request<{status: FamilyPaymentDecision}>(`${paymentsPath}/${encodeURIComponent(id)}`, {method: "PATCH", body: JSON.stringify({status})})
+ setBillingSettings: (id: string, input: BillingSettings) =>
+   request<{saved:boolean}>(`/api/v1/family/relations/${encodeURIComponent(id)}/billing`, {method:"PATCH",body:JSON.stringify(input)}),
+ decidePayment: (id: string, input: Reconciliation) =>
+   request<{status: FamilyPaymentDecision}>(`${paymentsPath}/${encodeURIComponent(id)}`, {method: "PATCH", body: JSON.stringify(input)})
 };

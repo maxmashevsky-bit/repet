@@ -44,7 +44,7 @@ const notificationSections: WorkspaceSection[] = ["notifications"];
 function sectionsForRoute(pathname: string): WorkspaceSection[] {
   if (pathname === dashboardPath) return overviewSections;
   if (pathname === "/messages") return conversationSections;
-  if (pathname === "/tasks") return taskSections;
+  if (pathname === "/tasks" || pathname === "/tasks/homework") return taskSections;
   if (pathname === "/family") return familySections;
   if (pathname === "/calendar" || pathname === "/calendar/planner" ||
       /^\/tasks\/library\/(?:html|bank\/collections)\/[^/]+$/.test(pathname) && pathname !== "/tasks/library/html/import") return rosterSections;

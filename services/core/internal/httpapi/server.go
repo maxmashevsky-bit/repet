@@ -72,8 +72,11 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			limit := cfg.RequestBodyLimitByte
+			if assignmentUploadPayloadLimit(r) > limit {
+				limit = assignmentUploadPayloadLimit(r)
+			}
 			if multipartAssignment(r) {
-				limit = store.AssignmentFilesMaxBytes + (128 << 10)
+				limit = store.AssignmentFilesMaxBytes + assignmentUploadPayloadLimit(r) + (64 << 10)
 			}
 			if r.Method == http.MethodPost && r.URL.Path == "/api/v1/pdf-imports" {
 				limit = 7 << 20
@@ -149,6 +152,7 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 		api.Get("/api/v1/assignments", s.listAssignments)
 		api.Post("/api/v1/assignments", s.createAssignment)
 		s.materialAssignmentRoutes(api)
+		s.fileHomeworkRoutes(api)
 		api.Post("/api/v1/assignments/{assignmentID}/submit", s.submitAssignment)
 		api.Get("/api/v1/assignments/{assignmentID}/files/{fileID}", s.downloadAssignmentFile)
 		api.Post("/api/v1/assignments/{assignmentID}/grade", s.gradeAssignment)
@@ -613,6 +617,7 @@ func (s *Server) createAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		LessonID  string    `json:"source_lesson_id"`
 		StudentID string    `json:"student_id"`
 		Title     string    `json:"title"`
 		Subject   string    `json:"subject"`
@@ -626,7 +631,7 @@ func (s *Server) createAssignment(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	item, err := s.store.CreateAssignment(r.Context(), user, req.StudentID, req.Title, req.Subject, req.Topic, req.Body, req.DueAt, req.MaxScore, files...)
+	item, err := s.store.CreateLessonAssignment(r.Context(), user, req.LessonID, req.StudentID, req.Title, req.Subject, req.Topic, req.Body, req.DueAt, req.MaxScore, files...)
 	if err != nil {
 		WriteError(w, err)
 		return

@@ -59,9 +59,9 @@ type learningNotificationJob struct {
 }
 
 type learningNotificationDelivery struct {
-	entityID, studentID, timezone, role string
-	chatID                              int64
-	scheduledFor, targetAt              time.Time
+	entityID, studentID, timezone, role, messageKind string
+	chatID                                           int64
+	scheduledFor, targetAt                           time.Time
 }
 
 // Both expansion and the last read before sending use the same authorization query.
@@ -72,14 +72,16 @@ const learningNotificationAudience = `
 	from (
 		select a.organization_id, a.student_id, a.tutor_id, a.due_at as target_at
 		from assignments a where a.id=e.entity_id
-		  and e.kind in ('assignment_assigned','assignment_due','assignment_submitted','assignment_revision','assignment_graded')
+		  and e.kind in ('assignment_assigned','assignment_due','assignment_overdue','assignment_submitted','assignment_revision','assignment_graded')
 		  and a.status not in ('draft','archived')
 		  and (e.kind<>'assignment_due' or (a.learning_telegram_version=e.version and a.due_at=e.scheduled_for
 		      and a.status in ('assigned','revision') and a.due_at>statement_timestamp()))
+		  and (e.kind<>'assignment_overdue' or (a.learning_telegram_version=e.version and a.status in ('assigned','revision','overdue') and a.due_at<=statement_timestamp()))
 		union all
 		select l.organization_id, l.student_id, l.tutor_id, l.starts_at
 		from lessons l where l.id=e.entity_id and l.learning_telegram_version=e.version
-		  and ((e.kind='lesson_cancelled' and l.status='cancelled')
+		  and ((e.kind='payment_due' and repet_needs_payment(l.id,statement_timestamp()))
+          or (e.kind='lesson_cancelled' and l.status='cancelled')
 		    or (e.kind='lesson_rescheduled' and l.status='scheduled')
 		    or (e.kind='lesson_reminder' and l.status='scheduled' and l.actual_started_at is null
 		        and l.starts_at=e.scheduled_for and l.starts_at>statement_timestamp()))
@@ -87,17 +89,32 @@ const learningNotificationAudience = `
 		select payment_relation.organization_id, payment_relation.student_id, payment_relation.tutor_id, p.created_at
 		from family_lesson_payments p join relations payment_relation on payment_relation.id=p.relation_id
 		where e.kind='family_payment_requested' and p.id=e.entity_id and p.status='pending'
+        union all
+        select l.organization_id,l.student_id,l.tutor_id,coalesce(l.actual_finished_at,l.actual_started_at)
+        from lessons l join relations lr on lr.id=l.relation_id and lr.status='active'
+        where l.id=e.entity_id and (
+           (e.kind='lesson_started' and l.actual_started_at is not null and l.status='scheduled')
+           or (e.kind in ('lesson_finished','balance_last','balance_empty','lesson_unpaid') and l.status='completed'))
+        union all
+        select pr.organization_id,pr.student_id,pr.tutor_id,p.decided_at
+        from family_lesson_payments p join relations pr on pr.id=p.relation_id and pr.status='active'
+        where p.id=e.entity_id and e.kind in ('payment_confirmed','payment_rejected') and e.kind='payment_'||p.status
 	) target
 	join relations r on r.organization_id=target.organization_id and r.tutor_id=target.tutor_id
 	                and r.student_id=target.student_id and r.status='active'
 	cross join lateral (
-		select target.student_id as id, 'student' as role where e.kind not in ('assignment_submitted','family_payment_requested')
+		select target.student_id as id, 'student' as role where e.kind not in ('assignment_submitted','family_payment_requested','lesson_started')
+ and (e.kind<>'payment_due' or r.self_payment)
+ and (e.kind not in ('payment_confirmed','payment_rejected') or exists(select from family_lesson_payments fp where fp.id=e.entity_id and fp.guardian_id=target.student_id))
 		union all
 		select target.tutor_id, 'tutor' where e.kind in ('assignment_submitted','lesson_reminder','lesson_rescheduled','lesson_cancelled','family_payment_requested')
 		union all
 		select distinct g.guardian_id, 'guardian' from guardian_links g
 		where g.organization_id=target.organization_id and g.student_id=target.student_id and g.status='active'
-		  and e.kind in ('assignment_graded','lesson_reminder','lesson_rescheduled','lesson_cancelled')
+		  and (e.kind in ('payment_due','assignment_graded','lesson_reminder','lesson_rescheduled','lesson_cancelled','lesson_started','lesson_finished','balance_last','balance_empty','lesson_unpaid','payment_confirmed','payment_rejected')
+			or (e.kind in ('assignment_assigned','assignment_due','assignment_overdue','assignment_submitted','assignment_revision')
+				and exists(select from file_homework h where h.assignment_id=e.entity_id)))
+ and (e.kind not in ('payment_confirmed','payment_rejected') or exists(select from family_lesson_payments fp where fp.id=e.entity_id and fp.guardian_id=g.guardian_id))
 		  and (e.timing<>'immediate' or g.accepted_at<=e.occurred_at)
 		  and exists(select 1 from users child where child.id=target.student_id and child.role='student')
 	) participant
@@ -110,11 +127,12 @@ const learningNotificationAudience = `
 		when 'assignment_graded' then coalesce(pref.reviews,true)
 		when 'assignment_assigned' then coalesce(pref.assignments,true)
 		when 'assignment_due' then coalesce(pref.assignments,true)
+		when 'assignment_overdue' then coalesce(pref.assignments,true)
 		when 'assignment_revision' then coalesce(pref.assignments,true)
 		when 'family_payment_requested' then true
 		else coalesce(pref.lessons,true)
 	end
-	and (e.timing<>'immediate' or (connection.connected_at<=e.occurred_at and e.scheduled_for>statement_timestamp()-interval '1 day'))`
+ and (e.timing<>'immediate' or (connection.connected_at<=e.occurred_at and e.scheduled_for>statement_timestamp()-interval '1 day'))`
 
 // Prioritize the participant's own calendar if they also have family access to the same lesson.
 const learningNotificationAudienceOrder = ` order by u.id,(participant.role='guardian')`
@@ -169,13 +187,18 @@ func (q learningNotificationQueue) prepare(ctx context.Context, job learningNoti
 	var blockedUntil *time.Time
 	err := q.db.QueryRow(ctx, q.sql.Replace(`
 		select e.entity_id::text,coalesce(recipient.student_id::text,''),coalesce(recipient.role,''),
+               -- Always deliver completion. Suppress only the obsolete top-up text.
+               case when (e.kind not in ('balance_last','balance_empty','lesson_unpaid') or exists(
+ select from lessons ll cross join lateral repet_balance(ll.relation_id) b where ll.id=e.entity_id and b.pending=0
+ and ((e.kind='balance_last' and b.credited-b.used=1) or (e.kind='balance_empty' and b.credited=b.used) or
+ (e.kind='lesson_unpaid' and exists(select from lesson_billing_entries where lesson_id=ll.id and kind='awaiting'))))) then e.kind else 'lesson_finished' end,
 		       coalesce(recipient.timezone,''),coalesce(recipient.chat_id,0),d.scheduled_for,
 		       coalesce(recipient.target_at,e.scheduled_for),
 		       (select blocked_until from notification_queue_cooldown where blocked_until>statement_timestamp())
 		from notification_queue_deliveries d join learning_telegram_events e on e.id=d.event_id
 		left join lateral (`+learningNotificationAudience+` and u.id=d.recipient_id and connection.connected_at=d.connected_at`+learningNotificationAudienceOrder+`) recipient on true
 		where d.id=$1 and d.attempt=$2 and d.state='leased' and d.available_at>statement_timestamp()`), job.id, job.attempt).
-		Scan(&delivery.entityID, &delivery.studentID, &delivery.role, &delivery.timezone, &delivery.chatID, &delivery.scheduledFor, &delivery.targetAt, &blockedUntil)
+		Scan(&delivery.entityID, &delivery.studentID, &delivery.role, &delivery.messageKind, &delivery.timezone, &delivery.chatID, &delivery.scheduledFor, &delivery.targetAt, &blockedUntil)
 	return delivery, blockedUntil, err
 }
 
@@ -226,7 +249,7 @@ func (q learningNotificationQueue) deliver(ctx context.Context, log *slog.Logger
 			where id=$1 and attempt=$2 and state='leased'`), job.id, job.attempt, *blockedUntil)
 		return err
 	default:
-		message, button, path := delivery.message(job.kind)
+		message, button, path := delivery.message(delivery.messageKind)
 		sendCtx, cancel := context.WithTimeout(ctx, learningTelegramSendLimit)
 		err = sender(sendCtx, delivery.chatID, job.id, message, button, site+path)
 		cancel()
@@ -307,11 +330,43 @@ func (d learningNotificationDelivery) message(kind string) (message, button, pat
 		calendar = family + "?" + url.Values{"view": {"lessons"}, "lesson": {d.entityID}}.Encode()
 	}
 	switch kind {
+	case "payment_due":
+		path := "/family#billing"
+		if d.role == "guardian" {
+			path = "/family/" + d.studentID + "?view=billing"
+		}
+		return "Занятие " + when + " пока не оплачено.", "Открыть баланс", path
+	case "payment_confirmed", "payment_rejected":
+		path := "/family#billing"
+		if d.role == "guardian" {
+			path = "/family/" + d.studentID + "?view=billing"
+		}
+		msg := "Перевод подтверждён. Баланс обновлён."
+		if kind == "payment_rejected" {
+			msg = "Оплата отклонена. Подробности в кабинете."
+		}
+		return msg, "Посмотреть оплату", path
+	case "lesson_started":
+		return "Занятие началось " + when + ".", "К занятию", calendar
+	case "lesson_finished":
+		return "Занятие завершено " + when + ".", "К занятию", calendar
+	case "balance_last", "balance_empty", "lesson_unpaid":
+		path := "/family#billing"
+		if d.role == "guardian" {
+			path = "/family/" + d.studentID + "?view=billing"
+		}
+		msg := map[string]string{"balance_last": "Осталось одно оплаченное занятие.", "balance_empty": "Оплаченные занятия закончились.", "lesson_unpaid": "Урок ожидает оплаты."}
+		return "Занятие завершено. " + msg[kind], "Проверить баланс", path
 	case "assignment_assigned":
 		return "В «Репете» появилось новое задание.", "Открыть задание", assignment
 	case "assignment_due":
 		return "Срок сдачи задания — " + when + ".", "Открыть задание", assignment
+	case "assignment_overdue":
+		return "Срок сдачи задания прошёл.", "Открыть задание", assignment
 	case "assignment_submitted":
+		if d.role == "guardian" {
+			return "Работа отправлена преподавателю.", "Посмотреть статус", assignment
+		}
 		return "В «Репете» появилась работа на проверку.", "Проверить работу", assignment
 	case "assignment_revision":
 		return "Преподаватель вернул работу на доработку. Откройте задание, чтобы прочитать комментарий.", "Открыть задание", assignment

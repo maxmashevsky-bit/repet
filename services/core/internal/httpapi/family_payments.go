@@ -100,14 +100,28 @@ func (s *Server) decideFamilyPayment(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	var input struct {
-		Status string `json:"status"`
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	var input domain.PaymentDecision
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := decodeJSON(r, &input); err != nil {
 		WriteError(w, err)
 		return
 	}
-	err = s.store.DecideFamilyPayment(r.Context(), actor, chi.URLParam(r, "paymentID"), input.Status)
+	err = s.store.ReconcilePayment(r.Context(), actor, chi.URLParam(r, "paymentID"), input)
 	catalogRespond(w, http.StatusOK, map[string]string{"status": input.Status}, err)
+}
+
+func (s *Server) setBillingSettings(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var input domain.BillingSettings
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err = decodeJSON(r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	err = s.store.SetBillingSettings(r.Context(), actor, chi.URLParam(r, "relationID"), input)
+	catalogRespond(w, http.StatusOK, map[string]bool{"saved": err == nil}, err)
 }
