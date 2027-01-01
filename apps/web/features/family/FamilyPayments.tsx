@@ -223,14 +223,22 @@ function RefundButton({payment, refresh}: {payment: FamilyPayment; refresh: () =
   </>;
 }
 
-export function RefundRequests({revision, refresh}: {revision: number; refresh: () => void}) {
+function RefundRequests({revision, refresh}: {revision: number; refresh: () => void}) {
   const [offset, setOffset] = useState(0);
   const load = useCallback((signal: AbortSignal) => familyApi.refundRequests(offset, signal), [offset]);
   const result = usePaymentData(load, revision);
-  return <section className="family-section" id="refund-requests" tabIndex={-1} aria-labelledby="refund-requests-title">
+  const section = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (location.hash !== "#refund-requests" && new URLSearchParams(location.search).get("view") !== "refunds") return;
+    section.current?.focus({preventScroll:true});
+    section.current?.scrollIntoView({block:"start"});
+  }, []);
+
+  return <section ref={section} className="family-section" id="refund-requests" tabIndex={-1} aria-labelledby="refund-requests-title">
     <header><h2 id="refund-requests-title">Запросы на возврат</h2><button className="secondary" type="button" onClick={refresh}>Обновить</button></header>
     {!result && <p role="status">Загружаем запросы…</p>}
-    {result?.error ? <PaymentAccessError error={result.error} retry={refresh}/> : null}
+    {result?.error ? <FamilyError error={result.error} retry={refresh}/> : null}
     {result?.data && <>
       {result.data.items.length ? <div className="family-rows">{result.data.items.map(item => <article key={item.payment_id}>
         <div><h3>{item.student_name}</h3><p>Плательщик — {item.payer_name}</p><time dateTime={item.created_at}>{familyDate(item.created_at)}</time></div>
@@ -433,7 +441,7 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
     }
   }
 
-  return <section className="family-section" id="payment-queue" tabIndex={-1} aria-labelledby="payment-queue-heading">
+  return <><section className="family-section" id="payment-queue" tabIndex={-1} aria-labelledby="payment-queue-heading">
     <header><h2 id="payment-queue-heading">Чеки на проверку</h2><button type="button" className="secondary" onClick={refresh}>Обновить</button></header>
     {message ? <p role="status">{message}</p> : null}
     {!result ? <p role="status">Загружаем чеки…</p> : null}
@@ -466,7 +474,9 @@ export function PendingPayments({revision, refresh}: {revision: number; refresh:
         </section>
       </div>
     </EditorDialog>}
-  </section>;
+  </section>
+  {result?.data && <RefundRequests revision={revision} refresh={refresh}/>}
+  </>;
 }
 
 function ReceiptImage({blob}: {blob: Blob}) {
