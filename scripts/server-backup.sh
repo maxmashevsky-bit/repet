@@ -49,13 +49,19 @@ running="$(dc ps --status running --services)"
 was_running api || { echo 'API must be running before backup' >&2; exit 1; }
 mkdir "$partial"
 partial_created=1
+interrupted_at="$(date -u +%s)"
 stopped=1
 dc stop proxy web api
 dc run --rm --no-deps -T db-backup-client pg_dump -d repet --format=custom --no-owner --no-acl > "$partial/database.dump"
-dc run --rm --no-deps -T --entrypoint tar api -C /private -czf - objects > "$partial/objects.tar.gz"
+dc run --rm --no-deps -T --entrypoint tar api -C /private -cf - objects > "$partial/objects.tar"
 # The snapshots are immutable now; resume traffic before re-reading them for validation.
 start_original
 stopped=0
+resumed_at="$(date -u +%s)"
+printf 'Backup write interruption: %s seconds\n' "$((resumed_at - interrupted_at))" >&2
+# Compress the immutable archive while the original services are available.
+gzip -c "$partial/objects.tar" > "$partial/objects.tar.gz"
+rm "$partial/objects.tar"
 db_bytes="$(wc -c < "$partial/database.dump")"
 { cat "$signing_key" "$partial/database.dump" "$partial/objects.tar.gz" && : > "$lock/stream-ok"; } |
   dc run --rm --no-deps -T --entrypoint /app/backup-tool api manifest --key-stdin --database-bytes "$((db_bytes + 0))" > "$partial/manifest.json"

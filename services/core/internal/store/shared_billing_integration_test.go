@@ -121,6 +121,25 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 	before := lesson()
 	finish(before, "awaiting", price, start(before))
 	check(0, 0, 1)
+	another := lesson()
+	anotherWorkflow := start(another)
+	amount := int64(price)
+	if _, err := st.ChangeLessonWorkflow(ctx, tutor, another, domain.LessonWorkflowInput{
+		Action: "finish", ExpectedBalance: &anotherWorkflow.Balance, Revision: &anotherWorkflow.Revision,
+		ExpectedKind: "awaiting", ExpectedAmount: &amount,
+	}); !errors.Is(err, apperr.ErrLessonDebtLimit) {
+		t.Fatalf("second debt was accepted: %v", err)
+	}
+	for _, age := range []time.Duration{25 * time.Hour, 25 * time.Hour, 73 * time.Hour} {
+		_, err := st.db.Exec(ctx, debtReminderSQL, time.Now().Add(age))
+		must(err)
+	}
+	var reminders int
+	must(st.db.QueryRow(ctx, `select count(*) from notifications where user_id in ($1,$2)
+		and idempotency_key like 'debt_reminder:'||$3::text||':%'`, student.ID, parent.ID, before).Scan(&reminders))
+	if reminders != 4 {
+		t.Fatalf("want two reminders per participant, got %d", reminders)
+	}
 	r := request(4)
 	if _, err := st.RequestFamilyPayment(ctx, student, relationID, r); err == nil {
 		t.Fatal("self-pay before enable")
@@ -160,6 +179,36 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 	must(<-results)
 	must(<-results)
 	must(st.ReconcilePayment(ctx, tutor, payment, decision))
+	for i := 0; i < 2; i++ {
+		must(st.RequestRefund(ctx, parent, payment))
+	}
+	if err := st.RequestRefund(ctx, student, payment); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("another family member requested refund: %v", err)
+	}
+	refunds, err := st.ListRefundRequests(ctx, tutor, 0)
+	must(err)
+	if len(refunds.Items) != 1 || refunds.Items[0].PaymentID != payment {
+		t.Fatal("refund not delivered to the tutor once", refunds)
+	}
+	outside, err := st.ListRefundRequests(ctx, otherTutor, 0)
+	must(err)
+	if len(outside.Items) != 0 {
+		t.Fatal("refund visible to another tutor")
+	}
+	var notices int
+	must(st.db.QueryRow(ctx, `select count(*) from notifications where user_id=$1 and idempotency_key=$2`,
+		tutor.ID, "family.refund:"+payment).Scan(&notices))
+	if notices != 1 {
+		t.Fatalf("want one refund inbox notification, got %d", notices)
+	}
+	_, err = st.db.Exec(ctx, debtReminderSQL, time.Now().Add(145*time.Hour))
+	must(err)
+	must(st.db.QueryRow(ctx, `select count(*) from notifications where user_id in ($1,$2)
+		and idempotency_key like 'debt_reminder:'||$3::text||':%'`, student.ID, parent.ID, before).Scan(&reminders))
+	if reminders != 4 {
+		t.Fatalf("reminder after payment: %d", reminders)
+	}
+
 	decision.Credited = 2
 	if st.ReconcilePayment(ctx, tutor, payment, decision) == nil {
 		t.Fatal("changed replay accepted")
@@ -212,7 +261,7 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 	check(0, 0, 0)
 	var count int
 	must(st.db.QueryRow(ctx, `select count(*) from notifications where user_id=$1 and title in ('Занятие началось','Занятие завершено')`, parent.ID).Scan(&count))
-	if count != 15 {
+	if count != 16 {
 		t.Fatalf("unexpected parent notices: %d", count)
 	}
 

@@ -13,3 +13,10 @@ alter default privileges for role repet_migrate in schema public grant select on
 select 'revoke insert,update,delete on table public.schema_migrations from repet_runtime'
 where to_regclass('public.schema_migrations') is not null
 \gexec
+
+select 'revoke insert,update,delete on table public.guardian_chat_grants from repet_runtime'
+where to_regclass('public.guardian_chat_grants') is not null
+\gexec
+select 'grant update(revoked_at) on table public.guardian_chat_grants to repet_runtime'
+where to_regclass('public.guardian_chat_grants') is not null
+\gexec

@@ -94,7 +94,10 @@ const learningNotificationAudience = `
         from lessons l join relations lr on lr.id=l.relation_id and lr.status='active'
         where l.id=e.entity_id and (
            (e.kind='lesson_started' and l.actual_started_at is not null and l.status='scheduled')
-           or (e.kind in ('lesson_finished','balance_last','balance_empty','lesson_unpaid') and l.status='completed'))
+           or (e.kind in ('lesson_finished','balance_last','balance_empty','lesson_unpaid') and l.status='completed')
+           or (e.kind='lesson_debt_reminder' and l.status='completed'
+             and exists(select from lesson_billing_entries debit where debit.lesson_id=l.id and debit.kind='awaiting')
+             and not exists(select from family_lesson_payments p where p.relation_id=lr.id and p.status='pending')))
         union all
         select pr.organization_id,pr.student_id,pr.tutor_id,p.decided_at
         from family_lesson_payments p join relations pr on pr.id=p.relation_id and pr.status='active'
@@ -111,7 +114,7 @@ const learningNotificationAudience = `
 		union all
 		select distinct g.guardian_id, 'guardian' from guardian_links g
 		where g.organization_id=target.organization_id and g.student_id=target.student_id and g.status='active'
-		  and (e.kind in ('payment_due','assignment_graded','lesson_reminder','lesson_rescheduled','lesson_cancelled','lesson_started','lesson_finished','balance_last','balance_empty','lesson_unpaid','payment_confirmed','payment_rejected')
+		  and (e.kind in ('payment_due','assignment_graded','lesson_reminder','lesson_rescheduled','lesson_cancelled','lesson_started','lesson_finished','balance_last','balance_empty','lesson_unpaid','lesson_debt_reminder','payment_confirmed','payment_rejected')
 			or (e.kind in ('assignment_assigned','assignment_due','assignment_overdue','assignment_submitted','assignment_revision')
 				and exists(select from file_homework h where h.assignment_id=e.entity_id)))
  and (e.kind not in ('payment_confirmed','payment_rejected') or exists(select from family_lesson_payments fp where fp.id=e.entity_id and fp.guardian_id=g.guardian_id))
@@ -336,6 +339,12 @@ func (d learningNotificationDelivery) message(kind string) (message, button, pat
 			path = "/family/" + d.studentID + "?view=billing"
 		}
 		return "Занятие " + when + " пока не оплачено.", "Открыть баланс", path
+	case "lesson_debt_reminder":
+		path := "/family#billing"
+		if d.role == "guardian" {
+			path = "/family/" + d.studentID + "?view=billing"
+		}
+		return "Проведённое занятие ожидает оплаты.", "Открыть баланс", path
 	case "payment_confirmed", "payment_rejected":
 		path := "/family#billing"
 		if d.role == "guardian" {

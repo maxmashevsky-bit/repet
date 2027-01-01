@@ -36,7 +36,7 @@ func TestReleaseLessonHomeworkActions(t *testing.T) {
 	now := time.Now().UTC()
 	w := domain.LessonWorkflow{Status: "completed", FinishedAt: &now}
 	change := func(action string) (domain.LessonWorkflow, error) {
-		return advanceLessonWorkflow(w, domain.LessonWorkflowInput{Revision: &w.Revision, Action: action}, now)
+		return w.Advance(domain.LessonWorkflowInput{Revision: &w.Revision, Action: action}, now)
 	}
 	later, err := change("homework_later")
 	if err != nil || later.HomeworkDueAt == nil || !later.HomeworkDueAt.Equal(now.Add(30*time.Minute)) {

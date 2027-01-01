@@ -175,6 +175,7 @@ for service in $running; do
   case "$service" in api|web|proxy) printf 'was_running=%s\n' "$service" >> "$journal";; esac
 done
 printf 'prepared=true\n' >> "$journal"
+cutover_at="$(date -u +%s)"
 maintenance=1
 dc stop proxy web api
 if [ -n "$deletion_ledger" ]; then
@@ -207,4 +208,6 @@ if ! printf 'activated=true\n' >> "$journal"; then
   echo "Restore is active, but the final journal entry failed: $journal" >&2
   exit 1
 fi
+resumed_at="$(date -u +%s)"
+printf 'Restore cutover: %s seconds\n' "$((resumed_at - cutover_at))" >&2
 printf 'Restore activated. Previous database: %s; previous files: %s.\nKeep both until login, private downloads and counts are checked. Journal: %s\n' "$old_db" "$old_dir" "$journal"

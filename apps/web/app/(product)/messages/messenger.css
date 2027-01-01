@@ -478,3 +478,4 @@
 .chat-image-full { display: grid; place-items: center; min-height: 55px; }
 .chat-image-full img { display: block; max-width: 100%; max-height: 69dvh; object-fit: contain; }
 .messages-layout .chat-selected-attachment { flex-wrap: wrap; }
+.messages-layout .chat-reminder { margin-top: 5px; }

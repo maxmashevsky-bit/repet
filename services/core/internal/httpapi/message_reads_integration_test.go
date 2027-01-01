@@ -442,6 +442,31 @@ func TestMessageReadsPostgres(t *testing.T) {
 	if len(updates.Messages) != 0 {
 		t.Fatal("new family grant inherited previous messages")
 	}
+	// The first message is past five search windows; a window without a hit
+	// still returns a cursor, and jumping uses the server sequence rather than offsets.
+	if _, err := pool.Exec(t.Context(), `insert into messages(id,organization_id,conversation_id,author_id,body,idempotency_key)
+		select gen_random_uuid(),$1,$2,$3,'Long history fixture',gen_random_uuid()::text from generate_series(1,5000)`,
+		tutor.OrganizationID, conv, tutor.ID); err != nil {
+		t.Fatal(err)
+	}
+	found = store.ChatSearchResult{}
+	for i, cursor := 0, int64(0); ; i++ {
+		if i >= 7 {
+			t.Fatal("search cursor did not reach old history")
+		}
+		call(studentSession, "POST", path+"/search", map[string]any{"text": "Hello", "before_sequence": cursor}, "", 200, &found)
+		if len(found.Messages) > 0 {
+			if len(found.Messages) != 1 || found.Messages[0].ID != first.ID {
+				t.Fatal("history search returned the wrong message", found)
+			}
+			break
+		}
+		if found.Before == 0 || (cursor > 0 && found.Before >= cursor) {
+			t.Fatal("non-monotone search cursor", found.Before, cursor)
+		}
+		cursor = found.Before
+		found = store.ChatSearchResult{}
+	}
 	endPath := "/api/v1/relations/" + relation.ID + "/end"
 	call(peerSession, "POST", endPath, nil, "", 404, nil)
 	call(adminSession, "POST", endPath, nil, "", 403, nil)

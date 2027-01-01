@@ -150,6 +150,9 @@ denied() {
   fi
   grep -q '42501' "$root/denied.log"
 }
+denied repet_runtime "insert into guardian_chat_grants default values"
+PGUSER=repet_runtime sql -c "select id from guardian_chat_grants for share" > /dev/null
+
 denied repet_runtime 'alter table unrelated.canary add column extra text'
 denied repet_runtime 'create table public.canary(value text)'
 denied repet_runtime 'delete from schema_migrations'

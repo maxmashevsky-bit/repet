@@ -32,6 +32,8 @@ func (s *Server) familyRoutes(r chi.Router) {
 		billing.Get("/api/v1/family/relations/{relationID}/payments", s.familyPaymentHistory)
 		billing.Post("/api/v1/family/relations/{relationID}/payments", s.requestFamilyPayment)
 		billing.Get("/api/v1/family/payments/pending", s.pendingFamilyPayments)
+		billing.Get("/api/v1/family/refund-requests", s.listRefundRequests)
+		billing.Post("/api/v1/family/payments/{paymentID}/refund-request", s.requestRefund)
 		billing.Get("/api/v1/family/payments/{paymentID}/receipt", s.familyPaymentReceipt)
 		billing.Patch("/api/v1/family/payments/{paymentID}", s.decideFamilyPayment)
 	})

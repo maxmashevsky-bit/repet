@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Exercise } from "../../shared/api/catalog";
 import type { ExerciseAnswer, ExerciseAttempt } from "../../shared/api/exercises";
@@ -75,7 +76,7 @@ function ExerciseSession({ exercise, submit, initialAttempt, draftContext, index
   return <section className={`engine-exercise engine-${state}`} aria-labelledby={titleID} data-exercise-kind={exercise.kind} onKeyDown={(event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "text") { event.preventDefault(); void check(); } }}>
     <div className="material-exercise-caption"><h3 id={titleID}>{index !== undefined ? `Упражнение ${index + 1}` : "Упражнение"}</h3><span>{entry.label}</span></div>
     <p className="engine-prompt">{exercise.prompt}</p>
-    {exercise.media?.map(media=><figure className="exercise-media" key={media.asset_id}>{/* Private, authenticated images cannot use the public Next image optimizer. */}<img src={`/api/v1/pdf-assets/${encodeURIComponent(media.asset_id)}`} alt={media.alt} loading="lazy" /><figcaption>{media.alt}</figcaption></figure>)}
+    {exercise.media?.map(media=><figure className="exercise-media" key={media.asset_id}><Image unoptimized width={600} height={420} style={{width:"auto",height:"auto"}} src={`/api/v1/pdf-assets/${encodeURIComponent(media.asset_id)}`} alt={media.alt} loading="lazy" /><figcaption>{media.alt}</figcaption></figure>)}
     <Input exercise={exercise} value={answer} onChange={change} disabled={disabled || !submit || !draft.ready || state === "checking"} errorID={errorID} invalid={Boolean(error)} />
     {error ? <p className="engine-error" id={errorID} role="alert">{error}</p> : null}
     {draft.warning ? <p className="engine-error">{draft.warning}</p> : null}

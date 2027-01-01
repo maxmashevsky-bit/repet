@@ -24,10 +24,7 @@ import (
 const AssignmentFilesMaxBytes = 5 << 20
 const AssignmentFilesMaxCount = 5
 
-type AssignmentFileInput struct {
-	Filename string
-	Data     []byte
-}
+type AssignmentFileInput = domain.AssignmentFileInput
 
 type assignmentPDFValidator interface {
 	Validate(context.Context, []byte) error

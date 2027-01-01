@@ -48,6 +48,11 @@ type ConversationMessages struct {
 	References       []MessageReferenceUpdate `json:"references,omitempty"`
 }
 
+type AssignmentFileInput struct {
+	Filename string
+	Data     []byte
+}
+
 type AssignmentFile struct {
 	ID           string `json:"id"`
 	Filename     string `json:"filename"`

@@ -181,7 +181,13 @@ export function AccountMessages() {
   const context = conversation && <ConversationContext key={conversation.id} id={conversation.id}
     name={nameOf(conversation)} role={contactRole} timezone={timezone} teacher={teacher}
     family={conversation.guardian_id ? { student: conversation.student_id, isGuardian: conversation.guardian_id === accountID } : undefined}
-    onClose={overlay ? () => setDrawerID(undefined) : undefined} />;
+    onClose={overlay ? () => setDrawerID(undefined) : undefined}
+    onRemind={text => {
+      setDrafts(previous => ({
+        ...previous, [conversation.id]: [previous[conversation.id]?.trimEnd(), text].filter(Boolean).join("\n\n").slice(0, 4000),
+      }));
+      setDrawerID(undefined);
+    }} />;
 
   return (
     <section className={`messages-layout${!overlay && contextOpen && conversation ? " with-context" : ""}${showThread ? " mobile-thread-open" : ""}`}>

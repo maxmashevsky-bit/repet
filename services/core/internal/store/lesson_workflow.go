@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,74 +51,14 @@ func (s *Store) GetLessonWorkflow(ctx context.Context, actor domain.User, lesson
 	return w, err
 }
 
-func advanceLessonWorkflow(current domain.LessonWorkflow, input domain.LessonWorkflowInput, now time.Time) (domain.LessonWorkflow, error) {
-	if input.Revision == nil || *input.Revision < 0 || (input.Action != "topic" && input.Topic != "") ||
-		(input.Action != "reschedule" && (input.StartsAt != nil || input.EndsAt != nil)) {
-		return current, apperr.ErrBadRequest
-	}
-	if current.Revision != *input.Revision {
-		return current, apperr.ErrConflict
-	}
-	switch input.Action {
-	case "start":
-		if current.Status != "scheduled" || current.StartedAt != nil {
-			return current, apperr.ErrInvalidState
-		}
-		current.StartedAt = &now
-	case "finish":
-		if current.Status != "scheduled" || current.StartedAt == nil {
-			return current, apperr.ErrInvalidState
-		}
-		current.Status = "completed"
-		current.FinishedAt = &now
-		due := now.Add(3 * time.Hour)
-		current.HomeworkDueAt = &due
-	case "reschedule", "cancel":
-		if current.Status != "scheduled" || current.StartedAt != nil {
-			return current, apperr.ErrInvalidState
-		}
-		if input.Action == "cancel" {
-			current.Status = "cancelled"
-		} else {
-			if input.StartsAt == nil || input.EndsAt == nil || !input.StartsAt.After(now) || !input.EndsAt.After(*input.StartsAt) {
-				return current, apperr.ErrBadRequest
-			}
-			current.ScheduledStartAt, current.ScheduledEndAt = *input.StartsAt, *input.EndsAt
-		}
-	case "topic":
-		topic := strings.TrimSpace(input.Topic)
-		if topic == "" || utf8.RuneCountInString(topic) > 500 {
-			return current, apperr.ErrBadRequest
-		}
-		if current.StartedAt == nil || current.Status == "cancelled" {
-			return current, apperr.ErrInvalidState
-		}
-		current.Topic = topic
-	case "homework_none":
-		if current.Status != "completed" || current.FinishedAt == nil || current.HomeworkSentAt != nil || current.HomeworkSkipped {
-			return current, apperr.ErrInvalidState
-		}
-		current.HomeworkSkipped = true
-		current.HomeworkDueAt = nil
-	case "homework_sent", "homework_later":
-		if current.Status != "completed" || current.FinishedAt == nil || current.HomeworkSentAt != nil || current.HomeworkSkipped {
-			return current, apperr.ErrInvalidState
-		}
-		if input.Action == "homework_sent" {
-			current.HomeworkSentAt = &now
-			current.HomeworkDueAt = nil
-		} else {
-			due := now.Add(30 * time.Minute)
-			current.HomeworkDueAt = &due
-		}
-	default:
-		return current, apperr.ErrBadRequest
-	}
-	current.Revision++
-	return current, nil
+func (s *Store) ChangeLessonWorkflow(ctx context.Context, actor domain.User, lessonID string, input domain.LessonWorkflowInput) (domain.LessonWorkflow, error) {
+	return s.UpdateLessonWorkflow(ctx, actor, lessonID, input, func(current domain.LessonWorkflow) (domain.LessonWorkflow, error) {
+		return current.Advance(input, time.Now().UTC())
+	})
 }
 
-func (s *Store) ChangeLessonWorkflow(ctx context.Context, actor domain.User, lessonID string, input domain.LessonWorkflowInput) (domain.LessonWorkflow, error) {
+func (s *Store) UpdateLessonWorkflow(ctx context.Context, actor domain.User, lessonID string, input domain.LessonWorkflowInput,
+	advance func(domain.LessonWorkflow) (domain.LessonWorkflow, error)) (domain.LessonWorkflow, error) {
 	if err := validateWorkflowActor(actor, lessonID); err != nil {
 		return domain.LessonWorkflow{}, err
 	}
@@ -133,7 +71,7 @@ func (s *Store) ChangeLessonWorkflow(ctx context.Context, actor domain.User, les
 	if err != nil {
 		return domain.LessonWorkflow{}, err
 	}
-	next, err := advanceLessonWorkflow(current, input, time.Now().UTC())
+	next, err := advance(current)
 	if err != nil {
 		return domain.LessonWorkflow{}, err
 	}

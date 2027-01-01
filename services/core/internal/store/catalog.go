@@ -69,6 +69,9 @@ func catalogError(err error) error {
 	}
 	var dbErr *pgconn.PgError
 	if errors.As(err, &dbErr) {
+		if dbErr.ConstraintName == "lesson_debt_limit" {
+			return apperr.ErrLessonDebtLimit
+		}
 		if dbErr.ConstraintName == "attachment_quota_limit" {
 			return apperr.ErrAttachmentQuota
 		}

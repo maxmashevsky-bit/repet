@@ -50,21 +50,10 @@ func billingEvent(ctx context.Context, tx pgx.Tx, kind, id string) error {
 }
 
 func (s *Store) ReconcilePayment(ctx context.Context, actor domain.User, id string, in domain.PaymentDecision) error {
-	if actor.Role != domain.RoleTutor {
-		return apperr.ErrForbidden
+	if err := in.ValidateReconciliation(actor.Role, id); err != nil {
+		return err
 	}
-	in.Reason = strings.TrimSpace(in.Reason)
 	ok := in.Status == "confirmed"
-	if !platform.ValidUUID(id) || utf8.RuneCountInString(in.Reason) > 240 || (!ok && in.Status != "rejected") {
-		return apperr.ErrBadRequest
-	}
-	if ok {
-		if in.Credited < 1 || in.Credited > 1000 || in.Received < int64(in.Credited) || in.Received > 1000000000000 || in.Settle < 0 || in.Settle > in.Credited {
-			return apperr.ErrBadRequest
-		}
-	} else if in.Reason == "" || in.Credited != 0 || in.Received != 0 || in.Settle != 0 {
-		return apperr.ErrBadRequest
-	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err

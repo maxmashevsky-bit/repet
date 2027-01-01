@@ -54,6 +54,10 @@ paths:
     $ref: './family.yaml#/paths/~1family~1relations~1{relationID}~1billing'
   /family/relations/{relationID}/payments:
     $ref: './family.yaml#/paths/~1family~1relations~1{relationID}~1payments'
+  /family/refund-requests:
+    $ref: './family.yaml#/paths/~1family~1refund-requests'
+  /family/payments/{paymentID}/refund-request:
+    $ref: './family.yaml#/paths/~1family~1payments~1{paymentID}~1refund-request'
   /family/payments/pending:
     $ref: './family.yaml#/paths/~1family~1payments~1pending'
   /family/payments/{paymentID}/receipt:

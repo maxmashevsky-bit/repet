@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"tutor-platform/services/core/internal/config"
-	"tutor-platform/services/core/internal/identity"
 	"tutor-platform/services/core/internal/store"
 )
 
@@ -18,7 +17,7 @@ func NewBotInternalServer(cfg config.Config, log *slog.Logger, st *store.Store) 
 }
 
 func newBotInternalServer(cfg config.Config, log *slog.Logger, st *store.Store, limits authRequestLimiter) chi.Router {
-	s := &Server{cfg: cfg, log: log, store: st, authLimits: limits, inviteStudent: identity.NewStudentInvitation(st)}
+	s := newProductServer(cfg, log, st, limits)
 	r := chi.NewRouter()
 	r.Use(requestID)
 	r.Use(requestLog(log, s.telemetry.observeHTTP, nil))

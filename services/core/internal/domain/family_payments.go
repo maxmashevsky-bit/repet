@@ -19,11 +19,12 @@ type FamilyBillingAccount struct {
 	StartedAt       *time.Time `json:"started_at"`
 }
 type FamilyPayment struct {
-	Declared *int64 `json:"declared_kopecks"`
-	Received *int64 `json:"received_kopecks"`
-	Credited *int   `json:"credited_lessons"`
-	Reason   string `json:"decision_reason"`
-	Settle   int    `json:"settle_count"`
+	RefundRequested bool   `json:"refund_requested,omitempty"`
+	Declared        *int64 `json:"declared_kopecks"`
+	Received        *int64 `json:"received_kopecks"`
+	Credited        *int   `json:"credited_lessons"`
+	Reason          string `json:"decision_reason"`
+	Settle          int    `json:"settle_count"`
 
 	ID           string     `json:"id"`
 	Lessons      int        `json:"lessons"`

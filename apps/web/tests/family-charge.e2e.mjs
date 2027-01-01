@@ -126,4 +126,20 @@ test("parent transfer, adjusted credit, classroom debit and linked homework", {
   await pp.reload();
   await expect(balance.getByText("2 зан.",{exact:true})).toBeVisible();
   assert.equal(await pp.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
+  await pp.goto("/family/" + learner.user.id + "?view=billing");
+  const refund = pp.getByRole("button", {name: "Запросить возврат"});
+  pp.once("dialog", dialog => dialog.dismiss());
+  await refund.click();
+  await expect(refund).toBeVisible();
+  pp.once("dialog", dialog => dialog.accept());
+  await refund.click();
+  await expect(pp.getByText("Запрос передан преподавателю")).toBeVisible();
+  await pp.reload();
+  await expect(pp.getByText("Запрос передан преподавателю")).toBeVisible();
+  await tp.goto("/family?view=refunds#refund-requests");
+  const refunds = tp.locator("#refund-requests");
+  await expect(refunds).toContainText(parent.user.display_name);
+  await expect(refunds.locator("article")).toHaveCount(1);
+  await checkBalance(2);
+
 });

@@ -16,6 +16,9 @@ var dueLessonRemindersSQL string
 //go:embed upcoming_billing.sql
 var billingReminderSQL string
 
+//go:embed debt_reminders.sql
+var debtReminderSQL string
+
 //go:embed homework_reminders.sql
 var homeworkReminderSQL string
 
@@ -36,6 +39,9 @@ func (s *Store) EnqueueLessonReminders(ctx context.Context, now time.Time) error
 	}
 	if err == nil {
 		_, err = s.db.Exec(ctx, homeworkReminderSQL, now)
+	}
+	if err == nil {
+		_, err = s.db.Exec(ctx, debtReminderSQL, now)
 	}
 	return err
 }

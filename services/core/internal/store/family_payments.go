@@ -61,7 +61,7 @@ func (s *Store) FamilyPayments(ctx context.Context, actor domain.User, relationI
 	}
 	return catalogJSON[domain.CatalogPage[domain.FamilyPayment]](ctx, s.db, `with allowed as
 		(select r.id,r.tutor_id from relations r where r.id=$1 and `+familyBillingAccess+`),
-		items as (select p.id,p.lessons,p.price_kopecks,p.declared_kopecks,p.received_kopecks,p.credited_lessons,p.decision_reason,p.settle_count,p.status,p.created_at,p.decided_at from family_lesson_payments p
+		items as (select p.id,p.lessons,p.price_kopecks,p.declared_kopecks,p.received_kopecks,p.credited_lessons,p.decision_reason,p.settle_count,p.status,p.created_at,p.decided_at,exists(select from family_refund_requests q where q.payment_id=p.id) as refund_requested from family_lesson_payments p
 		join allowed a on a.id=p.relation_id where p.guardian_id=$3 or (a.tutor_id=$3 and $4='tutor'))
 		select jsonb_build_object('items',coalesce((select jsonb_agg(to_jsonb(i) order by created_at desc,id)
 		from (select * from items order by created_at desc,id limit 20 offset $5) i),'[]'::jsonb),'total',(select count(*) from items),

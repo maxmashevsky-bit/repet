@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, "codex/repet-integrated-release"]
+    branches: [main, "codex/repet-integrated-release", "codex/repet-messenger"]
 
 permissions:
   contents: read

@@ -215,7 +215,7 @@ function fakeDocker() {
     if (command[0] === "run") {
       equal(command.slice(0, 4), ["run", "--rm", "--no-deps", "-T"]);
       if (command[5] === "tar") {
-        equal(command, ["run", "--rm", "--no-deps", "-T", "--entrypoint", "tar", "api", "-C", "/private", "-czf", "-", "objects"]);
+        equal(command, ["run", "--rm", "--no-deps", "-T", "--entrypoint", "tar", "api", "-C", "/private", "-cf", "-", "objects"]);
         equal(state.running, []);
         event("archive");
         if (fault("archivefail")) return 42;
@@ -373,6 +373,8 @@ function fixture(t, mode = "success", options = {}) {
   const program = join(root, "fake-docker.cjs");
   writeFileSync(program, `(${fakeDocker.toString()})();\n`, {mode: 0o600});
   writeFileSync(join(bin, "docker"), '#!/bin/sh\nexec "$RESTORE_TEST_NODE" "$RESTORE_TEST_DOCKER_PROGRAM" "$@"\n', {mode: 0o700});
+  // Archive bytes are synthetic here. The native rehearsal exercises real gzip.
+  writeFileSync(join(bin, "gzip"), '#!/bin/sh\ntest "$1" = -c && exec cat "$2"\n', {mode: 0o700});
   // Use a closed PATH: even a missing fake cannot find the host's real Docker or restic.
   for (const tool of ["sh", "dirname", "mkdir", "rmdir", "date", "cat", "wc", "rm", "mv", "awk", "grep"]) {
     const executable = [join("/bin", tool), join("/usr/bin", tool)].find(existsSync);

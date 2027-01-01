@@ -23,11 +23,13 @@ export type FamilyBillingAccount = BillingSettings & {
 };
 export type FamilyPaymentDecision = "confirmed" | "rejected";
 export type FamilyPayment = {
+  refund_requested?: boolean;
   declared_kopecks:number|null; received_kopecks:number|null; credited_lessons:number|null; decision_reason:string; settle_count:number;
 
   id: string; lessons: number; price_kopecks: number; status: "pending" | FamilyPaymentDecision;
   created_at: string; decided_at: string | null;
 };
+export type RefundRequest = {payment_id:string; student_name:string; payer_name:string; created_at:string};
 export type PendingFamilyPayment = FamilyPayment & {relation_id: string; student_name: string; payer_name:string; unpaid:number; balance:number};
 type FamilyPaymentInput = {
   declared_kopecks?: number;
@@ -72,6 +74,9 @@ export const familyApi={
    request<CatalogPage<FamilyPayment>>(`${relationPaymentsPath(relationID)}?offset=${offset}`, {signal}),
  pendingPayments: (offset: number, signal?: AbortSignal) =>
    request<CatalogPage<PendingFamilyPayment>>(`${paymentsPath}/pending?offset=${offset}`, {signal}),
+ refundRequests: (offset: number, signal?: AbortSignal) =>
+   request<CatalogPage<RefundRequest>>(`/api/v1/family/refund-requests?offset=${offset}`, {signal}),
+ requestRefund: (id: string) => post(`${paymentsPath}/${encodeURIComponent(id)}/refund-request`),
  submitPayment: (relationID: string, input: FamilyPaymentInput) => post(relationPaymentsPath(relationID), input),
  downloadReceipt,
  setBillingSettings: (id: string, input: BillingSettings) =>

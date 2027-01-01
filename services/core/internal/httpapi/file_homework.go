@@ -123,8 +123,8 @@ func (s *Server) saveHomeworkDraft(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	revision, draft, err := s.store.SaveHomeworkDraft(r.Context(), actor, chi.URLParam(r, "assignmentID"), in, files)
-	catalogRespond(w, http.StatusOK, map[string]any{"revision": revision, "draft": draft}, err)
+	result, err := s.homework.SaveDraft(r.Context(), actor, chi.URLParam(r, "assignmentID"), in, files)
+	catalogRespond(w, http.StatusOK, result, err)
 }
 
 func (s *Server) submitFileHomework(w http.ResponseWriter, r *http.Request) {
@@ -138,12 +138,7 @@ func (s *Server) submitFileHomework(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	id := chi.URLParam(r, "assignmentID")
-	if err = s.store.SubmitFileHomework(r.Context(), actor, id, in); err != nil {
-		WriteError(w, err)
-		return
-	}
-	out, err := s.store.GetFileHomework(r.Context(), actor, id)
+	out, err := s.homework.Submit(r.Context(), actor, chi.URLParam(r, "assignmentID"), in)
 	catalogRespond(w, http.StatusOK, out, err)
 }
 

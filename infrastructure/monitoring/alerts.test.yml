@@ -160,3 +160,23 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "Очередь PDF растёт или ожидает обработки"}
       - {eval_time: 13m, alertname: RepetPDFBacklog, exp_alerts: []}
+  - interval: 30s
+    input_series:
+      - series: 'repet_http_route_requests_total{route="/api/v1/messages/conversations/{conversationID}",method="POST",status_class="5xx"}'
+        values: '0+1x32'
+      - series: 'repet_http_route_requests_total{route="/api/v1/messages/conversations/{conversationID}",method="POST",status_class="4xx"}'
+        values: '0+20x32'
+      - series: 'repet_learning_telegram_outcomes_total{outcome="failed"}'
+        values: '0+1x32'
+    alert_rule_test:
+      - {eval_time: 1m, alertname: RepetChatErrors, exp_alerts: []}
+      - eval_time: 10m
+        alertname: RepetChatErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Повторяются серверные ошибки переписки"}
+      - eval_time: 10m
+        alertname: RepetTelegramDeliveryFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Растёт число окончательных ошибок доставки Telegram"}

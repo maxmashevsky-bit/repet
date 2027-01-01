@@ -135,8 +135,9 @@ export function FamilyBilling({studentID, guardian, self, revision = 0}: {studen
 
 function BillingAccount({account, guardian, self, refresh, onSent}: {account: FamilyBillingAccount; guardian?: boolean; self?: boolean; refresh: () => void; onSent: () => void}) {
   const [offset, setOffset] = useState(0);
+  const [historyRevision, setHistoryRevision] = useState(0);
   const load = useCallback((signal: AbortSignal) => familyApi.payments(account.relation_id, offset, signal), [account.relation_id, offset]);
-  const history = usePaymentData(load, 0, true);
+  const history = usePaymentData(load, historyRevision, true);
   const latestPage = history?.data?.offset === 0 ? history.data : undefined;
   const heading = guardian || self ? `Баланс · ${account.tutor_name}` : "Баланс занятий";
   const historyID = `payment-history-${account.relation_id}`;
@@ -180,12 +181,64 @@ function BillingAccount({account, guardian, self, refresh, onSent}: {account: Fa
       {history?.data ? <>
         {history.data.total ? <div className="family-rows">{history.data.items.map(payment => <article key={payment.id}>
           <div><strong className={styles.status} data-status={payment.status}>{statusLabel[payment.status]}</strong><PaymentDetails payment={payment}/></div>
-          <ReceiptDownload paymentID={payment.id}/>
+          <div className="actions">
+            <ReceiptDownload paymentID={payment.id}/>
+            {(guardian || self) && payment.status === "confirmed" &&
+              <RefundButton payment={payment} refresh={() => setHistoryRevision(value => value + 1)} />}
+          </div>
         </article>)}</div> : <p className="muted">Чеков пока нет.</p>}
         <ReviewPager page={history.data} label="Страницы истории оплат" change={setOffset}/>
       </> : null}
     </section>
   </article>;
+}
+
+function RefundButton({payment, refresh}: {payment: FamilyPayment; refresh: () => void}) {
+  const [busy, setBusy] = useState(false);
+  const [requested, setRequested] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const gate = useRef(false);
+
+  async function send() {
+    if (gate.current || !window.confirm("Передать преподавателю запрос на возврат по этой оплате?")) return;
+    gate.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await familyApi.requestRefund(payment.id);
+      setRequested(true);
+      refresh();
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      gate.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <>
+    {requested || payment.refund_requested ? <span role="status">Запрос передан преподавателю</span> :
+      <button className="secondary" type="button" disabled={busy} onClick={() => void send()}>{busy ? "Отправляем…" : "Запросить возврат"}</button>}
+    {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
+  </>;
+}
+
+export function RefundRequests({revision, refresh}: {revision: number; refresh: () => void}) {
+  const [offset, setOffset] = useState(0);
+  const load = useCallback((signal: AbortSignal) => familyApi.refundRequests(offset, signal), [offset]);
+  const result = usePaymentData(load, revision);
+  return <section className="family-section" id="refund-requests" tabIndex={-1} aria-labelledby="refund-requests-title">
+    <header><h2 id="refund-requests-title">Запросы на возврат</h2><button className="secondary" type="button" onClick={refresh}>Обновить</button></header>
+    {!result && <p role="status">Загружаем запросы…</p>}
+    {result?.error ? <PaymentAccessError error={result.error} retry={refresh}/> : null}
+    {result?.data && <>
+      {result.data.items.length ? <div className="family-rows">{result.data.items.map(item => <article key={item.payment_id}>
+        <div><h3>{item.student_name}</h3><p>Плательщик — {item.payer_name}</p><time dateTime={item.created_at}>{familyDate(item.created_at)}</time></div>
+        <ReceiptDownload paymentID={item.payment_id}/>
+      </article>)}</div> : <p className="muted">Запросов пока нет.</p>}
+      <ReviewPager page={result.data} label="Страницы запросов на возврат" change={setOffset}/>
+    </>}
+  </section>;
 }
 
 export type AttachedReceipt = {name: string; load: () => Promise<File>};

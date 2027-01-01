@@ -115,6 +115,48 @@ paths:
         '404': {description: Relationship or guardian grant absent, inactive or inaccessible}
         '409': {description: Price unavailable or changed, conflicting replay, pending request or duplicate receipt}
         '429': {$ref: './core-compatibility.yaml#/components/responses/RateLimited'}
+  /family/refund-requests:
+    get:
+      summary: List refund requests addressed to the current tutor
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 100000}}
+      responses:
+        '200':
+          description: A page of refund requests for active relationships
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  total: {type: integer, minimum: 0}
+                  limit: {type: integer, const: 20}
+                  offset: {type: integer, minimum: 0}
+                  items:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [payment_id, student_name, payer_name, created_at]
+                      properties:
+                        payment_id: {type: string, format: uuid}
+                        student_name: {type: string}
+                        payer_name: {type: string}
+                        created_at: {type: string, format: date-time}
+        '403': {description: Tutor and fresh billing authorization required}
+  /family/payments/{paymentID}/refund-request:
+    parameters: [{name: paymentID, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      summary: Notify the tutor once about a payer’s refund request. No money or lessons are moved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200': {description: Request recorded or already present}
+        '403': {description: Fresh billing authorization required}
+        '404': {description: Payment unavailable to the current payer or unconfirmed}
   /family/payments/pending:
     get:
       summary: List pending receipts for the tutor's active relationships
@@ -354,6 +396,7 @@ components:
       type: object
       required: [id, lessons, price_kopecks, status, created_at, decided_at]
       properties:
+        refund_requested: {type: boolean}
         id: {type: string, format: uuid}
         lessons: {$ref: '#/components/schemas/LessonQuantity'}
         price_kopecks: {type: integer, format: int64, minimum: 1, description: Price per lesson at submission}

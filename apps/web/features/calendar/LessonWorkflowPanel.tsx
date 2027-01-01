@@ -29,6 +29,7 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
   const [free, setFree] = useState(false);
   const amount = free ? 0 : (preview?.next_kopecks || preview?.tariff_kopecks || 0);
   const kind = !amount ? "free" : preview?.next_kopecks ? "paid" : "awaiting";
+  const debtBlocked = kind === "awaiting" && ((preview?.unpaid ?? 0) > 0 || (preview?.balance ?? 0) < 0);
   const [dateError, setDateError] = useState("");
   const [reload, setReload] = useState(0);
   const canEditSchedule = workflow?.status === "scheduled" && !workflow.started_at && Boolean(workflow.scheduled_start_at && workflow.scheduled_end_at);
@@ -73,7 +74,7 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
       onUpdate(lessonID, next);
     } catch (err) {
       if (change.action === "finish") setPreview(undefined);
-      setError(err instanceof ApiError && err.status === 409 ? "Занятие или баланс изменились. Обновите состояние и проверьте расчёт." : "Не удалось обновить занятие.");
+      setError(err instanceof ApiError && err.code === "lesson_debt_limit" ? "Можно оставить неоплаченным только одно занятие. Сначала погасите долг." : err instanceof ApiError && err.status === 409 ? "Занятие или баланс изменились. Обновите состояние и проверьте расчёт." : "Не удалось обновить занятие.");
     } finally {
       setBusy(false);
     }
@@ -125,14 +126,14 @@ export function LessonWorkflowPanel({lesson, timezone, onUpdate}: {
           <div><dt>{kind === "awaiting" ? "К оплате" : "Списание"}</dt><dd>{rub(amount)}</dd></div>
           <div><dt>Останется</dt><dd>{preview.balance - (kind === "paid" ? 1 : 0)} зан.</dd></div>
         </dl>
-        {kind === "awaiting" && <p>Пакет исчерпан. Урок будет ожидать оплаты.</p>}
+        {kind === "awaiting" && <p>{debtBlocked ? "Одно занятие уже ожидает оплаты. Чтобы провести ещё одно платное занятие, сначала погасите долг." : "Пакет исчерпан. Урок будет ожидать оплаты."}</p>}
         {!preview.next_kopecks && !preview.tariff_kopecks && <p>Тариф не установлен. Для платного занятия сначала задайте цену.</p>}
         <label><input type="checkbox" checked={free} disabled={busy} onChange={event=>setFree(event.target.checked)}/> Бесплатное занятие</label>
       </>}
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="material-dialog-actions">
         <button type="button" className="secondary" disabled={busy} onClick={() => setForm(undefined)}>Отмена</button>
-        <button type="button" disabled={busy || !preview || (!amount && !free)} onClick={() => preview && void update({
+        <button type="button" disabled={busy || !preview || debtBlocked || (!amount && !free)} onClick={() => preview && void update({
           action:"finish", free, expected_kind:kind, expected_kopecks:amount, expected_balance:preview.balance,
         })}>
           {kind === "paid" ? "Завершить и списать" : kind === "awaiting" ? "Завершить с долгом" : "Завершить бесплатно"}

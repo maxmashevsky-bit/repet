@@ -14,8 +14,8 @@ const statuses: Record<string, string> = {
   assigned: "Назначено", overdue: "Просрочено", revision: "На доработке", submitted: "На проверке", done: "Проверено",
 };
 
-export function ConversationContext({ id, name, role, timezone, teacher, family, onClose }: {
-  id: string; name: string; role: string; timezone: string; teacher: boolean; family?: { student: string; isGuardian: boolean }; onClose?: () => void;
+export function ConversationContext({ id, name, role, timezone, teacher, family, onClose, onRemind }: {
+  id: string; name: string; role: string; timezone: string; teacher: boolean; family?: { student: string; isGuardian: boolean }; onClose?: () => void; onRemind?: (text: string) => void;
 }) {
   const [context, setContext] = useState<ChatContext>();
   const [error, setError] = useState("");
@@ -76,6 +76,9 @@ export function ConversationContext({ id, name, role, timezone, teacher, family,
           <strong>{formatDateTime(lesson.starts_at, timezone)}</strong><span>{lesson.title}</span>
           <small>{timezone} · {Math.round((Date.parse(lesson.ends_at) - Date.parse(lesson.starts_at)) / 60000)} мин</small>
         </Link> : <p className="chat-context-empty">Занятий пока нет</p>}
+        {lesson && teacher && !family && onRemind && <button className="chat-text-button chat-reminder" type="button" onClick={() => {
+          onRemind(`Напоминаю о занятии «${lesson.title}» ${formatDateTime(lesson.starts_at, timezone)} (${timezone}).`);
+        }}>Подготовить напоминание</button>}
       </section>
       <section className="chat-context-block">
         <div className="chat-context-heading"><h3>Домашнее задание</h3></div>

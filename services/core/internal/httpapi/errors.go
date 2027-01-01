@@ -45,6 +45,8 @@ func mapError(err error) AppError {
 		return AppError{Code: "forbidden", Message: "permission denied", Status: http.StatusForbidden}
 	case errors.Is(err, ErrNotFound):
 		return AppError{Code: "not_found", Message: "resource not found", Status: http.StatusNotFound}
+	case errors.Is(err, apperr.ErrLessonDebtLimit):
+		return AppError{Code: "lesson_debt_limit", Message: "Можно оставить неоплаченным только одно занятие.", Status: http.StatusConflict}
 	case errors.Is(err, ErrConflict):
 		return AppError{Code: "conflict", Message: "resource conflict", Status: http.StatusConflict}
 	case errors.Is(err, apperr.ErrAttachmentQuota):

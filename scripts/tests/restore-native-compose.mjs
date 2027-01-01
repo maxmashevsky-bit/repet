@@ -101,15 +101,8 @@ switch (args.shift()) {
     const tool = args.shift();
     assert.equal(args.shift(), "api");
     if (tool === "tar") {
-      assert.deepEqual(args, ["-C", "/private", "-czf", "-", "objects"]);
-      // BSD tar pads compressed stdout to a block boundary; a regular output file does not.
-      const archive = join(root, "native-objects.tar.gz");
-      try {
-        call("tar", ["--format=ustar", "-C", privateDir, "-czf", archive, "objects"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
-        if (process.exitCode === 0) call("cat", [archive]);
-      } finally {
-        rmSync(archive, { force: true });
-      }
+      assert.deepEqual(args, ["-C", "/private", "-cf", "-", "objects"]);
+      call("tar", ["--format=ustar", "-C", privateDir, "-cf", "-", "objects"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     } else if (tool === "/app/backup-tool") {
       call(join(root, "bin/backup-tool"), args.map(arg => arg.startsWith("/private/") ? join(root, arg.slice(1)) : arg), { cwd: core });
     } else if (tool === "sh") {

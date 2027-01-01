@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"go.opentelemetry.io/otel/trace"
 
+	"tutor-platform/services/core/internal/application"
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
@@ -32,6 +33,10 @@ type Server struct {
 	loginUser     identity.Login
 	inviteStudent identity.StudentInvitation
 	telemetry     apiTelemetry
+	messaging     application.Messaging
+	homework      application.Homework
+	lessons       application.Lessons
+	billing       application.Billing
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
@@ -42,8 +47,18 @@ func NewTracedServer(cfg config.Config, log *slog.Logger, st *store.Store, provi
 	return newServerWithTracer(cfg, log, st, provider, st, tracer)
 }
 
+func newProductServer(cfg config.Config, log *slog.Logger, st *store.Store, limits authRequestLimiter) *Server {
+	return &Server{
+		cfg: cfg, log: log, store: st, authLimits: limits,
+		inviteStudent: identity.NewStudentInvitation(st),
+		messaging:     application.NewMessaging(st), homework: application.NewHomework(st),
+		lessons: application.NewLessons(st), billing: application.NewBilling(st),
+	}
+}
+
 func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider, limits authRequestLimiter, tracer trace.Tracer) http.Handler {
-	s := &Server{cfg: cfg, log: log, store: st, provider: provider, authWork: newAuthWork(), authLimits: limits, inviteStudent: identity.NewStudentInvitation(st)}
+	s := newProductServer(cfg, log, st, limits)
+	s.provider, s.authWork = provider, newAuthWork()
 	failureLimit := 0
 	if cfg.AuthRateLimitsEnabled {
 		failureLimit = cfg.RateLimit(config.RateLoginFailures)
@@ -173,8 +188,10 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Ping(r.Context()); err != nil {
-		WriteError(w, ErrInternal)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if s.store == nil || s.store.Ping(ctx) != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
@@ -567,15 +584,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	key := r.Header.Get("Idempotency-Key")
-	if key == "" {
-		key, err = platform.NewUUID()
-		if err != nil {
-			WriteError(w, err)
-			return
-		}
-	}
-	msg, err := s.store.SendChatMessage(r.Context(), user, chi.URLParam(r, "conversationID"), req, key)
+	msg, err := s.messaging.Send(r.Context(), user, chi.URLParam(r, "conversationID"), req, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		WriteError(w, err)
 		return

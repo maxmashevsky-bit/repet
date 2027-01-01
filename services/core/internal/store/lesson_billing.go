@@ -11,8 +11,8 @@ import (
 func chargePreview(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, relation string, w *domain.LessonWorkflow) error {
-	return q.QueryRow(ctx, `select b.credited-b.used,b.next_price,coalesce(`+familyPrice+`,0),b.pending
- from relations r cross join lateral repet_balance(r.id) b where r.id=$1`, relation).Scan(&w.Balance, &w.NextPrice, &w.Tariff, &w.Pending)
+	return q.QueryRow(ctx, `select b.credited-b.used,b.next_price,coalesce(`+familyPrice+`,0),b.pending,b.unpaid
+ from relations r cross join lateral repet_balance(r.id) b where r.id=$1`, relation).Scan(&w.Balance, &w.NextPrice, &w.Tariff, &w.Pending, &w.Unpaid)
 }
 
 func recordLesson(ctx context.Context, tx pgx.Tx, actor domain.User, id string, w *domain.LessonWorkflow, input domain.LessonWorkflowInput) error {
@@ -42,8 +42,11 @@ func recordLesson(ctx context.Context, tx pgx.Tx, actor domain.User, id string, 
 		if charge != "free" && input.ExpectedKind == "" {
 			return apperr.ErrConflict
 		}
+		if charge == "awaiting" && (w.Unpaid > 0 || w.Balance < 0) {
+			return apperr.ErrLessonDebtLimit
+		}
 		if _, err := tx.Exec(ctx, `insert into lesson_billing_entries(lesson_id,relation_id,kind,amount_kopecks,actor_id) values($1,$2,$3,$4,$5)`, id, w.Relation, charge, amount, actor.ID); err != nil {
-			return err
+			return catalogError(err)
 		}
 		w.Charge = charge
 		w.Amount = amount
@@ -61,6 +64,7 @@ func recordLesson(ctx context.Context, tx pgx.Tx, actor domain.User, id string, 
 				kind = "balance_empty"
 			}
 		case "awaiting":
+			w.Unpaid++
 			body = "Занятие проведено и ожидает оплаты."
 			kind = "lesson_unpaid"
 		}

@@ -25,3 +25,5 @@ docker compose -f compose.prod.yml logs -f --no-color --no-log-prefix --tail 0 a
 ```
 
 Ротируйте вывод с перезапуском процесса перенаправления. Только фиксированное имя сервиса становится меткой Loki. В Grafana для поиска trace ID используйте Explore и Tempo. [SLI и инструкции](../../docs/P1_OBSERVABILITY.md)
+
+`RepetChatErrors` считает ошибки 5xx по шаблонам маршрутов чата. `RepetTelegramDeliveryFailures` проверяет рост окончательных ошибок доставки. Метки содержат только шаблон маршрута, HTTP-метод и класс статуса. Для проверки правил используйте `promtool test rules alerts.test.yml` в этом каталоге.

@@ -21,7 +21,7 @@ func (s *Server) lessonWorkflow(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var input domain.LessonWorkflowInput
 		if err = decodeJSON(r, &input); err == nil {
-			out, err = s.store.ChangeLessonWorkflow(r.Context(), actor, lessonID, input)
+			out, err = s.lessons.ChangeWorkflow(r.Context(), actor, lessonID, input)
 		}
 	}
 	if err != nil {

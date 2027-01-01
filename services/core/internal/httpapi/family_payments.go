@@ -106,7 +106,7 @@ func (s *Server) decideFamilyPayment(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	err = s.store.ReconcilePayment(r.Context(), actor, chi.URLParam(r, "paymentID"), input)
+	err = s.billing.Reconcile(r.Context(), actor, chi.URLParam(r, "paymentID"), input)
 	catalogRespond(w, http.StatusOK, map[string]string{"status": input.Status}, err)
 }
 
@@ -124,4 +124,37 @@ func (s *Server) setBillingSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	err = s.store.SetBillingSettings(r.Context(), actor, chi.URLParam(r, "relationID"), input)
 	catalogRespond(w, http.StatusOK, map[string]bool{"saved": err == nil}, err)
+}
+
+func (s *Server) requestRefund(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var input struct{}
+	if err := decodeJSON(r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	if err := s.store.RequestRefund(r.Context(), actor, chi.URLParam(r, "paymentID")); err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "requested"})
+}
+
+func (s *Server) listRefundRequests(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	offset, err := pageOffset(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	requests, err := s.store.ListRefundRequests(r.Context(), actor, offset)
+	catalogRespond(w, http.StatusOK, requests, err)
 }

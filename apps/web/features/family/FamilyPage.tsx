@@ -10,7 +10,7 @@ import { Icon } from "../ui/Icon";
 import { ReviewPager } from "../learning-reviews/ReviewUI";
 import { parseGuardianInvite, parseGuardianLinks, parseGuardianNote, parseGuardianNotes } from "./model";
 import { FamilyError, familyDate } from "./FamilyUI";
-import { FamilyBilling, PendingPayments } from "./FamilyPayments";
+import { FamilyBilling, PendingPayments, RefundRequests } from "./FamilyPayments";
 
 export function FamilyPage() {
   const { dashboard } = useWorkspace();
@@ -22,8 +22,11 @@ export function FamilyPage() {
   useEffect(() => {
     if (!tutor) return;
     const { hash, search } = window.location;
-    if (hash !== "#payment-queue" && new URLSearchParams(search).get("view") !== "payments") return;
-    const queue = document.getElementById("payment-queue");
+    const view = new URLSearchParams(search).get("view");
+    const id = hash === "#refund-requests" || view === "refunds" ? "refund-requests" :
+      hash === "#payment-queue" || view === "payments" ? "payment-queue" : undefined;
+    if (!id) return;
+    const queue = document.getElementById(id);
     queue?.focus({preventScroll: true});
     queue?.scrollIntoView({block: "start"});
   }, [tutor]);
@@ -37,6 +40,7 @@ export function FamilyPage() {
       {studentID && <GuardianForm key={studentID} studentID={studentID} onCreated={refresh}/>}
     </section>}
     {tutor && <PendingPayments revision={revision} refresh={refresh}/>}
+    {tutor && <RefundRequests revision={revision} refresh={refresh}/>}
     {tutor && studentID && <FamilyBilling key={studentID} studentID={studentID} revision={revision}/>}
     {!tutor && dashboard.user.role==="student" && dashboard.relations.length>0 && <FamilyBilling key={dashboard.user.id} studentID={dashboard.user.id} self revision={revision}/>}
     <FamilyLinks revision={revision} refresh={refresh}/>
