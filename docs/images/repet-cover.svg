@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="376" viewBox="0 0 1120 376" role="img" aria-labelledby="title description">
+  <title id="title">Репет</title>
+  <desc id="description">Кабинет для занятий с репетитором. В клетчатом блокноте нарисован график параболы, рядом карандаш и сообщение.</desc>
+  <defs>
+    <linearGradient id="paper">
+      <stop stop-color="#faf7f1"/><stop offset="1" stop-color="#f6f1e7"/>
+    </linearGradient>
+    <linearGradient id="binding" x2="1" y2="1">
+      <stop stop-color="#52886a"/><stop offset="1" stop-color="#28523f"/>
+    </linearGradient>
+    <linearGradient id="sheet" x1="0" x2="1">
+      <stop stop-color="#e6e5d7"/><stop offset=".09" stop-color="#fffef8"/><stop offset="1" stop-color="#fffdf7"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M20 0H0V20" fill="none" stroke="#cfdfd8" stroke-width="1.25"/>
+    </pattern>
+    <pattern id="dots" width="21" height="21" patternUnits="userSpaceOnUse">
+      <circle r="1.6" cx="5" cy="5" fill="#c6bda8"/>
+    </pattern>
+    <filter id="lift" x="-60%" y="-60%" width="220%" height="230%">
+      <feDropShadow dx="3" dy="10" stdDeviation="10" flood-color="#483921" flood-opacity=".16"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="1.2" flood-color="#483921" flood-opacity=".1"/>
+    </filter>
+    <clipPath id="frame"><rect width="1120" height="376" rx="30"/></clipPath>
+    <g id="ring">
+      <circle cx="19" r="5.6" fill="#43624e"/>
+      <rect x="-7" y="-3.8" width="29" height="8" rx="4" fill="#354537"/>
+      <rect x="-6" y="-3" width="27" height="3.3" rx="1.6" fill="#91aa95"/>
+    </g>
+    <path id="spark" d="M0-15Q2-2 12 0Q2 2 0 15Q-2 2-12 0Q-2-2 0-15Z"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="376" fill="url(#paper)"/>
+    <path fill="#e1eadc" d="M573 376C656 332 540 139 759 111C931 89 955-66 1145-4V390Z"/>
+    <path fill="url(#dots)" opacity=".68" d="M586 0H792V231H586ZM961 214H1120V376H961Z"/>
+    <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M492 296C518 202 649 281 645 317C639 366 518 303 704 225M932 95C1038 142 1107 105 1139 40" stroke="#81a48c" stroke-width="2.6" stroke-dasharray="6 10"/>
+      <path d="M574 74L603 23L632 74ZM603 23V74M596 74V67H603" stroke="#b1bda5" stroke-width="2.5" transform="rotate(13 603 50)"/>
+      <path d="M1013 310l12 1 11 19 18-51h40" stroke="#83a98d" stroke-width="4" transform="rotate(-9 1050 300)"/>
+      <path d="M1060 295q8-7 11 6t12 6m-20 6 18-20" stroke="#83a98d" stroke-width="3" transform="rotate(-9 1050 300)"/>
+    </g>
+    <use href="#spark" transform="translate(1031 71) scale(1.2)" fill="#d55f27"/>
+    <use href="#spark" transform="translate(1051 51) scale(.5)" fill="#e0a45f"/>
+    <use href="#spark" transform="translate(542 191) scale(.9)" fill="#6b9877"/>
+    <use href="#spark" transform="translate(557 172) scale(.4)" fill="#6b9877"/>
+
+    <!-- Spiral notebook -->
+    <g transform="translate(706 44) rotate(-9 123 143)" filter="url(#lift)">
+      <rect y="6" width="252" height="291" rx="17" fill="#244b38"/>
+      <rect width="252" height="291" rx="17" fill="url(#binding)"/>
+      <path d="M230 44h30q7 0 7 7v24q0 7-7 7h-30" fill="#e9783e"/>
+      <path d="M230 89h30q7 0 7 7v24q0 7-7 7h-30" fill="#f3bc61"/>
+      <rect x="10" y="13" width="231" height="269" rx="11" fill="#c2cbb8"/>
+      <rect x="10" y="10" width="231" height="269" rx="11" fill="#efebd8"/>
+      <rect x="10" y="7" width="231" height="269" rx="11" fill="url(#sheet)"/>
+      <rect x="22" y="11" width="210" height="258" rx="7" fill="url(#grid)"/>
+      <path d="M44 8V275" stroke="#efae91" stroke-width="1.3"/>
+      <use href="#ring" y="30"/><use href="#ring" y="62"/><use href="#ring" y="94"/><use href="#ring" y="126"/>
+      <use href="#ring" y="158"/><use href="#ring" y="190"/><use href="#ring" y="222"/><use href="#ring" y="254"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M61 200H217L209 195M217 200L209 205M140 230V42L135 50M140 42L145 50" stroke="#3c5447" stroke-width="2.6"/>
+        <path d="M80 200V110H200V200" stroke="#c3a584" stroke-dasharray="4 6" stroke-width="2"/>
+        <path d="M68 70.4Q140 329.6 212 70.4" stroke="#3f7659" stroke-width="5.2"/>
+        <g fill="#e36b30" stroke="#fff9ed" stroke-width="2.2">
+          <circle cx="80" cy="110" r="6.8"/><circle cx="200" cy="110" r="6.8"/><circle cx="140" cy="200" r="6.8"/>
+        </g>
+        <path d="M70 244q29-5 59-1" stroke="#f1b85f" stroke-width="5" opacity=".8"/>
+        <path d="M182 242l10 9 23-22" stroke="#3f7659" stroke-width="5"/>
+      </g>
+    </g>
+
+    <!-- Pencil -->
+    <g transform="translate(1026 109) rotate(25)" filter="url(#lift)">
+      <rect x="-13" width="26" height="30" rx="7" fill="#da765f"/>
+      <path d="M-13 25H13V191L0 225L-13 191Z" fill="#e8b678"/>
+      <path d="M-13 22H13V191L6 187L0 191L-6 187L-13 191Z" fill="#e7712e"/>
+      <path d="M-13 22H-6V187L-13 191Z" fill="#ffb258"/>
+      <path d="M6 22H13V191L6 187Z" fill="#bb4b23"/>
+      <path d="M-4.8 212L0 225L4.8 212Z" fill="#3c4035"/>
+      <rect x="-14" y="17" width="28" height="17" rx="2" fill="#42624f"/>
+      <path d="M-14 21H14M-14 30H14" stroke="#9cbaa0" stroke-width="2"/>
+    </g>
+
+    <!-- Message -->
+    <g transform="translate(595 107) rotate(7 70 42)" filter="url(#lift)">
+      <path fill="#3f7659" d="M31 0H105Q136 0 136 31V56Q136 87 105 87H57L24 106L28 87Q0 85 0 56V31Q0 0 31 0Z"/>
+      <g fill="#fffdf6"><circle cx="41" cy="43" r="7"/><circle cx="68" cy="43" r="7"/><circle cx="95" cy="43" r="7"/></g>
+    </g>
+    <!-- Wordmark -->
+    <g transform="translate(54 64) scale(2.6)">
+      <path d="M18 7h12c8.3 0 14 5.1 14 12.5S38.3 32 30 32h-4v9h-8V7Zm8 7.5v10h4c3.9 0 6-1.8 6-5s-2.1-5-6-5h-4Z" fill="#3f7659" fill-rule="evenodd"/>
+      <path d="M4 12.5a1 1 0 0 1 1.4-.9l8.6 4V41l-8.8-4.1A2 2 0 0 1 4 35.1V12.5Z" fill="#d55f27"/>
+    </g>
+    <g font-family="Arial, Helvetica, sans-serif" fill="#2f2a24">
+      <text x="185" y="168" font-size="116" font-weight="bold" letter-spacing="-5">Репет</text>
+      <text x="65" y="246" font-size="41" letter-spacing="-1">Кабинет для занятий</text>
+      <text x="65" y="296" font-size="41" letter-spacing="-1">с репетитором</text>
+    </g>
+    <path d="M104 316Q211 302 336 311" stroke="#df7542" stroke-width="5" stroke-linecap="round" fill="none"/>
+  </g>
+</svg>
