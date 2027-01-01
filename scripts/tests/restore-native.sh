@@ -141,7 +141,7 @@ fi
   DATABASE_URL="$REPET_NATIVE_MAINTENANCE_DSN" "$root/bin/api" -migrate-only)
 test "$(PGUSER=repet_runtime sql -c 'select value from rehearsal_canary')" = snapshot
 test "$(PGUSER=repet_runtime sql -c "select exists(select from schema_migrations where version='0053_assignment_file_source_hash')")" = t
-denied() {
+denied() (
   role="$1"
   query="$2"
   if PGUSER="$role" sql -v VERBOSITY=verbose -c "begin; $query; rollback" > "$root/denied.log" 2>&1; then
@@ -149,7 +149,7 @@ denied() {
     exit 1
   fi
   grep -q '42501' "$root/denied.log"
-}
+)
 denied repet_runtime "insert into guardian_chat_grants default values"
 PGUSER=repet_runtime sql -c "select id from guardian_chat_grants for share" > /dev/null
 
@@ -160,7 +160,7 @@ denied repet_runtime 'grant repet_migrate to repet_runtime'
 denied repet_runtime 'select pg_reload_conf()'
 denied repet_backup 'delete from rehearsal_canary'
 # Use the dedicated app database for the backup and restore rehearsal.
-sql -c 'drop table unrelated.canary; drop schema unrelated'
+PGUSER=repet sql -c 'drop table unrelated.canary; drop schema unrelated'
 oid() { sql -d postgres -c "select oid from pg_database where datname='repet' and datallowconn"; }
 object_key() { printf '%s\n' "$1" | shasum -a 256 | awk '{print $1}'; }
 save_pdf() {

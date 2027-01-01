@@ -313,6 +313,17 @@ func (s *Store) CreateLesson(ctx context.Context, actor domain.User, relationID,
 		return domain.Lesson{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockCalendarWrites(ctx, tx, actor.OrganizationID); err != nil {
+		return domain.Lesson{}, err
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `select true from relations where id=$1 and organization_id=$2 and tutor_id=$3 and status='active' for share`,
+		rel.ID, actor.OrganizationID, rel.TutorID).Scan(&active); err != nil {
+		return domain.Lesson{}, catalogError(err)
+	}
+	if err := checkAvailableLessonSlot(ctx, tx, actor.OrganizationID, rel.TutorID, rel.StudentID, id, startsAt, endsAt); err != nil {
+		return domain.Lesson{}, err
+	}
 	err = tx.QueryRow(ctx, `
 		insert into lessons (id, organization_id, relation_id, tutor_id, student_id, title, starts_at, ends_at, status, created_by)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, 'scheduled', $9)

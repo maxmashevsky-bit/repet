@@ -23,8 +23,6 @@ import (
 	"tutor-platform/services/core/internal/objectstorage"
 	"tutor-platform/services/core/internal/pdfextract"
 	"tutor-platform/services/core/internal/store"
-	"tutor-platform/services/core/internal/telegram"
-	"tutor-platform/services/core/internal/vk"
 )
 
 func main() {
@@ -40,6 +38,11 @@ func main() {
 		os.Exit(2)
 	}
 
+	notificationMode, err := parseNotificationMode(os.Getenv("REPET_NOTIFICATION_MODE"))
+	if err != nil {
+		slog.Error("notification mode must be embedded, external or worker")
+		os.Exit(2)
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 	diagnostics, err := diagnosticsServer(*diagnosticsAddr)
@@ -87,7 +90,7 @@ func main() {
 	}
 
 	migrationsDir := filepath.Join("migrations")
-	if err := prepareDatabase(ctx, db, migrationsDir, cfg.DatabaseMigrationsExternal || cfg.AppEnv == "production", *migrateOnly); err != nil {
+	if err := prepareDatabase(ctx, db, migrationsDir, cfg.DatabaseMigrationsExternal || cfg.AppEnv == "production" || notificationMode == notificationWorker, *migrateOnly); err != nil {
 		log.Error("database preparation failed", "error", err)
 		os.Exit(1)
 	}
@@ -96,6 +99,11 @@ func main() {
 		return
 	}
 
+	if notificationMode == notificationWorker {
+		log.Info("notification worker started")
+		runNotifications(ctx, cfg, st, log)
+		return
+	}
 	if cfg.PDFExtractorURL != "" {
 		objects, err := objectstorage.NewFilesystem(cfg.ObjectStoragePath)
 		if err != nil {
@@ -121,27 +129,11 @@ func main() {
 		}()
 		defer func() { stop(); <-done }()
 	}
-	var telegramSender store.LearningTelegramSender
-	if cfg.LearningTelegram.Enabled() {
-		telegramSender = telegram.NewLearningBotClient(cfg.LearningTelegram.BotToken, cfg.LearningTelegram.BotAPIURL, nil)
+	if notificationMode == notificationEmbedded {
+		done := make(chan struct{})
+		go func() { defer close(done); runNotifications(ctx, cfg, st, log) }()
+		defer func() { stop(); <-done }()
 	}
-	var vkSender store.LearningVKSender
-	if cfg.LearningVK.Enabled() {
-		vkSender = vk.NewLearningBotClient(cfg.LearningVK.GroupID, cfg.LearningVK.BotToken, cfg.LearningVK.BotAPIURL, nil)
-	}
-	learningNotificationsDone := make(chan struct{})
-	go func() {
-		defer close(learningNotificationsDone)
-		st.RunLearningNotifications(ctx, log, telegramSender, vkSender, strings.TrimRight(cfg.AppPublicURL, "/"),
-			cfg.LearningTelegram.AssignmentLead, cfg.LearningTelegram.LessonLead)
-	}()
-	defer func() { stop(); <-learningNotificationsDone }()
-	remindersDone := make(chan struct{})
-	go func() {
-		defer close(remindersDone)
-		st.RunLessonReminders(ctx, log)
-	}()
-	defer func() { stop(); <-remindersDone }()
 	cleanupDone := make(chan struct{})
 	go func() {
 		defer close(cleanupDone)

@@ -38,6 +38,36 @@ func (s *Store) GuardianChatContacts(ctx context.Context, actor domain.User) ([]
 	`, actor.OrganizationID, string(actor.Role), actor.ID)
 }
 
+type GuardianChatContactPage struct {
+	Contacts   []GuardianChatContact `json:"contacts"`
+	NextCursor string                `json:"next_cursor,omitempty"`
+}
+
+func (s *Store) SearchGuardianChatContacts(ctx context.Context, actor domain.User, term, cursor string) (GuardianChatContactPage, error) {
+	out := GuardianChatContactPage{Contacts: make([]GuardianChatContact, 0, 100)}
+	rows, err := s.db.Query(ctx, `select grant_row.id::text,guardian.display_name,student.display_name,tutor.display_name,tutor.id::text
+		`+guardianChatContactFrom+` where `+guardianChatContactAccess+`
+		and (nullif($4,'') is null or grant_row.id>nullif($4,'')::uuid)
+		and ($5='' or strpos(lower((case when r.tutor_id=$3 then guardian.display_name else tutor.display_name end)||' '||student.display_name),lower($5))>0)
+		order by grant_row.id limit 101`, actor.OrganizationID, string(actor.Role), actor.ID, cursor, term)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(out.Contacts) == 100 {
+			out.NextCursor = out.Contacts[99].ID
+			break
+		}
+		var item GuardianChatContact
+		if err := rows.Scan(&item.ID, &item.GuardianName, &item.StudentName, &item.TutorName, &item.TutorID); err != nil {
+			return out, err
+		}
+		out.Contacts = append(out.Contacts, item)
+	}
+	return out, rows.Err()
+}
+
 // Lock the relation first, then the family link and grant. This matches the
 // existing revocation transactions before the conversation row is locked.
 func lockGuardianGrant(ctx context.Context, tx pgx.Tx, grantID, relationID string) error {

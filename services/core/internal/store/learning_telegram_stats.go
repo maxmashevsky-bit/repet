@@ -14,6 +14,7 @@ type LearningTelegramStats struct {
 	PendingEvents, Queued, Leased             int64
 	Sent, Skipped, Failed, Retries, RateLimit uint64
 	DeliveryDelaySeconds                      float64
+	OldestReadySeconds, FailedLast30Minutes   int64
 }
 
 func (s *Store) observeLearningTelegramDelivery(state, outcome string, delay time.Duration) {
@@ -43,7 +44,10 @@ func (s *Store) LearningTelegramStats(ctx context.Context) (LearningTelegramStat
 	}
 	err := s.db.QueryRow(ctx, `
 		select (select count(*) from learning_telegram_events where expanded_at is null),
-		       count(*) filter (where state='queued'),count(*) filter (where state='leased')
-		from learning_telegram_deliveries where state in ('queued','leased')`).Scan(&stats.PendingEvents, &stats.Queued, &stats.Leased)
+		       count(*) filter (where state='queued'),count(*) filter (where state='leased'),
+		       coalesce(extract(epoch from statement_timestamp()-min(available_at) filter(where available_at<=statement_timestamp())),0)::bigint,
+		       (select count(*) from learning_telegram_deliveries where state='failed' and finished_at>=statement_timestamp()-interval '30 minutes')
+		from learning_telegram_deliveries where state in ('queued','leased')`).Scan(&stats.PendingEvents, &stats.Queued, &stats.Leased,
+		&stats.OldestReadySeconds, &stats.FailedLast30Minutes)
 	return stats, err
 }

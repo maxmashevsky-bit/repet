@@ -4,6 +4,23 @@ import test from "node:test";
 
 const baseURL = process.env.REPET_E2E_URL;
 
+async function openPricingForm(page, expect) {
+  await page.goto(baseURL + "/#pricing");
+  const opener = page.locator("#pricing").getByRole("button", { name: "Записаться бесплатно" });
+  // The fragment scroll and font loading can still move a short viewport.
+  // Wait for a stable, fully visible target. Never repeat the tap itself.
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await expect.poll(() => opener.evaluate(async el => {
+    el.scrollIntoView({ block: "center", behavior: "instant" });
+    const y = el.getBoundingClientRect().top;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const rect = el.getBoundingClientRect();
+    return Math.abs(y - rect.top) < 1 && rect.top >= 0 && rect.bottom <= innerHeight;
+  })).toBe(true);
+  await opener.tap();
+  return opener;
+}
+
 test("mobile application preserves inputs, refreshes consent and reuses an accepted request key", {
   skip: !baseURL && "Set REPET_E2E_URL for the isolated web stand",
   timeout: 60_000,
@@ -33,9 +50,7 @@ test("mobile application preserves inputs, refreshes consent and reuses an accep
     }
   });
 
-  await page.goto(baseURL + "/#pricing");
-  const opener = page.locator("#pricing").getByRole("button", { name: "Записаться бесплатно" });
-  await opener.tap();
+  const opener = await openPricingForm(page, expect);
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeFocused();
   await page.keyboard.press("Tab");
@@ -102,8 +117,7 @@ async function applicationFixture(t) {
   t.after(() => assert.deepEqual(errors, []));
   const panel = page.getByRole("dialog", { name: "Бесплатный пробный урок" });
   const open = async () => {
-    await page.goto(baseURL + "/#pricing");
-    await page.locator("#pricing").getByRole("button", { name: "Записаться бесплатно" }).tap();
+    await openPricingForm(page, expect);
     await expect(panel).toBeVisible();
   };
   return { page, panel, expect, open };

@@ -166,8 +166,10 @@ tests:
         values: '0+1x32'
       - series: 'repet_http_route_requests_total{route="/api/v1/messages/conversations/{conversationID}",method="POST",status_class="4xx"}'
         values: '0+20x32'
-      - series: 'repet_learning_telegram_outcomes_total{outcome="failed"}'
+      - series: 'repet_learning_telegram_failed_last_30_minutes'
         values: '0+1x32'
+      - series: 'repet_learning_telegram_oldest_ready_seconds'
+        values: '0+60x32'
     alert_rule_test:
       - {eval_time: 1m, alertname: RepetChatErrors, exp_alerts: []}
       - eval_time: 10m
@@ -180,3 +182,9 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning}
             exp_annotations: {summary: "Растёт число окончательных ошибок доставки Telegram"}
+      - {eval_time: 5m, alertname: RepetTelegramQueueStalled, exp_alerts: []}
+      - eval_time: 10m
+        alertname: RepetTelegramQueueStalled
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Очередь Telegram ожидает обработки"}

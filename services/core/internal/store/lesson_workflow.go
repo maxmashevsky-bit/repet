@@ -67,6 +67,11 @@ func (s *Store) UpdateLessonWorkflow(ctx context.Context, actor domain.User, les
 		return domain.LessonWorkflow{}, err
 	}
 	defer tx.Rollback(ctx)
+	if input.Action == "reschedule" {
+		if err := lockCalendarWrites(ctx, tx, actor.OrganizationID); err != nil {
+			return domain.LessonWorkflow{}, err
+		}
+	}
 	current, err := scanLessonWorkflow(tx.QueryRow(ctx, lessonWorkflowQuery+" for update of l for share of r", lessonID, actor.OrganizationID, actor.ID))
 	if err != nil {
 		return domain.LessonWorkflow{}, err
@@ -74,6 +79,11 @@ func (s *Store) UpdateLessonWorkflow(ctx context.Context, actor domain.User, les
 	next, err := advance(current)
 	if err != nil {
 		return domain.LessonWorkflow{}, err
+	}
+	if input.Action == "reschedule" && (!next.ScheduledStartAt.Equal(current.ScheduledStartAt) || !next.ScheduledEndAt.Equal(current.ScheduledEndAt)) {
+		if err := checkAvailableLessonSlot(ctx, tx, actor.OrganizationID, actor.ID, current.Student, lessonID, next.ScheduledStartAt, next.ScheduledEndAt); err != nil {
+			return domain.LessonWorkflow{}, err
+		}
 	}
 	if input.Action == "start" || input.Action == "finish" {
 		if err = recordLesson(ctx, tx, actor, lessonID, &next, input); err != nil {

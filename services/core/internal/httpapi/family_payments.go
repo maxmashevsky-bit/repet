@@ -158,3 +158,21 @@ func (s *Server) listRefundRequests(w http.ResponseWriter, r *http.Request) {
 	requests, err := s.store.ListRefundRequests(r.Context(), actor, offset)
 	catalogRespond(w, http.StatusOK, requests, err)
 }
+
+func (s *Server) resolveRefund(w http.ResponseWriter, r *http.Request) {
+	actor, err := s.currentUser(r)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	var input domain.RefundResolution
+	if err := decodeJSON(r, &input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	if err := s.billing.ResolveRefund(r.Context(), actor, chi.URLParam(r, "paymentID"), input); err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "resolved"})
+}

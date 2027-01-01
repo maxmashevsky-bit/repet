@@ -622,7 +622,7 @@ for (const failService of ["api", "web", "proxy"]) {
 test("successful activation retains the previous DB by OID and all previous private files", t => {
   const run = restore(t, "success");
   assert.equal(run.result.status, 0, run.result.stderr);
-  assert.equal(run.result.stderr, "");
+  assert.match(run.result.stderr, /^Restore cutover: [0-9]+ seconds\n$/);
   assert.equal(run.state.injected, false);
   assert.deepEqual(run.state.databases.repet, {oid: candidateOID, data: "migrated", allowConnections: true});
   assert.deepEqual(run.state.databases[run.state.previousDB], {oid: oldOID, data: "original", allowConnections: false});

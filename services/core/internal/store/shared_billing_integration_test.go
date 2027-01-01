@@ -190,6 +190,25 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 	if len(refunds.Items) != 1 || refunds.Items[0].PaymentID != payment {
 		t.Fatal("refund not delivered to the tutor once", refunds)
 	}
+	resolution := domain.RefundResolution{Decision: "returned", ReturnedKopecks: decision.Received / 2, Reason: "Test manual transfer"}
+	if err := st.ResolveRefund(ctx, otherTutor, payment, resolution); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("refund resolution allowed outside teaching relation: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		go func() { results <- st.ResolveRefund(ctx, tutor, payment, resolution) }()
+	}
+	must(<-results)
+	must(<-results)
+	changed := resolution
+	changed.Reason = "Different replay"
+	if err := st.ResolveRefund(ctx, tutor, payment, changed); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("different refund resolution replay: %v", err)
+	}
+	refunds, err = st.ListRefundRequests(ctx, tutor, 0)
+	must(err)
+	if len(refunds.Items) != 1 || refunds.Items[0].ReturnedKopecks != resolution.ReturnedKopecks || refunds.Items[0].ResolvedAt == "" {
+		t.Fatal("manual resolution missing")
+	}
 	outside, err := st.ListRefundRequests(ctx, otherTutor, 0)
 	must(err)
 	if len(outside.Items) != 0 {

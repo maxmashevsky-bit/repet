@@ -2,42 +2,18 @@ package store
 
 import (
 	"context"
-	"time"
 
 	"tutor-platform/services/core/internal/apperr"
 	"tutor-platform/services/core/internal/domain"
 	"tutor-platform/services/core/internal/platform"
 )
 
-type ChatContext struct {
-	Lesson     *ChatContextLesson     `json:"lesson,omitempty"`
-	Assignment *ChatContextAssignment `json:"assignment,omitempty"`
-	Files      []domain.ChatFile      `json:"files"`
-	HasMore    bool                   `json:"has_more"`
-	Before     int64                  `json:"before_sequence,omitempty"`
-}
-
-type ChatContextLesson struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	StartsAt time.Time `json:"starts_at"`
-	EndsAt   time.Time `json:"ends_at"`
-}
-
-type ChatContextAssignment struct {
-	ID     string    `json:"id"`
-	Kind   string    `json:"kind"`
-	Title  string    `json:"title"`
-	Status string    `json:"status"`
-	DueAt  time.Time `json:"due_at"`
-}
-
-func (s *Store) ChatContext(ctx context.Context, actor domain.User, conversationID string, before int64) (ChatContext, error) {
+func (s *Store) ChatContext(ctx context.Context, actor domain.User, conversationID string, before int64) (domain.ChatContext, error) {
 	if !platform.ValidUUID(conversationID) || before < 0 {
-		return ChatContext{}, apperr.ErrBadRequest
+		return domain.ChatContext{}, apperr.ErrBadRequest
 	}
 	// The grant and each resource are evaluated in the same statement snapshot.
-	return catalogJSON[ChatContext](ctx, s.db, `
+	return catalogJSON[domain.ChatContext](ctx, s.db, `
 		with authorized as materialized (
 			select c.id,c.organization_id,c.tutor_id,r.student_id,r.id as relation_id,c.guardian_id
 			from conversations c join relations r on `+conversationTeachingRelation+`

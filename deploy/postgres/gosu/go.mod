@@ -1,6 +1,6 @@
 module tutor-platform/deploy/postgres/gosu
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/tianon/gosu
 

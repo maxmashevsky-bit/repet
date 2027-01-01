@@ -148,7 +148,8 @@ func TestHTTPAuthSecurityPostgres(t *testing.T) {
 			return r
 		}
 		newEmail := uuid() + "@example.test"
-		s := &Server{cfg: cfg, store: st, log: log, provider: auth.DevProvider{}}
+		s := newProductServer(cfg, log, st, st)
+		s.provider = auth.DevProvider{}
 		inFlight := s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Commit the newer values after session lookup and before the handler reads its actor.
 			_, err := pool.Exec(ctx, `update users set role='student', display_name='Updated name', email=$2 where id=$1`, user.ID, newEmail)

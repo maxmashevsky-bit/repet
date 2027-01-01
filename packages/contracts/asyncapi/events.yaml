@@ -21,3 +21,27 @@ channels:
             organizationId: { type: string, format: uuid }
             payload: { type: object }
 
+  postgres-learning-notifications:
+    address: learning_telegram_events
+    description: Durable PostgreSQL outbox used by the learning notification worker. This channel does not publish on the target common bus.
+    messages:
+      LearningNotificationV1:
+        name: LearningNotificationV1
+        payload:
+          type: object
+          required: [id, kind, entity_id, version, scheduled_for, occurred_at]
+          properties:
+            id: { type: integer, minimum: 1 }
+            kind: { type: string, example: lesson_debt_reminder }
+            entity_id: { type: string, format: uuid }
+            version: { type: integer }
+            scheduled_for: { type: string, format: date-time }
+            occurred_at: { type: string, format: date-time }
+        examples:
+          - payload:
+              id: 850
+              kind: lesson_debt_reminder
+              entity_id: 00000000-0000-4000-8000-000000000850
+              version: 3
+              scheduled_for: '2027-01-01T10:00:00Z'
+              occurred_at: '2027-01-01T10:00:00Z'

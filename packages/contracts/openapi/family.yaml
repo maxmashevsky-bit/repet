@@ -137,13 +137,39 @@ paths:
                     maxItems: 20
                     items:
                       type: object
-                      required: [payment_id, student_name, payer_name, created_at]
+                      required: [payment_id, student_name, payer_name, created_at, received_kopecks]
                       properties:
                         payment_id: {type: string, format: uuid}
                         student_name: {type: string}
                         payer_name: {type: string}
                         created_at: {type: string, format: date-time}
+                        received_kopecks: {type: integer, format: int64, minimum: 0}
+                        returned_kopecks: {type: integer, format: int64, minimum: 1}
+                        resolution: {type: string, enum: [returned, declined]}
+                        resolved_at: {type: string, format: date-time}
         '403': {description: Tutor and fresh billing authorization required}
+  /family/payments/{paymentID}/refund-resolution:
+    parameters: [{name: paymentID, in: path, required: true, schema: {type: string, format: uuid}}]
+    put:
+      summary: Record a refund already handled outside Repet. No balance or payment is changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, returned_kopecks, reason]
+              properties:
+                decision: {type: string, enum: [returned, declined]}
+                returned_kopecks: {type: integer, format: int64, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': {description: Resolution recorded or identical replay}
+        '400': {description: Invalid resolution or amount exceeds confirmed payment}
+        '403': {$ref: '#/components/responses/BillingForbidden'}
+        '404': {description: No accessible request}
+        '409': {description: A different resolution is already recorded}
   /family/payments/{paymentID}/refund-request:
     parameters: [{name: paymentID, in: path, required: true, schema: {type: string, format: uuid}}]
     post:

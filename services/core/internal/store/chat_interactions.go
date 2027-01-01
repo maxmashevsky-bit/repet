@@ -29,12 +29,22 @@ func (s *Store) SearchChat(ctx context.Context, actor domain.User, conversationI
 			order by m.sequence desc limit 1001
 		), scanned as (
 			select * from history order by sequence desc limit 1000
+		), located as materialized (
+			-- In a C-locale database lower() leaves Cyrillic uppercase unchanged.
+			-- Keep original text for previews and compute the character position once.
+			select s.*, strpos(
+				translate(lower(s.body), letters.uppercase, letters.lowercase),
+				translate(lower($5), letters.uppercase, letters.lowercase)
+			) as hit_at
+			from scanned s cross join (values
+				('АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ','абвгдеёжзийклмнопрстуфхцчшщъыьэюя')
+			) as letters(uppercase,lowercase)
 		), matches as materialized (
-			select * from scanned where strpos(lower(body),lower($5))>0 order by sequence desc limit 21
+			select * from located where hit_at>0 order by sequence desc limit 21
 		)
 		select jsonb_build_object(
 			'messages',coalesce((select jsonb_agg(jsonb_build_object('id',id,'sequence',sequence,'author_id',author_id,
-				'body',substr(body,greatest(1,strpos(lower(body),lower($5))-48),160)) order by sequence desc)
+				'body',substr(body,greatest(1,hit_at-48),160)) order by sequence desc)
 				from (select * from matches order by sequence desc limit 20) m),'[]'::jsonb),
 			'before_sequence',case when (select count(*)>20 from matches)
 				then (select sequence from matches order by sequence desc offset 19 limit 1)

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"tutor-platform/services/core/internal/store"
+	"tutor-platform/services/core/internal/domain"
 )
 
 // Register inside the authenticated API group in the main server.
@@ -35,7 +35,7 @@ func calendarRangeQuery(r *http.Request) (time.Time, time.Time, int, error) {
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, err
 	}
-	return from, to, offset, store.ValidateCalendarRange(from, to, offset)
+	return from, to, offset, domain.ValidateCalendarRange(from, to, offset)
 }
 
 func (s *Server) calendarLessons(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +49,7 @@ func (s *Server) calendarLessons(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	page, err := s.store.ListCalendarLessons(r.Context(), actor, from, to, offset)
+	page, err := s.schedule.List(r.Context(), actor, from, to, offset)
 	if err != nil {
 		WriteError(w, err)
 		return

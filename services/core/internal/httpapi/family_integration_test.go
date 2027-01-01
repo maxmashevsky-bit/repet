@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"tutor-platform/services/core/internal/apperr"
+	"tutor-platform/services/core/internal/application"
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
@@ -315,12 +318,20 @@ func TestFamilyAccessPostgres(t *testing.T) {
 	if _, e = store.New(pool).FamilyReport(t.Context(), outsider, student.ID, domain.FamilyFilter{AnalyticsFilter: domain.AnalyticsFilter{From: time.Now().Add(-time.Hour), To: time.Now().Add(time.Hour)}}); e == nil {
 		t.Fatal("cross-organization grant")
 	}
+	if err := application.NewFamily(store.New(pool)).Revoke(t.Context(), outsider, invite.Link.ID); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("revoke with different organization: %v", err)
+	}
+	call(pc, "GET", reportPath, nil, 200, nil)
 	if _, e = pool.Exec(t.Context(), `update guardian_links set student_id=$2 where id=$1`, invite.Link.ID, tutor.ID); e == nil {
 		t.Fatal("guardian student changed")
 	}
 	call(foreign, "POST", "/api/v1/family/links/"+invite.Link.ID+"/revoke", map[string]any{}, 404, nil)
 	for range 2 {
 		call(sc, "POST", "/api/v1/family/links/"+invite.Link.ID+"/revoke", map[string]any{}, 200, nil)
+	}
+	var revocations int
+	if err := pool.QueryRow(t.Context(), `select count(*) from audit_events where action='guardian.revoked' and resource_id=$1 and organization_id=$2`, invite.Link.ID, student.OrganizationID).Scan(&revocations); err != nil || revocations != 1 {
+		t.Fatalf("audit after repeated revoke: %d, %v", revocations, err)
 	}
 	call(pc, "GET", reportPath, nil, 404, nil)
 	call(pc, "GET", assignmentPath, nil, 404, nil)
@@ -383,7 +394,18 @@ func TestFamilyAccessPostgres(t *testing.T) {
 		call(parentClient, "GET", reportPath, nil, 200, nil)
 		revoke := "/api/v1/family/links/" + invite.Link.ID + "/revoke"
 		call(tc, "POST", revoke, map[string]any{}, 404, nil)
-		call(sc, "POST", revoke, map[string]any{}, 200, nil)
+		for range 2 {
+			call(parentClient, "POST", revoke, map[string]any{}, 200, nil)
+		}
 		call(parentClient, "GET", reportPath, nil, 404, nil)
+	})
+	t.Run("requesting tutor can cancel only a pending request", func(t *testing.T) {
+		_, invited := reg("student")
+		call(tc, "POST", "/api/v1/family/students/"+student.ID+"/requests", map[string]string{"guardian_email": invited.Email}, 201, &invite)
+		revoke := "/api/v1/family/links/" + invite.Link.ID + "/revoke"
+		call(foreignTutor, "POST", revoke, map[string]any{}, 404, nil)
+		for range 2 {
+			call(tc, "POST", revoke, map[string]any{}, 200, nil)
+		}
 	})
 }

@@ -148,6 +148,7 @@ services:
         HTML_PREVIEW_PUBLIC_URL: http://html.localhost:${HTML_PREVIEW_PORT:-8081}
     logging: *logging
     environment:
+      REPET_MESSAGES_BFF: ${REPET_MESSAGES_BFF:-1}
       API_INTERNAL_URL: http://api:8080
       HTML_PREVIEW_PUBLIC_URL: http://html.localhost:${HTML_PREVIEW_PORT:-8081}
       WEB_CSP_MODE: ${WEB_CSP_MODE:-report-only}

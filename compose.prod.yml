@@ -186,6 +186,7 @@ services:
       target: web
       args: {HTML_PREVIEW_PUBLIC_URL: "https://${HTML_DOMAIN:?Set HTML_DOMAIN}"}
     environment:
+      REPET_MESSAGES_BFF: ${REPET_MESSAGES_BFF:-1}
       API_INTERNAL_URL: http://api:8080
       HTML_PREVIEW_PUBLIC_URL: https://${HTML_DOMAIN:?Set HTML_DOMAIN}
       WEB_CSP_MODE: ${WEB_CSP_MODE:-report-only}

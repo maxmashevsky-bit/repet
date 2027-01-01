@@ -122,6 +122,17 @@ test("messages foundation: two clients poll, unread is per dialog, retries dedup
  await guardianPage.getByRole("button",{name:"Отправить сообщение",exact:true}).click();
  await expect(guardianPage.locator(".bubble p")).toContainText("Подтверждаю время занятия");
  await expect(guardianPage.locator(".student-context")).toContainText("Опубликованные отчёты");
+ for (const width of [761, 1161, 1366]) {
+  await guardianPage.setViewportSize({width, height:936});
+  const heading = guardianPage.locator(".dialog-list-heading h1");
+  await expect(heading).toBeVisible();
+  await expect.poll(() => heading.evaluate(el => {
+   const range = document.createRange();
+   range.selectNodeContents(el);
+   return range.getClientRects().length;
+  })).toBe(1);
+  await expect(guardianPage.getByRole("button",{name:"Отправить чек",exact:true})).toBeVisible();
+ }
  await guardianPage.screenshot({path:dir+"guardian-1366.png",fullPage:true});
  const familyPath = new URL(guardianPage.url()).searchParams.get("conversation");
  await call(guardian,"GET",path,undefined,404);

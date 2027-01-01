@@ -637,6 +637,9 @@ paths:
   /messages/guardian-contacts:
     get:
       summary: List separately authorized tutor-guardian contacts with the child's context
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 120}, description: Search contact or child by name. Enables cursor order.}
+        - {name: cursor, in: query, schema: {type: string, format: uuid}, description: Continue at the returned next_cursor using the same search.}
       responses:
         '200':
           description: Up to 100 grants for the current participant
@@ -646,6 +649,7 @@ paths:
                 type: object
                 required: [contacts]
                 properties:
+                  next_cursor: {type: string, format: uuid}
                   contacts:
                     type: array
                     maxItems: 100
@@ -674,6 +678,32 @@ paths:
                   id: {type: string, format: uuid}
         '400': {$ref: '#/components/responses/BadRequest'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /pages/messages:
+    get:
+      summary: Read the messages page for the current participant
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 120}}
+        - {name: kind, in: query, schema: {type: string, enum: [student, guardian]}}
+        - {name: cursor, in: query, schema: {type: string}, description: Use exactly the next_cursor from a previous page with the same search and filter.}
+        - {name: conversation, in: query, schema: {type: string, format: uuid}}
+        - {name: history, in: query, schema: {type: string, enum: ['1']}, description: Include the first message page and independent context panel for the selected conversation.}
+      responses:
+        '200':
+          description: Up to 100 active conversations and an independently authorized selection. An inaccessible selection is omitted. Reading does not mark messages read.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversations]
+                properties:
+                  conversations: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ChatConversation'}}
+                  next_cursor: {type: string}
+                  selected: {$ref: '#/components/schemas/ChatConversation'}
+                  thread: {$ref: '#/paths/~1messages~1conversations~1{conversationID}/get/responses/200/content/application~1json/schema'}
+                  context: {$ref: './chat-attachments.yaml#/paths/~1messages~1conversations~1{conversationID}~1context/get/responses/200/content/application~1json/schema'}
+                  context_unavailable: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {description: No active session}
   /messages/conversations:
     get:
       responses:

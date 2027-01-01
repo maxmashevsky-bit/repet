@@ -38,7 +38,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: services/core/go.sum
       - name: Test
         shell: bash
@@ -49,6 +49,8 @@ jobs:
       - name: Vet
         working-directory: services/core
         run: go vet ./...
+      - name: Verify Go domain and application boundaries
+        run: python3 scripts/check-domain-boundaries.py .
       - name: Go format
         working-directory: services/core
         run: test -z "$(gofmt -l .)"
@@ -127,7 +129,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: |
             services/core/go.sum
             deploy/proxy/go.sum
@@ -208,7 +210,7 @@ jobs:
           if-no-files-found: warn
 
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
       postgres:
@@ -231,19 +233,27 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: services/core/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Validate browser report checks
         run: node --test scripts/tests/browser-result.test.mjs
-      - name: Install web and browser test dependencies
+      - name: Enable Corepack for browser tests
         run: |
           corepack enable
+      - name: Install locked web dependencies
+        run: |
           (cd apps/web && pnpm install --frozen-lockfile --ignore-scripts)
+      - name: Install Playwright test tools
+        run: |
           npm install --prefix "$RUNNER_TEMP/repet-browser-tools" --ignore-scripts --no-audit --no-fund playwright@1.58.2
+      - name: Install Chromium and system dependencies
+        run: |
           "$RUNNER_TEMP/repet-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Install PDF and database tools
+        run: |
           sudo apt-get install -y poppler-utils python3-pil python3-reportlab postgresql-client
       - name: Browser scenarios with confirmed email
         run: |
@@ -252,6 +262,7 @@ jobs:
           sh scripts/ci-browser.sh
       - name: Telegram link, notifications and receipts over HTTPS
         env:
+          REPET_CI_SPLIT_NOTIFICATION_WORKER: '1'
           REPET_E2E_AUTH_DATABASE_URL: postgres://tutor:tutor@127.0.0.1:5432/repet_e2e_ci_telegram?sslmode=disable
         run: |
           createdb --maintenance-db='postgres://tutor:tutor@127.0.0.1:5432/postgres?sslmode=disable' repet_e2e_ci_telegram

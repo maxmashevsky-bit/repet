@@ -67,7 +67,11 @@ func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]dom
 }
 
 func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([]domain.Conversation, error) {
-	rows, err := q.Query(ctx, `
+	return readConversations(ctx, q, actor, conversationListOrder)
+}
+
+func readConversations(ctx context.Context, q rowsQuerier, actor domain.User, suffix string, args ...any) ([]domain.Conversation, error) {
+	return queryConversations(ctx, q, `
 		select c.id::text, c.tutor_id::text, tutor.display_name, student.id::text, student.display_name,
 		  coalesce(c.guardian_chat_grant_id::text,''),coalesce(c.guardian_id::text,''),coalesce(guardian.display_name,''),coalesce(c.relation_id::text,''),
 		  case when last.body is null then '' when last.body<>'' then last.body when last.file_id is not null then 'Файл'
@@ -76,7 +80,11 @@ func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([
 		  (select count(*) from messages m where m.conversation_id=c.id and m.author_id<>$3 and m.sequence>coalesce((select last_sequence from message_read_cursors where conversation_id=c.id and user_id=$3),0))
 		`+conversationListFrom+` `+conversationLastMessage+`
 		left join chat_notification_preferences pref on pref.conversation_id=c.id and pref.user_id=$3
-		where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
+		where `+conversationListAccess+` `+suffix, append([]any{actor.OrganizationID, string(actor.Role), actor.ID}, args...)...)
+}
+
+func queryConversations(ctx context.Context, q rowsQuerier, statement string, args ...any) ([]domain.Conversation, error) {
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +906,7 @@ func (s *Store) MarkNotificationRead(ctx context.Context, actor domain.User, not
 	if !platform.ValidUUID(notificationID) {
 		return apperr.ErrBadRequest
 	}
-	tag, err := s.db.Exec(ctx, `update notifications set read_at=coalesce(read_at, now()) where id=$1 and organization_id=$2 and user_id=$3`, notificationID, actor.OrganizationID, actor.ID)
+	tag, err := s.db.Exec(ctx, `update notifications set read_at=coalesce(read_at, now()) where `+visibleNotification+` and id=$3`, actor.OrganizationID, actor.ID, notificationID)
 	if err != nil {
 		return err
 	}
@@ -909,7 +917,7 @@ func (s *Store) MarkNotificationRead(ctx context.Context, actor domain.User, not
 }
 
 func (s *Store) MarkAllNotificationsRead(ctx context.Context, actor domain.User) error {
-	_, err := s.db.Exec(ctx, `update notifications set read_at=now() where organization_id=$1 and user_id=$2 and read_at is null`, actor.OrganizationID, actor.ID)
+	_, err := s.db.Exec(ctx, `update notifications set read_at=now() where `+visibleNotification+` and read_at is null`, actor.OrganizationID, actor.ID)
 	return err
 }
 

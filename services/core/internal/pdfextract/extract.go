@@ -46,12 +46,25 @@ type Runner interface {
 type Commands struct{}
 
 func (Commands) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if !validPDFToolArguments(dir, name, args) {
+		return nil, errors.New("invalid arguments for PDF tool")
+	}
+	var cmd *exec.Cmd
 	switch name {
-	case "pdfinfo", "pdfdetach", "pdftotext", "pdftoppm", "pdfimages":
+	case "pdfinfo":
+		cmd = exec.CommandContext(ctx, "pdfinfo")
+	case "pdfdetach":
+		cmd = exec.CommandContext(ctx, "pdfdetach")
+	case "pdftotext":
+		cmd = exec.CommandContext(ctx, "pdftotext")
+	case "pdftoppm":
+		cmd = exec.CommandContext(ctx, "pdftoppm")
+	case "pdfimages":
+		cmd = exec.CommandContext(ctx, "pdfimages")
 	default:
 		return nil, errors.New("unsupported PDF tool")
 	}
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- The executable is allowlisted above and extraction supplies fixed options and worker-owned paths.
+	cmd.Args = append(cmd.Args, args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "HOME=" + dir, "XDG_CACHE_HOME=" + dir, "TMPDIR=" + dir}
 	out := limitedBuffer{limit: 1 << 20}
@@ -65,6 +78,44 @@ func (Commands) Run(ctx context.Context, dir, name string, args ...string) ([]by
 		return nil, ErrInvalidPDF
 	}
 	return out.buffer.Bytes(), nil
+}
+
+// Match only the invocations used by the document pipeline. In particular,
+// a request filename, an extra option, or a path outside the worker directory
+// cannot supply an argument to Poppler.
+func validPDFToolArguments(dir, tool string, args []string) bool {
+	input := filepath.Join(dir, "source.pdf")
+	match := func(fixed ...string) bool {
+		if len(args) != len(fixed) {
+			return false
+		}
+		for i, value := range fixed {
+			if value == "{page}" {
+				n, err := strconv.Atoi(args[i])
+				if err != nil || n < 1 || n > maxAttachmentPages || strconv.Itoa(n) != args[i] {
+					return false
+				}
+			} else if args[i] != value {
+				return false
+			}
+		}
+		return true
+	}
+	switch tool {
+	case "pdfinfo":
+		return match(input)
+	case "pdfdetach":
+		return match("-list", input)
+	case "pdftotext":
+		return match("-f", "1", "-l", "{page}", "-layout", "-enc", "UTF-8", input, "-")
+	case "pdftoppm":
+		return match("-f", "1", "-l", "{page}", "-forcenum", "-scale-to", "1600", "-png", input, filepath.Join(dir, "page")) ||
+			match("-f", "{page}", "-l", "{page}", "-singlefile", "-scale-to", "1600", "-png", input, filepath.Join(dir, "preview"))
+	case "pdfimages":
+		return match("-list", input) || match("-png", input, filepath.Join(dir, "figure"))
+	default:
+		return false
+	}
 }
 
 type limitedBuffer struct {

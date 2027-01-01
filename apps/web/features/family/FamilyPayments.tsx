@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import type { CatalogPage } from "../../shared/api/catalog";
 import { ApiError } from "../../shared/api/client";
-import { familyApi, type FamilyBillingAccount, type FamilyPayment, type Reconciliation, type PendingFamilyPayment } from "../../shared/api/family";
+import { familyApi, type FamilyBillingAccount, type FamilyPayment, type Reconciliation, type PendingFamilyPayment, type RefundRequest } from "../../shared/api/family";
 import { ReviewPager } from "../learning-reviews/ReviewUI";
 import { EditorDialog } from "../material-library/EditorDialogs";
 import { usePolling } from "../messages/usePolling";
@@ -223,7 +223,59 @@ function RefundButton({payment, refresh}: {payment: FamilyPayment; refresh: () =
   </>;
 }
 
+function RefundResolutionDialog({ item, close, refresh }: { item: RefundRequest; close: () => void; refresh: () => void }) {
+  const [decision, setDecision] = useState<"returned" | "declined">("returned");
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const gate = useRef(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (gate.current) return;
+    const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(amount.trim());
+    const kopecks = decision === "declined" ? 0 : match
+      ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"))
+      : NaN;
+    if (decision === "returned" && (!Number.isSafeInteger(kopecks) || kopecks <= 0 || kopecks > item.received_kopecks)) {
+      setError(new Error("Введите сумму фактического перевода, не превышающую сумму оплаты."));
+      return;
+    }
+    gate.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await familyApi.resolveRefund(item.payment_id, { decision, returned_kopecks: kopecks, reason: reason.trim() });
+      close();
+      refresh();
+    } catch (reason) {
+      setError(reason);
+    } finally {
+      gate.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <EditorDialog title="Результат возврата" close={close} busy={busy}>
+    <form className="form-stack" onSubmit={submit}>
+      <p>Укажите результат уже принятого решения. Запись не переводит деньги и не меняет остаток занятий.</p>
+      <label>Решение<select value={decision} disabled={busy} onChange={event => setDecision(event.target.value === "declined" ? "declined" : "returned")}>
+        <option value="returned">Деньги переведены вручную</option>
+        <option value="declined">Отказано</option>
+      </select></label>
+      {decision === "returned" && <label>Фактическая сумма возврата, ₽
+        <input value={amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" maxLength={14} disabled={busy} required />
+      </label>}
+      <label>Основание<textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={500} disabled={busy} required /></label>
+      {error ? <PaymentAccessError error={error} onConfirmed={() => setError(undefined)}/> : null}
+      <button type="submit" disabled={busy || !reason.trim()}>Сохранить результат</button>
+    </form>
+  </EditorDialog>;
+}
+
 function RefundRequests({revision, refresh}: {revision: number; refresh: () => void}) {
+  const [resolving, setResolving] = useState<RefundRequest>();
   const [offset, setOffset] = useState(0);
   const load = useCallback((signal: AbortSignal) => familyApi.refundRequests(offset, signal), [offset]);
   const result = usePaymentData(load, revision);
@@ -242,9 +294,13 @@ function RefundRequests({revision, refresh}: {revision: number; refresh: () => v
     {result?.data && <>
       {result.data.items.length ? <div className="family-rows">{result.data.items.map(item => <article key={item.payment_id}>
         <div><h3>{item.student_name}</h3><p>Плательщик — {item.payer_name}</p><time dateTime={item.created_at}>{familyDate(item.created_at)}</time></div>
-        <ReceiptDownload paymentID={item.payment_id}/>
+        <div className="actions"><ReceiptDownload paymentID={item.payment_id}/>
+          {item.resolution ? <span role="status">{item.resolution === "declined" ? "Отказано" : `Возвращено ${money(item.returned_kopecks ?? 0)}`}</span>
+            : <button className="secondary" type="button" onClick={() => setResolving(item)}>Записать решение</button>}
+        </div>
       </article>)}</div> : <p className="muted">Запросов пока нет.</p>}
       <ReviewPager page={result.data} label="Страницы запросов на возврат" change={setOffset}/>
+      {resolving && <RefundResolutionDialog item={resolving} close={() => setResolving(undefined)} refresh={refresh}/> }
     </>}
   </section>;
 }

@@ -52,12 +52,17 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Статистика очереди PDF недоступна"}
       - alert: RepetChatErrors
-        expr: sum(increase(repet_http_route_requests_total{route=~"/api/v1/messages/.*",status_class="5xx"}[10m])) > 3
+        expr: sum(increase(repet_http_route_requests_total{route=~"/api/v1/(messages/.*|pages/messages)",status_class="5xx"}[10m])) > 3
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Повторяются серверные ошибки переписки"}
       - alert: RepetTelegramDeliveryFailures
-        expr: sum(increase(repet_learning_telegram_outcomes_total{outcome="failed"}[30m])) > 3
+        expr: max(repet_learning_telegram_failed_last_30_minutes) > 3
         for: 2m
         labels: {severity: warning}
         annotations: {summary: "Растёт число окончательных ошибок доставки Telegram"}
+      - alert: RepetTelegramQueueStalled
+        expr: max(repet_learning_telegram_oldest_ready_seconds) > 120
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Очередь Telegram ожидает обработки"}

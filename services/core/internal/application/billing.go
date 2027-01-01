@@ -8,6 +8,7 @@ import (
 
 type paymentRepository interface {
 	ReconcilePayment(context.Context, domain.User, string, domain.PaymentDecision) error
+	ResolveRefund(context.Context, domain.User, string, domain.RefundResolution) error
 }
 
 type Billing struct {
@@ -23,4 +24,11 @@ func (b Billing) Reconcile(ctx context.Context, actor domain.User, paymentID str
 		return err
 	}
 	return b.repository.ReconcilePayment(ctx, actor, paymentID, decision)
+}
+
+func (b Billing) ResolveRefund(ctx context.Context, actor domain.User, paymentID string, input domain.RefundResolution) error {
+	if err := input.Validate(); err != nil {
+		return err
+	}
+	return b.repository.ResolveRefund(ctx, actor, paymentID, input)
 }

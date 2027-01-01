@@ -109,8 +109,8 @@ function AssignmentPreview({ conversation, id, timezone }: { conversation: strin
   </div>;
 }
 
-export function ChatAttachmentView({ attachment, conversation, timezone, pending = false, onSendAsReceipt }: {
-  attachment: ChatAttachment; conversation: string; timezone: string; pending?: boolean; onSendAsReceipt?: () => void;
+export function ChatAttachmentView({ attachment, conversation, timezone, pending = false, onSendAsReceipt, onReview }: {
+  attachment: ChatAttachment; conversation: string; timezone: string; pending?: boolean; onReview?: (assignment: string, attempt?: number) => void; onSendAsReceipt?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const { available, id, file, kind, title, homework_attempt: attempt } = attachment;
@@ -132,7 +132,12 @@ export function ChatAttachmentView({ attachment, conversation, timezone, pending
       }}>Скачать файл <Icon name="download" size={16}/></button>}
     </> : kind === "lesson" ? <a href={`/tasks/library/${id}`} className="button secondary" aria-disabled={pending}
       onClick={event => { if (pending) event.preventDefault(); }}>Открыть урок <Icon name="arrow" size={16}/></a> :
-      attempt ? <a className="button secondary" href={`/tasks/${id}?attempt=${attempt}`}>Открыть сдачу <Icon name="arrow" size={16}/></a> : <>
+      attempt ? <a className="button secondary" href={`/tasks/${id}?attempt=${attempt}`} onClick={event => {
+        if (onReview && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          onReview(id, attempt);
+        }
+      }}>Открыть сдачу <Icon name="arrow" size={16}/></a> : <>
         <button type="button" className="secondary" disabled={pending} aria-expanded={open} onClick={() => setOpen(value => !value)}>
           {open ? "Свернуть задание" : "Посмотреть задание"}
         </button>

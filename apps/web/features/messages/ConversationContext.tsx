@@ -14,11 +14,13 @@ const statuses: Record<string, string> = {
   assigned: "Назначено", overdue: "Просрочено", revision: "На доработке", submitted: "На проверке", done: "Проверено",
 };
 
-export function ConversationContext({ id, name, role, timezone, teacher, family, onClose, onRemind }: {
+export function ConversationContext({ id, name, role, timezone, teacher, family, onClose, onRemind, onReview, initial, initialUnavailable }: {
+  onReview?: (assignment: string) => void;
+  initial?: ChatContext; initialUnavailable?: boolean;
   id: string; name: string; role: string; timezone: string; teacher: boolean; family?: { student: string; isGuardian: boolean }; onClose?: () => void; onRemind?: (text: string) => void;
 }) {
-  const [context, setContext] = useState<ChatContext>();
-  const [error, setError] = useState("");
+  const [context, setContext] = useState<ChatContext | undefined>(initial);
+  const [error, setError] = useState(initialUnavailable ? "Не удалось загрузить информацию о чате." : "");
   const [expanded, setExpanded] = useState(false);
   const [pages, setPages] = useState<ChatContext[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -89,7 +91,13 @@ export function ConversationContext({ id, name, role, timezone, teacher, family,
           <h3>{assignment.title}</h3>
           <small>До {formatDateTime(assignment.due_at, timezone)}</small>
           <Link className={teacher && assignment.status === "submitted" ? "chat-homework-link review" : "chat-homework-link"}
-            href={assignment.kind === "text" ? `/tasks?task=${assignment.id}` : `/tasks/${assignment.id}`}>
+            href={assignment.kind === "text" ? `/tasks?task=${assignment.id}` : `/tasks/${assignment.id}`}
+            onClick={event => {
+              if (onReview && assignment.kind === "file" && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                event.preventDefault();
+                onReview(assignment.id);
+              }
+            }}>
             {teacher && assignment.status === "submitted" ? "Проверить работу" : "Открыть работу"}
           </Link>
         </div> : family ? family.isGuardian ? <Link className="chat-homework-link" href={`/family/${family.student}?view=assignments`}>Опубликованные отчёты</Link> : <p className="chat-context-empty">Опубликованные отчёты доступны в семейном кабинете</p> : <p className="chat-context-empty">Домашних заданий пока нет</p>}

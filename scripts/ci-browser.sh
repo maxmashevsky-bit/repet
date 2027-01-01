@@ -78,6 +78,7 @@ export SMTP_ADDR=${REPET_CI_SMTP_ADDR:-127.0.0.1:1025} SMTP_FROM=no-reply@repet.
 export APP_ENV=development APP_PUBLIC_URL=$REPET_E2E_URL CORS_ALLOWED_ORIGINS=$REPET_E2E_URL
 export REQUIRE_EMAIL_VERIFICATION=true DEV_AUTH_ENABLED=false
 export RATE_LIMIT_REGISTER_IP_PER_HOUR=120 RATE_LIMIT_REGISTER_TOTAL_PER_HOUR=120
+export TUTOR_APPLICATION_OWNER_EMAIL="qa-ci-$suite-$(openssl rand -hex 8)@example.test"
 mkdir -p "$OBJECT_STORAGE_PATH"
 go -C services/core build -buildvcs=false -o "$work/api" ./cmd/api
 if [ -z "${REPET_CI_PDF_EXTRACTOR_URL:-}" ]; then
@@ -87,7 +88,6 @@ if [ -z "${REPET_CI_PDF_EXTRACTOR_URL:-}" ]; then
 fi
 if [ "$suite" = telegram ]; then
   export BOT_INTERNAL_ADDR=127.0.0.1:8182 BOT_INTERNAL_URL=http://127.0.0.1:8182
-  export TUTOR_APPLICATION_OWNER_EMAIL=qa-ci-telegram-owner@example.test
   export TELEGRAM_BRIDGE_CHAT_ID=9843011 TUTOR_APPLICATION_TELEGRAM_CHAT_ID=9843011
   export TELEGRAM_APPLICATION_ACTIONS=true LEARNING_TELEGRAM_USE_BRIDGE=true
   export LEARNING_TELEGRAM_BOT_USERNAME=RepetCIFixtureBot
@@ -113,11 +113,28 @@ if [ "$suite" = telegram ]; then
   node scripts/tests/https-loopback-proxy.mjs "$REPET_E2E_URL" "$web" "$work/tls.key" "$work/tls.crt" > "$logs/https.log" 2>&1 &
   workers="$workers $!"
 else
-  export TUTOR_APPLICATION_OWNER_EMAIL=qa-ci-journey-owner@example.test
   REPET_TEST_PDF=$(python3 scripts/create-pdf-test-fixture.py)
   export REPET_TEST_PDF
 fi
-(cd services/core && exec "$work/api") > "$logs/api.log" 2>&1 &
+if [ "${REPET_CI_SPLIT_NOTIFICATION_WORKER:-0}" = 1 ]; then
+  (cd services/core && exec "$work/api" -migrate-only) > "$logs/migrations.log" 2>&1
+  worker_password=$(openssl rand -hex 24)
+  REPET_FIXTURE_WORKER_PASSWORD="$worker_password" psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+    -f scripts/tests/notification-worker-role.sql > "$logs/notification-worker-role.log" 2>&1
+  notification_dsn=$(REPET_FIXTURE_WORKER_PASSWORD="$worker_password" node --input-type=module -e '
+    const url = new URL(process.env.DATABASE_URL);
+    url.username = "repet_ci_notifications";
+    url.password = process.env.REPET_FIXTURE_WORKER_PASSWORD;
+    process.stdout.write(url.href);
+  ')
+  unset worker_password
+  (cd services/core && DATABASE_URL="$notification_dsn" REPET_NOTIFICATION_MODE=worker exec "$work/api") > "$logs/notification-worker.log" 2>&1 &
+  notification_worker=$!
+  workers="$workers $notification_worker"
+  (cd services/core && REPET_NOTIFICATION_MODE=external exec "$work/api") > "$logs/api.log" 2>&1 &
+else
+  (cd services/core && exec "$work/api") > "$logs/api.log" 2>&1 &
+fi
 workers="$workers $!"
 (cd apps/web && pnpm exec next build --webpack) > "$logs/build.log" 2>&1
 cp -R apps/web/.next/static apps/web/.next/standalone/.next/
@@ -141,6 +158,10 @@ done
 if [ "$suite" = telegram ]; then
   curl -fsS --max-time 5 --cacert "$work/tls.crt" "$REPET_E2E_URL/login" >/dev/null
   curl -fsS --max-time 5 "$LEARNING_TELEGRAM_BOT_API_URL/state" >/dev/null
+  if [ "${REPET_CI_SPLIT_NOTIFICATION_WORKER:-0}" = 1 ]; then
+    kill -0 "$notification_worker"
+    grep -q 'notification worker started' "$logs/notification-worker.log"
+  fi
   "$work/telegram-bot" -check-learning > "$logs/telegram-check.log" 2>&1
   "$work/telegram-bot" > "$logs/telegram-bot.log" 2>&1 &
   workers="$workers $!"
@@ -152,4 +173,11 @@ cat "$logs/results.tap"
 if [ "$result" -ne 0 ]; then exit "$result"; fi
 if [ "$full_suite" = 1 ]; then
   node scripts/tests/browser-result.mjs "$suite" "$logs/results.tap"
+fi
+if [ "${REPET_CI_SPLIT_NOTIFICATION_WORKER:-0}" = 1 ]; then
+  kill -0 "$notification_worker"
+  if grep -Eq 'learning notifications queue cleanup failed|event expansion failed|queue claim failed|queue processing failed' "$logs/notification-worker.log"; then
+    cat "$logs/notification-worker.log" >&2
+    exit 1
+  fi
 fi

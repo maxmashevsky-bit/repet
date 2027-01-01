@@ -37,6 +37,13 @@ type Server struct {
 	homework      application.Homework
 	lessons       application.Lessons
 	billing       application.Billing
+	family        application.Family
+	notifications application.Notifications
+	messagesView  application.MessagesPage
+	sessions      application.Sessions
+	profile       application.Profile
+	relationships application.Relationships
+	schedule      application.Schedule
 }
 
 func NewServer(cfg config.Config, log *slog.Logger, st *store.Store, provider auth.IdentityProvider) http.Handler {
@@ -53,6 +60,10 @@ func newProductServer(cfg config.Config, log *slog.Logger, st *store.Store, limi
 		inviteStudent: identity.NewStudentInvitation(st),
 		messaging:     application.NewMessaging(st), homework: application.NewHomework(st),
 		lessons: application.NewLessons(st), billing: application.NewBilling(st),
+		family: application.NewFamily(st), notifications: application.NewNotifications(st),
+		messagesView: application.NewMessagesPage(st, st),
+		sessions:     application.NewSessions(st), profile: application.NewProfile(st), relationships: application.NewRelationships(st),
+		schedule: application.NewSchedule(st),
 	}
 }
 
@@ -155,6 +166,7 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 		api.Get("/api/v1/relations", s.listRelations)
 		api.Post("/api/v1/relations/{relationID}/end", s.endRelation)
 		api.Post("/api/v1/lessons", s.createLesson)
+		api.Get("/api/v1/pages/messages", s.messagesPage)
 		api.Get("/api/v1/messages/conversations", s.listConversations)
 		api.Get("/api/v1/messages/guardian-contacts", s.guardianChatContacts)
 		api.Post("/api/v1/messages/guardian-contacts/{grantID}", s.startGuardianChat)
@@ -199,7 +211,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(store.SessionCookieName); err == nil {
-		if err := s.store.RevokeSession(r.Context(), cookie.Value); err != nil {
+		if err := s.sessions.Logout(r.Context(), cookie.Value); err != nil {
 			WriteError(w, err)
 			return
 		}
@@ -243,6 +255,13 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
+	profile, err := s.profile.Read(r.Context(), user)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	// Profile reads do not own session or MFA attributes.
+	user.DisplayName, user.Timezone, user.Locale = profile.DisplayName, profile.Timezone, profile.Locale
 	WriteJSON(w, http.StatusOK, user)
 }
 
@@ -261,7 +280,7 @@ func (s *Server) updateProfile(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	updated, err := s.store.UpdateProfile(r.Context(), user, req.DisplayName, req.Timezone, req.Locale)
+	updated, err := s.profile.Update(r.Context(), user, req.DisplayName, req.Timezone, req.Locale)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -324,7 +343,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		response.Conversations = roster.Conversations
 	}
 	if !conditionalRoster && (len(include) == 0 || include["relations"]) {
-		items, err := s.store.ListRelations(r.Context(), user)
+		items, err := s.relationships.List(r.Context(), user)
 		if err != nil {
 			WriteError(w, err)
 			return
@@ -364,7 +383,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		response.Conversations = &items
 	}
 	if len(include) == 0 || include["notifications"] {
-		items, err := s.store.ListNotifications(r.Context(), user)
+		items, err := s.notifications.List(r.Context(), user, 0)
 		if err != nil {
 			WriteError(w, err)
 			return
@@ -372,7 +391,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		response.Notifications = &items
 	}
 	if include["notification_summary"] && response.NotificationSummary == nil {
-		summary, err := s.store.NotificationSummary(r.Context(), user)
+		summary, err := s.notifications.Summary(r.Context(), user)
 		if err != nil {
 			WriteError(w, err)
 			return
@@ -436,7 +455,7 @@ func (s *Server) listRelations(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	relations, err := s.store.ListRelations(r.Context(), user)
+	relations, err := s.relationships.List(r.Context(), user)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -460,7 +479,7 @@ func (s *Server) createLesson(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	lesson, err := s.store.CreateLesson(r.Context(), user, req.RelationID, req.Title, req.StartsAt, req.EndsAt)
+	lesson, err := s.schedule.Book(r.Context(), user, req.RelationID, req.Title, req.StartsAt, req.EndsAt)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -722,7 +741,7 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	items, err := s.store.ListNotificationsPage(r.Context(), user, offset)
+	items, err := s.notifications.List(r.Context(), user, offset)
 	if err != nil {
 		WriteError(w, err)
 		return
@@ -736,7 +755,7 @@ func (s *Server) markNotificationRead(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	if err := s.store.MarkNotificationRead(r.Context(), user, chi.URLParam(r, "notificationID")); err != nil {
+	if err := s.notifications.MarkRead(r.Context(), user, chi.URLParam(r, "notificationID")); err != nil {
 		WriteError(w, err)
 		return
 	}
@@ -749,7 +768,7 @@ func (s *Server) markAllNotificationsRead(w http.ResponseWriter, r *http.Request
 		WriteError(w, err)
 		return
 	}
-	if err := s.store.MarkAllNotificationsRead(r.Context(), user); err != nil {
+	if err := s.notifications.MarkAllRead(r.Context(), user); err != nil {
 		WriteError(w, err)
 		return
 	}
@@ -761,7 +780,7 @@ type sessionUserKey struct{}
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cookie, err := r.Cookie(store.SessionCookieName); err == nil {
-			user, err := s.store.UserBySessionToken(r.Context(), cookie.Value)
+			user, err := s.sessions.Authenticate(r.Context(), cookie.Value)
 			if err == nil {
 				if !s.verificationAllowed(w, r, user) || !s.mfaAllowed(w, r, &user) {
 					return

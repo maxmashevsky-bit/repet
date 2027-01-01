@@ -26,7 +26,7 @@ function writtenQuestions(work: FileHomework, attempt: number) {
     (attempt <= 1 || prior?.marks[q.id]?.status === "redo") ? [{ ...q, number: work.document.first + i }] : []);
 }
 
-export function FileHomeworkPage({ assignmentID }: { assignmentID: string }) {
+export function FileHomeworkPage({ assignmentID, attempt, embedded, onChanged }: { assignmentID: string; attempt?: number; embedded?: boolean; onChanged?: () => void }) {
   const { dashboard } = useWorkspace();
   const search = useSearchParams();
   const [data, setData] = useState<FileHomework>();
@@ -41,13 +41,13 @@ export function FileHomeworkPage({ assignmentID }: { assignmentID: string }) {
   }, [assignmentID, dashboard.user.id, retry]);
   if (error) return <div className={styles.stack}><p role="alert">{error}</p><button className="secondary" type="button" onClick={() => { setError(""); setRetry(n => n + 1); }}>Повторить</button></div>;
   if (data?.id !== assignmentID) return <p role="status">Загружаем задание…</p>;
-  const requested = Number(search.get("attempt"));
+  const requested = attempt ?? (embedded ? 0 : Number(search.get("attempt")));
   return <HomeworkWork key={`${dashboard.user.id}:${data.id}:${data.attempt}:${data.status}`}
-    work={data} teacher={dashboard.user.role === "tutor"} requested={requested} change={setData} />;
+    work={data} teacher={dashboard.user.role === "tutor"} requested={requested} embedded={embedded} change={value => { setData(value); onChanged?.(); }} />;
 }
 
-function HomeworkWork({ work, teacher, requested, change }: {
-  work: FileHomework; teacher: boolean; requested: number; change: (work: FileHomework) => void;
+function HomeworkWork({ work, teacher, requested, change, embedded }: {
+  work: FileHomework; teacher: boolean; requested: number; embedded?: boolean; change: (work: FileHomework) => void;
 }) {
   const { dashboard } = useWorkspace();
   const [mobile, setMobile] = useState("Ответы");
@@ -60,7 +60,7 @@ function HomeworkWork({ work, teacher, requested, change }: {
   return <section className={styles.page}>
     <div className={styles.heading}>
       <div>
-        <Link className="inline-link" href="/tasks">← К заданиям</Link>
+        {!embedded && <Link className="inline-link" href="/tasks">← К заданиям</Link>}
         <h1>{work.document.title}</h1>
         <p className="muted">Сдать до {formatDateTime(work.due_at, dashboard.user.timezone)} · {statusLabel[work.status]}</p>
       </div>

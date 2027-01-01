@@ -29,7 +29,10 @@ export type FamilyPayment = {
   id: string; lessons: number; price_kopecks: number; status: "pending" | FamilyPaymentDecision;
   created_at: string; decided_at: string | null;
 };
-export type RefundRequest = {payment_id:string; student_name:string; payer_name:string; created_at:string};
+export type RefundRequest = {
+  payment_id: string; student_name: string; payer_name: string; created_at: string;
+  received_kopecks: number; resolution?: "returned" | "declined"; returned_kopecks?: number; resolved_at?: string;
+};
 export type PendingFamilyPayment = FamilyPayment & {relation_id: string; student_name: string; payer_name:string; unpaid:number; balance:number};
 type FamilyPaymentInput = {
   declared_kopecks?: number;
@@ -76,6 +79,8 @@ export const familyApi={
    request<CatalogPage<PendingFamilyPayment>>(`${paymentsPath}/pending?offset=${offset}`, {signal}),
  refundRequests: (offset: number, signal?: AbortSignal) =>
    request<CatalogPage<RefundRequest>>(`/api/v1/family/refund-requests?offset=${offset}`, {signal}),
+ resolveRefund: (id: string, input: { decision: "returned" | "declined"; returned_kopecks: number; reason: string }) =>
+   request<{ status: "resolved" }>(`${paymentsPath}/${encodeURIComponent(id)}/refund-resolution`, { method: "PUT", body: JSON.stringify(input) }),
  requestRefund: (id: string) => post(`${paymentsPath}/${encodeURIComponent(id)}/refund-request`),
  submitPayment: (relationID: string, input: FamilyPaymentInput) => post(relationPaymentsPath(relationID), input),
  downloadReceipt,

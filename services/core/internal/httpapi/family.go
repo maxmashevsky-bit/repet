@@ -34,6 +34,7 @@ func (s *Server) familyRoutes(r chi.Router) {
 		billing.Get("/api/v1/family/payments/pending", s.pendingFamilyPayments)
 		billing.Get("/api/v1/family/refund-requests", s.listRefundRequests)
 		billing.Post("/api/v1/family/payments/{paymentID}/refund-request", s.requestRefund)
+		billing.Put("/api/v1/family/payments/{paymentID}/refund-resolution", s.resolveRefund)
 		billing.Get("/api/v1/family/payments/{paymentID}/receipt", s.familyPaymentReceipt)
 		billing.Patch("/api/v1/family/payments/{paymentID}", s.decideFamilyPayment)
 	})
@@ -140,7 +141,7 @@ func (s *Server) revokeGuardianLink(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, e)
 		return
 	}
-	e = s.store.RevokeGuardianLink(r.Context(), u, chi.URLParam(r, "linkID"))
+	e = s.family.Revoke(r.Context(), u, chi.URLParam(r, "linkID"))
 	catalogRespond(w, 200, map[string]string{"status": "revoked"}, e)
 }
 func familyFilter(r *http.Request) (domain.FamilyFilter, error) {

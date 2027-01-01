@@ -73,6 +73,8 @@ func (s *Server) learningTelegramMetrics(w io.Writer, r *http.Request) {
 	}
 	// #nosec G705 -- Plain-text Prometheus samples interpolate numbers only.
 	fmt.Fprintf(w, "repet_learning_telegram_queue_stats_up 1\nrepet_learning_telegram_pending_events %d\nrepet_learning_telegram_jobs{state=\"queued\"} %d\nrepet_learning_telegram_jobs{state=\"leased\"} %d\n", stats.PendingEvents, stats.Queued, stats.Leased)
+	// #nosec G705 -- Plain-text Prometheus samples interpolate numbers only.
+	fmt.Fprintf(w, "repet_learning_telegram_oldest_ready_seconds %d\nrepet_learning_telegram_failed_last_30_minutes %d\n", stats.OldestReadySeconds, stats.FailedLast30Minutes)
 	fmt.Fprintln(w, "# TYPE repet_learning_telegram_outcomes_total counter")
 	// #nosec G705 -- Plain-text Prometheus samples interpolate numbers only.
 	fmt.Fprintf(w, "repet_learning_telegram_outcomes_total{outcome=\"sent\"} %d\nrepet_learning_telegram_outcomes_total{outcome=\"skipped\"} %d\nrepet_learning_telegram_outcomes_total{outcome=\"failed\"} %d\nrepet_learning_telegram_outcomes_total{outcome=\"retry\"} %d\n", stats.Sent, stats.Skipped, stats.Failed, stats.Retries)

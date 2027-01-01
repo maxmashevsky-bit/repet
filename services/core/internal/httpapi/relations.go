@@ -12,7 +12,7 @@ func (s *Server) endRelation(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	if err = s.store.EndRelation(r.Context(), actor, chi.URLParam(r, "relationID")); err != nil {
+	if err = s.relationships.End(r.Context(), actor, chi.URLParam(r, "relationID")); err != nil {
 		WriteError(w, err)
 		return
 	}

@@ -37,11 +37,11 @@ function page(){
  const view=component("../features/messages/MessagesPage.tsx",{
   "next/navigation":{useSearchParams:()=>search,usePathname:()=>"/messages",useRouter:()=>router},
   "./ContactAvatar":{ContactAvatar:()=>null},"./ConversationContext":{ConversationContext:()=>null},"../../shared/lib/date":{},"../app-shell/AppShell":{useWorkspace:()=>({dashboard,refreshChat:async()=>{}})},
-  "../../shared/api/chat":{chatApi:{}},"../family/FamilyPayments":{FamilyReceiptDialog:()=>null},
+  "../../shared/api/chat":{chatApi:{}},"../../shared/api/client":{ApiError:Error},"./HomeworkReviewDialog":{HomeworkReviewDialog:()=>null},"../family/FamilyPayments":{FamilyReceiptDialog:()=>null},
   "../family/guardian-access":{guardianChildren:async()=>new Map()},
-  "../ui/Icon":{Icon:()=>null},"./ConversationThread":{ConversationThread:Thread},"./usePolling":{usePolling:()=>{}}
+  "../ui/Icon":{Icon:()=>null},"./ConversationThread":{ConversationThread:Thread},"./usePolling":{usePolling:()=>()=>{}}
  });
- return{dashboard,navigation,render(query){if(query!==undefined)search=new URLSearchParams(query);const tree=view.render("AccountMessages");view.effects();return nodes(tree);},threads:tree=>tree.filter(node=>node.type===Thread),active(tree){return this.threads(tree).filter(node=>node.props.active);}};
+ return{dashboard,navigation,render(query){if(query!==undefined)search=new URLSearchParams(query);const tree=view.render("AccountMessages", {pageRead:false});view.effects();return nodes(tree);},threads:tree=>tree.filter(node=>node.type===Thread),active(tree){return this.threads(tree).filter(node=>node.props.active);}};
 }
 
 test("conversation query switches in the same mount and history restores independent drafts",()=>{

@@ -343,6 +343,16 @@
   font-size: 14px;
 }
 .chat-text-button:hover { text-decoration: underline; }
+.messages-layout .chat-receipt-action {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 10px;
+  border-radius: 9px;
+  background: #edf3eb;
+  text-align: center;
+}
+.messages-layout .chat-receipt-action:hover { background: #e2efe2; text-decoration: none; }
 .chat-context-empty { margin: 0; color: var(--chat-muted); font-size: 14px; }
 .chat-lesson {
   display: grid;
@@ -479,3 +489,31 @@
 .chat-image-full img { display: block; max-width: 100%; max-height: 69dvh; object-fit: contain; }
 .messages-layout .chat-selected-attachment { flex-wrap: wrap; }
 .messages-layout .chat-reminder { margin-top: 5px; }
+
+.chat-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+}
+
+.chat-homework-dialog {
+  width: min(1120px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(12px, 3vw, 24px);
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.chat-homework-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.chat-homework-dialog::backdrop { background: rgb(32 28 24 / 42%); }

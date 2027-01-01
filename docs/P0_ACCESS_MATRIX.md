@@ -93,6 +93,8 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/api/v1/me` | И | Собственный аккаунт |
 | core | GET | `/api/v1/me/telegram` | С | Привязка и категории своего аккаунта |
 | core | GET | `/api/v1/me/vk` | С | Привязка ВК и категории своего аккаунта |
+| core | PUT | `/api/v1/family/payments/{paymentID}/refund-resolution` | С | Только преподаватель активной учебной связи после повторного подтверждения пароля. |
+| core | GET | `/api/v1/pages/messages` | С | Только текущий участник активной связи. Выбранный диалог проверяется отдельно от списка. |
 | core | GET | `/api/v1/messages/conversations` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/messages/conversations/{conversationID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/messages/conversations/{conversationID}/assignments/{assignmentID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |

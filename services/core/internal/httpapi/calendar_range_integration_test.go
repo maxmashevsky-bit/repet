@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"tutor-platform/services/core/internal/auth"
+	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
 	"tutor-platform/services/core/internal/platform"
 	"tutor-platform/services/core/internal/store"
@@ -113,7 +114,8 @@ func TestCalendarRangePostgres(t *testing.T) {
 	insertLessons(tutor, student, ownRelation, from.AddDate(0, 1, 0), 150)
 	insertLessons(other, otherStudent, otherRelation, from, 1)
 	insertLessons(foreign, foreignStudent, foreignRelation, from, 1)
-	s := &Server{store: st, provider: auth.DevProvider{}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := newProductServer(config.Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), st, st)
+	s.provider = auth.DevProvider{}
 	router := chi.NewRouter()
 	router.Group(func(r chi.Router) { r.Use(s.authenticate); s.calendarRoutes(r) })
 	server := httptest.NewServer(router)

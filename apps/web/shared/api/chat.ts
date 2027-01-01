@@ -1,5 +1,5 @@
 import { request } from "./client";
-import type { Assignment, ChatAttachment, ChatFile, Lesson, MessageQuote } from "./types";
+import type { Assignment, ChatAttachment, ChatFile, Conversation, ConversationMessages, Lesson, MessageQuote } from "./types";
 
 const base=(conversation:string)=>`/api/v1/messages/conversations/${encodeURIComponent(conversation)}`;
 export type ChatAssignmentPreview={id:string;title:string;body:string;kind:"text"|"material"|"file"|"file";status:string;due_at:string};
@@ -19,9 +19,23 @@ export type ChatContext = {
   before_sequence?: number;
 };
 
+export type MessagesPageData = {
+  conversations: Conversation[];
+  next_cursor?: string;
+  selected?: Conversation;
+  thread?: ConversationMessages;
+  context?: ChatContext;
+  context_unavailable?: boolean;
+};
+
 export const chatApi={
+ page: (query: URLSearchParams, signal?: AbortSignal) =>
+   request<MessagesPageData>(`/api/v1/pages/messages?${query}`, { signal }),
  guardianContacts: (signal?: AbortSignal) =>
    request<{ contacts: GuardianChatContact[] }>("/api/v1/messages/guardian-contacts", { signal }),
+ searchGuardianContacts: (q: string, cursor: string | undefined, signal?: AbortSignal) =>
+   request<{ contacts: GuardianChatContact[]; next_cursor?: string }>(
+     `/api/v1/messages/guardian-contacts?${new URLSearchParams(cursor ? { q, cursor } : { q })}`, { signal }),
  startGuardianChat: (grant: string, signal?: AbortSignal) =>
    request<{ id: string }>("/api/v1/messages/guardian-contacts/" + encodeURIComponent(grant), { method: "POST", signal }),
  search: (conversation: string, text: string, before?: number, signal?: AbortSignal) =>

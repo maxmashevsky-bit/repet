@@ -104,6 +104,19 @@ func TestProductFlowPostgres(t *testing.T) {
 	if _, err := st.CreateLesson(ctx, student, relation.ID, "Wrong", starts, starts.Add(time.Hour)); !errors.Is(err, apperr.ErrForbidden) {
 		t.Fatalf("student created lesson: %v", err)
 	}
+	movedStart := starts.Add(2 * time.Hour)
+	movedEnd := movedStart.Add(time.Hour)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := st.CreateLesson(ctx, tutor, relation.ID, "Parallel booking", movedStart, movedEnd)
+			results <- err
+		}()
+	}
+	a, b := <-results, <-results
+	if !(a == nil && errors.Is(b, apperr.ErrConflict) || b == nil && errors.Is(a, apperr.ErrConflict)) {
+		t.Fatalf("concurrent bookings: %v and %v", a, b)
+	}
 	assignment, err := st.CreateAssignment(ctx, tutor, student.ID, "Homework", "Math", "Algebra", "Solve", starts.Add(time.Hour), 100)
 	if err != nil {
 		t.Fatal(err)

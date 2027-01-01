@@ -35,10 +35,11 @@ work=$(mktemp -d "$output/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cache="$work/trivy"
 mkdir "$cache"
-docker run --rm -v "$cache:/root/.cache/trivy" "$trivy" image --download-db-only \
+scanner_user="$(id -u):$(id -g)"
+docker run --rm --user "$scanner_user" -v "$cache:/cache" "$trivy" --cache-dir /cache image --download-db-only \
   --db-repository ghcr.io/aquasecurity/trivy-db:2 --db-repository mirror.gcr.io/aquasec/trivy-db:2 \
   > "$reports/trivy-database.log"
-docker run --rm --network none -v "$cache:/root/.cache/trivy:ro" "$trivy" version --format json \
+docker run --rm --network none --user "$scanner_user" -v "$cache:/cache:ro" "$trivy" --cache-dir /cache version --format json \
   > "$reports/trivy-version.json"
 failed=0
 
@@ -50,12 +51,12 @@ for target in $release_targets; do
     --label "org.opencontainers.image.revision=$revision" --label "org.opencontainers.image.version=$version" \
     --metadata-file "$reports/$target.build.json" --output "type=oci,tar=false,dest=$layout" "$source"
 
-  tar -C "$layout" -cf "$archive" oci-layout index.json blobs
+  tar --format=ustar -C "$layout" -cf "$archive" oci-layout index.json blobs
   skopeo inspect --raw "oci:$layout" > "$reports/$target.manifest.json"
   validate_image_manifest "$reports/$target.manifest.json" "$reports/$target.build.json"
   validate_archive_config "$archive" "$revision" "$version" "$platform"
-  if ! docker run --rm --network none -v "$layout:/scan/image:ro" \
-      -v "$cache:/root/.cache/trivy:ro" -v "$reports:/reports" "$trivy" \
+  if ! docker run --rm --network none --user "$scanner_user" -v "$layout:/scan/image:ro" \
+      -v "$cache:/cache:ro" -v "$reports:/reports" "$trivy" --cache-dir /cache \
       image --input /scan/image --cache-backend memory --skip-db-update --skip-java-db-update --offline-scan \
       --ignorefile '' --scanners vuln \
       --format json --output "/reports/$target.trivy.json"; then
@@ -70,7 +71,9 @@ for target in $release_targets; do
     failed=1
   fi
   skopeo copy "oci-archive:$archive" "docker-daemon:repet-$target:$version"
-  actual_config=$(docker image inspect --format '{{.Id}}' "repet-$target:$version")
+  # Recent Docker engines can report the manifest digest as the image ID.
+  skopeo inspect --raw "docker-daemon:repet-$target:$version" > "$reports/$target.loaded-manifest.json"
+  actual_config=$(jq -er '.config.digest' "$reports/$target.loaded-manifest.json")
   test "$actual_config" = "$(jq -er '.config.digest' "$reports/$target.manifest.json")"
 done
 

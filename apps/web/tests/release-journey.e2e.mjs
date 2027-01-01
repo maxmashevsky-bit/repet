@@ -295,7 +295,7 @@ test("release journey: an application becomes a verified student, lesson and fam
     assert.equal(await unreadCount(teacher), 0);
     assert.equal(await unreadCount(otherLearner), undefined);
     await learnerPage.goto(`/messages?conversation=${conversation.id}`);
-    await expect(learnerPage.getByText(privateMessage, { exact: true })).toHaveCount(1);
+    await expect(learnerPage.locator(".message-feed").getByText(privateMessage, { exact: true })).toHaveCount(1);
     await expect(learnerPage.getByText(fileName, { exact: true })).toBeVisible();
     await learnerPage.bringToFront();
     await learnerPage.getByRole("textbox", { name: "Сообщение", exact: true }).focus();

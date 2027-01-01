@@ -65,6 +65,7 @@ test("the task list confirms a submitted answer after refreshing the assignment"
 for (const path of ["/dashboard", "/messages"]) {
   test(`session expiration clears private workspace state on ${path}`, { timeout: 60000 }, async t => {
     const { page, identity } = await fixture(t, ({ pathname, reply }) => {
+      if (pathname === "/api/v1/pages/messages") return reply({ conversations: [] });
       if (pathname === "/api/v1/messages/conversations") {
         return reply({ list_version: "initial", conversations: [], notification_summary: { unread: 0, version: "" } });
       }

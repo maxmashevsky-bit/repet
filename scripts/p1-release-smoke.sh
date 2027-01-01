@@ -13,12 +13,23 @@ fi
 trap 'docker rm -f "$prefix-proxy" "$prefix-web" "$prefix-api" "$prefix-previous" "$prefix-pdf" "$prefix-db" >/dev/null 2>&1 || :; docker network rm "$net" >/dev/null 2>&1 || :' EXIT
 trap 'exit 130' HUP INT TERM
 image() {
-  if [ -n "${REPET_RELEASE_VERIFIED_MANIFESTS:-}" ]; then
-    jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$"))' \
-      "$REPET_RELEASE_VERIFIED_MANIFESTS/$1.manifest.json"
-  else
-    printf 'repet-%s:%s\n' "$1" "$version"
+  reference="repet-$1:$version"
+  if [ -z "${REPET_RELEASE_VERIFIED_MANIFESTS:-}" ]; then
+    printf '%s\n' "$reference"
+    return
   fi
+  expected=$(jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$"))' \
+    "$REPET_RELEASE_VERIFIED_MANIFESTS/$1.manifest.json") || return 1
+  local_id=$(docker image inspect --format '{{.Id}}' "$reference") || return 1
+  # The local image ID may be a manifest digest on the containerd image store.
+  # Verify the config of the immutable image we will actually run.
+  manifest=$(skopeo inspect --raw "docker-daemon:$local_id") || return 1
+  actual=$(printf '%s\n' "$manifest" | jq -er '.config.digest') || return 1
+  if [ "$actual" != "$expected" ]; then
+    printf 'Loaded image config does not match the scan for %s\n' "$reference" >&2
+    return 1
+  fi
+  printf '%s\n' "$local_id"
 }
 check_bot_configuration() {
   bot_image=$(image "$1")
@@ -26,7 +37,10 @@ check_bot_configuration() {
     printf '%s\n' "$1 accepted missing configuration" >&2
     exit 1
   fi
-  printf '%s\n' "$bot_log" | grep -Fq "$2"
+  if ! printf '%s\n' "$bot_log" | grep -Fq "$2"; then
+    printf '%s\n' "$bot_log" >&2
+    return 1
+  fi
   printf '%s\n' "$1 image started and rejected missing configuration"
 }
 check_bot_configuration telegram-bot 'TELEGRAM_BRIDGE_CHAT_ID must be a positive private chat ID'

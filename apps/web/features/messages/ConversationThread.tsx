@@ -1,7 +1,7 @@
 "use client";
 import { Fragment,useEffect,useRef,useState,type FormEvent } from "react";
 import { productApi } from "../../shared/api/client";
-import type { ChatAttachment,ChatFile,Conversation,Message,MessageQuote } from "../../shared/api/types";
+import type { ChatAttachment,ChatFile,Conversation,ConversationMessages,Message,MessageQuote } from "../../shared/api/types";
 import {chatApi} from "../../shared/api/chat";
 import { dateInTimeZone, formatTime, todayISO } from "../../shared/lib/date";
 import { useWorkspace } from "../app-shell/AppShell";
@@ -18,8 +18,12 @@ function receiptImage(attachment?: ChatAttachment | null): ChatFile | undefined 
  if (attachment?.kind === "file" && attachment.available && file && ["image/png", "image/jpeg"].includes(file.content_type)) return file;
 }
 
-export function ConversationThread({conversation,body,setBody,active,compact,onBack,contextOpen,onContext,onSendAsReceipt}:{
+export function ConversationThread({conversation,body,setBody,active,compact,onBack,contextOpen,onContext,onSendAsReceipt,initial,onUnavailable,onReview,onChanged}:{
  conversation:Conversation;
+ initial?: ConversationMessages;
+ onUnavailable?: () => void;
+ onReview?: (assignment: string, attempt?: number) => void;
+ onChanged?: () => void;
  body:string;
  setBody:(body:string)=>void;
  active:boolean;
@@ -29,11 +33,11 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
  onContext?:()=>void;
  onSendAsReceipt?:(file:ChatFile, onSent?:()=>void)=>void;
 }){
- const{dashboard,refreshChat}=useWorkspace();const[messages,setMessages]=useState<Message[]>([]),[loaded,setLoaded]=useState(false),[hasOlder,setHasOlder]=useState(false),[error,setError]=useState(""),[busy,setBusy]=useState(false),[failed,setFailed]=useState<string[]>([]);
+ const{dashboard,refreshChat}=useWorkspace();const[messages,setMessages]=useState<Message[]>(initial?.messages ?? []),[loaded,setLoaded]=useState(Boolean(initial)),[hasOlder,setHasOlder]=useState(initial?.messages.length === 80),[error,setError]=useState(""),[busy,setBusy]=useState(false),[failed,setFailed]=useState<string[]>([]);
  const[attachment,setAttachment]=useState<ChatAttachment|null>(null),[picker,setPicker]=useState(false),[removing,setRemoving]=useState(false);
  const [ending, setEnding] = useState(false);
  const feed=useRef<HTMLDivElement>(null),scrollNext=useRef(true),readSequence=useRef(0),readBusy=useRef(false),sendGate=useRef(false),olderGate=useRef(false);
- const cursor=useRef<number | undefined>(undefined);
+ const cursor=useRef<number | undefined>(initial ? initial.messages.at(-1)?.sequence ?? 0 : undefined);
  const composer = useRef<HTMLTextAreaElement>(null);
  const olderRequest = useRef<AbortController | null>(null);
  const [newCount, setNewCount] = useState(0);
@@ -44,8 +48,9 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
  const [searchOpen, setSearchOpen] = useState(false);
  const [pinnedHistory, setPinnedHistory] = useState<Message[]>();
  const [highlight, setHighlight] = useState<string>();
- const [peerRead, setPeerRead] = useState(0);
+ const [peerRead, setPeerRead] = useState(initial?.peer_read_sequence ?? 0);
  const [muting, setMuting] = useState(false);
+ const [muted, setMuted] = useState(Boolean(conversation.muted));
  const searchToggle = useRef<HTMLButtonElement>(null);
  const jumpRequest = useRef<AbortController | null>(null);
  const displayed = pinnedHistory ?? messages;
@@ -91,6 +96,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
    setPinnedHistory(undefined);
    setSearchOpen(false);
    setBody("");
+   onUnavailable?.();
    throw new Error("Диалог недоступен.");
   }
   const {messages:items,references}=thread;
@@ -150,7 +156,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
   if(!active||sendGate.current)return;sendGate.current=true;setBusy(true);setError("");const pendingID=`pending-${nonce}`;setFailed(ids=>ids.filter(id=>id!==pendingID));scrollNext.current=true;setPinnedHistory(undefined);setHighlight(undefined);
   setMessages(previous=>mergeMessages(previous,[{id:pendingID,conversation_id:conversation.id,author_id:dashboard.user.id,body:text,created_at:new Date().toISOString(),...(attached?{attachment:attached}:{}),reply:quoted}],conversation.id));
   let sent=false;
-  try{const fields=attached?.id?{[attached.kind==="file"?"file_id":attached.kind==="assignment"?"assignment_id":"lesson_id"]:attached.id}:{};const saved=await productApi.sendMessage(conversation.id,text,nonce,{...fields,reply_to_id:quoted?.id});sent=true;setMessages(previous=>mergeMessages(previous.filter(m=>m.id!==pendingID),[saved],conversation.id));await refreshChat();}
+  try{const fields=attached?.id?{[attached.kind==="file"?"file_id":attached.kind==="assignment"?"assignment_id":"lesson_id"]:attached.id}:{};const saved=await productApi.sendMessage(conversation.id,text,nonce,{...fields,reply_to_id:quoted?.id});sent=true;setMessages(previous=>mergeMessages(previous.filter(m=>m.id!==pendingID),[saved],conversation.id));await refreshChat();onChanged?.();}
   catch(e){if(!sent)setFailed(ids=>[...new Set([...ids,pendingID])]);setError(sent?"Сообщение отправлено, но не удалось обновить список диалогов.":e instanceof Error?e.message:"Сообщение не отправлено");}finally{sendGate.current=false;setBusy(false);}
  }
  function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(!active||(!body.trim()&&!attachment)||sendGate.current||removing)return;const text=body.trim(),attached=attachment??undefined;setBody("");setAttachment(null);setReply(undefined);setPicker(false);setEmoji(false);void send(text,crypto.randomUUID(),attached,reply);}
@@ -228,7 +234,9 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
   if (muting) return;
   setMuting(true);
   try {
-   const result = await chatApi.mute(conversation.id, !conversation.muted);
+   const result = await chatApi.mute(conversation.id, !muted);
+   setMuted(result.muted);
+   onChanged?.();
    await refreshChat();
    setNotice(result.muted ? "Уведомления отключены" : "Уведомления включены");
   } catch (reason) {
@@ -267,7 +275,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
    }}><summary className="messenger-icon" aria-label="Действия с чатом"><Icon name="more" size={21}/></summary>
     <div className="messenger-menu-items">
      <a href={calendar}><Icon name="calendar" size={18}/>Открыть календарь</a>
-     <button type="button" disabled={muting} onClick={() => void toggleMute()}><Icon name="bell" size={18}/>{conversation.muted ? "Включить уведомления" : "Отключить уведомления"}</button>
+     <button type="button" disabled={muting} onClick={() => void toggleMute()}><Icon name="bell" size={18}/>{muted ? "Включить уведомления" : "Отключить уведомления"}</button>
      {canEndRelation && <button type="button" disabled={!active || ending} onClick={() => {
       if (menu.current) menu.current.open = false;
       void endRelation();
@@ -293,7 +301,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
      <div className={own ? "bubble own" : "bubble"}>
       {message.reply && <button className="chat-quote" type="button" onClick={() => void jumpTo(message.reply!)}
        disabled={pending}><strong>{message.reply.author_id === dashboard.user.id ? "Вы" : contactName}</strong><span>{message.reply.body || "Вложение"}</span></button>}
-      {active && message.attachment ? <ChatAttachmentView attachment={message.attachment} conversation={conversation.id} timezone={timezone}
+      {active && message.attachment ? <ChatAttachmentView onReview={onReview} attachment={message.attachment} conversation={conversation.id} timezone={timezone}
         pending={pending} onSendAsReceipt={image && onSendAsReceipt ? () => onSendAsReceipt(image) : undefined}/> : null}
       {message.body ? <p>{message.body}</p> : null}
       <small className="chat-stamp">

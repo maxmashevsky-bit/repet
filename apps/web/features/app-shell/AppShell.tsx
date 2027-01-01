@@ -16,6 +16,7 @@ type WorkspaceContext = {
   dashboard: Dashboard;
   logout: () => Promise<void>;
   refresh: (...requested: WorkspaceSection[]) => Promise<void>;
+  requestInWorkspace: <T>(request: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   refreshChat: (signal?: AbortSignal, thread?: { id: string; after?: number }) => Promise<ConversationMessages | undefined>;
   refreshNotifications: (signal?: AbortSignal) => Promise<void>;
 };
@@ -187,7 +188,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, []);
 
-  async function requestInWorkspace<T>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const requestInWorkspace = useCallback(async <T,>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     const accountAtRequest = workspaceUser.current;
     const draftAccountAtRequest = answerDraftAccount();
     const generation = requestVersion.current;
@@ -200,7 +201,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
       throw error;
     }
-  }
+  }, [expireWorkspace]);
 
   async function refreshNotifications(signal?: AbortSignal) {
     const generation = ++versions.current.notifications;
@@ -301,7 +302,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <Context.Provider value={{ dashboard, logout, refresh, refreshChat, refreshNotifications }}>
+    <Context.Provider value={{ dashboard, logout, refresh, requestInWorkspace, refreshChat, refreshNotifications }}>
       <div className="app-frame">
         <a className="skip-link" href="#content">Перейти к содержимому</a>
         <header className="app-header">

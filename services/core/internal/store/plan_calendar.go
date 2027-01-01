@@ -65,6 +65,9 @@ func (s *Store) PublishPlanCalendar(ctx context.Context, actor domain.User, in d
 	if from.Before(today) || to.After(today.AddDate(1, 0, 0)) {
 		return out, apperr.ErrBadRequest
 	}
+	if err := lockCalendarWrites(ctx, tx, actor.OrganizationID); err != nil {
+		return out, err
+	}
 	var raw []byte
 	var revision int64
 	if err = tx.QueryRow(ctx, `select document,revision from tutor_plans where tutor_id=$1 and organization_id=$2 for update`, actor.ID, actor.OrganizationID).Scan(&raw, &revision); err != nil {

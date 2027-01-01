@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"tutor-platform/services/core/internal/apperr"
 	"tutor-platform/services/core/internal/domain"
 	"tutor-platform/services/core/internal/platform"
@@ -11,22 +13,11 @@ import (
 
 const CalendarPageSize = 100
 
-type CalendarLessonsPage struct {
-	Lessons    []domain.Lesson `json:"lessons"`
-	HasMore    bool            `json:"has_more"`
-	NextOffset int             `json:"next_offset"`
-}
-
-func ValidateCalendarRange(from, to time.Time, offset int) error {
-	if from.IsZero() || to.IsZero() || !to.After(from) || to.Sub(from) > 93*24*time.Hour || offset < 0 || offset > 100000 {
-		return apperr.ErrBadRequest
-	}
-	return nil
-}
+type CalendarLessonsPage = domain.CalendarLessonsPage
 
 // ListCalendarLessons lists the actor's visible lessons starting in [from, to).
 func (s *Store) ListCalendarLessons(ctx context.Context, actor domain.User, from, to time.Time, offset int) (CalendarLessonsPage, error) {
-	if err := ValidateCalendarRange(from, to, offset); err != nil {
+	if err := domain.ValidateCalendarRange(from, to, offset); err != nil {
 		return CalendarLessonsPage{}, err
 	}
 	if !actor.Role.Valid() || !platform.ValidUUID(actor.ID) || !platform.ValidUUID(actor.OrganizationID) {
@@ -58,4 +49,25 @@ func (s *Store) ListCalendarLessons(ctx context.Context, actor domain.User, from
 	}
 	page.NextOffset = offset + len(page.Lessons)
 	return page, rows.Err()
+}
+
+// A short organization-scoped lock also covers bulk planning, which can book
+// multiple students in one transaction. Reads and billing do not take it.
+func lockCalendarWrites(ctx context.Context, tx pgx.Tx, organizationID string) error {
+	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtextextended($1, 34763))", organizationID)
+	return err
+}
+
+func checkAvailableLessonSlot(ctx context.Context, tx pgx.Tx, organizationID, tutorID, studentID, lessonID string, start, end time.Time) error {
+	var occupied bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from lessons
+		where organization_id=$1 and (tutor_id=$2 or student_id=$3) and id<>$4
+		and starts_at<$6 and ends_at>$5 and status='scheduled')`,
+		organizationID, tutorID, studentID, lessonID, start, end).Scan(&occupied); err != nil {
+		return err
+	}
+	if occupied {
+		return apperr.ErrConflict
+	}
+	return nil
 }

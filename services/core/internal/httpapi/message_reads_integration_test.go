@@ -2,19 +2,25 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"tutor-platform/services/core/internal/apperr"
+	"tutor-platform/services/core/internal/application"
 	"tutor-platform/services/core/internal/auth"
 	"tutor-platform/services/core/internal/config"
 	"tutor-platform/services/core/internal/domain"
@@ -156,7 +162,7 @@ func TestMessageReadsPostgres(t *testing.T) {
 		t.Fatal("message replay/order", first, again)
 	}
 	call(tutorSession, "POST", path, map[string]string{"body": "Changed"}, nonce, 409, nil)
-	call(tutorSession, "POST", path, map[string]string{"body": "Second"}, id(), 201, &second)
+	call(tutorSession, "POST", path, map[string]string{"body": "Second · Повторим дроби · Ёжик"}, id(), 201, &second)
 	if second.Sequence <= first.Sequence {
 		t.Fatal("non-monotone order")
 	}
@@ -295,12 +301,19 @@ func TestMessageReadsPostgres(t *testing.T) {
 		}
 	}
 	// New interactions use the same grant and retain the original retry semantics.
-	var context store.ChatContext
+	var context domain.ChatContext
 	call(studentSession, "GET", path+"/context", nil, "", 200, &context)
 	if context.Files == nil {
 		t.Fatal("context must return an empty array")
 	}
 	call(peerSession, "GET", path+"/context", nil, "", 404, nil)
+	for _, term := range []string{"повторим дроби", "ПоВТОриМ ДРоБи", "ёжИК"} {
+		var match store.ChatSearchResult
+		call(studentSession, "POST", path+"/search", map[string]string{"text": term}, "", 200, &match)
+		if len(match.Messages) != 1 || match.Messages[0].ID != second.ID || match.Messages[0].Body != second.Body {
+			t.Fatalf("case-insensitive Russian search lost the original message for %q", term)
+		}
+	}
 	var found store.ChatSearchResult
 	call(studentSession, "POST", path+"/search", map[string]string{"text": "hELLo"}, "", 200, &found)
 	if len(found.Messages) != 1 || found.Messages[0].ID != first.ID {
@@ -350,11 +363,17 @@ func TestMessageReadsPostgres(t *testing.T) {
 		if _, err := st.GuardianInvitation(t.Context(), parent, token, true); err != nil {
 			t.Fatal(err)
 		}
-		var grant string
-		if err := pool.QueryRow(t.Context(), `insert into guardian_chat_grants(relation_id,guardian_link_id,guardian_id)
-			select requested_by_relation_id,id,guardian_id from guardian_links where id=$1 returning id::text`,
-			link.ID).Scan(&grant); err != nil {
+		var relationID string
+		if err := pool.QueryRow(t.Context(), "select requested_by_relation_id::text from guardian_links where id=$1", link.ID).Scan(&relationID); err != nil {
 			t.Fatal(err)
+		}
+		grant, err := st.SetGuardianChatGrant(t.Context(), admin.ID, relationID, link.ID, "fixture-consent", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := st.SetGuardianChatGrant(t.Context(), admin.ID, relationID, link.ID, "fixture-consent", "")
+		if err != nil || again != grant {
+			t.Fatal("grant replay changed history", err)
 		}
 		return link, grant
 	}
@@ -368,11 +387,25 @@ func TestMessageReadsPostgres(t *testing.T) {
 	}
 	link, grant := provision(student, guardian)
 	_, secondGrant := provision(peer, guardian)
-	_, otherGrant := provision(student, otherGuardian)
+	otherLink, otherGrant := provision(student, otherGuardian)
 	call(guardianSession, "GET", contactsPath, nil, "", 200, &contacts)
 	if len(contacts.Items) != 2 {
 		t.Fatal("guardian channels missing or mixed with another guardian", contacts)
 	}
+	for range 2 {
+		revokedID, err := st.SetGuardianChatGrant(t.Context(), admin.ID, relation.ID, otherLink.ID, "fixture-revocation", otherGrant)
+		if err != nil || revokedID != otherGrant {
+			t.Fatal("operator revoke replay failed", err)
+		}
+	}
+	newOtherGrant, err := st.SetGuardianChatGrant(t.Context(), admin.ID, relation.ID, otherLink.ID, "renewed-fixture-consent", "")
+	if err != nil || newOtherGrant == otherGrant {
+		t.Fatal("operator grant renewal reused a revoked grant", err)
+	}
+	if _, err := st.SetGuardianChatGrant(t.Context(), admin.ID, relation.ID, otherLink.ID, "fixture-revocation", otherGrant); err != nil {
+		t.Fatal(err)
+	}
+	call(otherGuardianSession, "POST", contactsPath+"/"+newOtherGrant, nil, "", 200, nil)
 	call(guardianSession, "POST", contactsPath+"/"+otherGrant, nil, "", 404, nil)
 	call(studentSession, "POST", contactsPath+"/"+grant, nil, "", 404, nil)
 	call(adminSession, "POST", contactsPath+"/"+grant, nil, "", 404, nil)
@@ -414,8 +447,29 @@ func TestMessageReadsPostgres(t *testing.T) {
 	call(studentSession, "GET", familyPath, nil, "", 404, nil)
 	call(otherGuardianSession, "GET", familyPath, nil, "", 404, nil)
 	call(guardianSession, "POST", familyPath, map[string]string{"body": "Foreign quote", "reply_to_id": second.ID}, id(), 404, nil)
-	if err := st.RevokeGuardianLink(t.Context(), student, link.ID); err != nil {
-		t.Fatal(err)
+	// Use a fresh unread notification so marking the earlier message read
+	// cannot mask a change to the hidden notification after revocation.
+	call(tutorSession, "POST", familyPath, map[string]string{"body": "Before revocation"}, id(), 201, nil)
+	var noticeID string
+	if err := pool.QueryRow(t.Context(), `select id from notifications where user_id=$1 and chat_conversation_id=$2 and read_at is null order by created_at desc,id desc limit 1`, guardian.ID, familyID[0]).Scan(&noticeID); err != nil {
+		t.Fatal("missing unread chat notification", err)
+	}
+	testGuardianSendBeforeRevoke(t, pool, st, student, guardian, link.ID, familyID[0], id())
+	call(studentSession, "POST", "/api/v1/family/links/"+link.ID+"/revoke", map[string]string{}, "", 200, nil)
+	var page application.MessagesPageView
+	call(guardianSession, "GET", "/api/v1/pages/messages?history=1&conversation="+familyID[0], nil, "", 200, &page)
+	if page.Selected != nil || page.Thread != nil || page.Context != nil || len(page.Conversations) != 1 || page.Conversations[0].ID != secondFamilyID {
+		t.Fatal("revocation not reflected in the page view")
+	}
+	call(guardianSession, "GET", "/api/v1/pages/messages?history=1&conversation="+secondFamilyID, nil, "", 200, &page)
+	if page.Selected == nil || page.Selected.ID != secondFamilyID || page.Thread == nil || page.Context == nil {
+		t.Fatal("the second child's independent channel is no longer available")
+	}
+	call(guardianSession, "POST", "/api/v1/notifications/"+noticeID+"/read", nil, "", 404, nil)
+	call(guardianSession, "POST", "/api/v1/notifications/mark-all-read", nil, "", 200, nil)
+	var stillUnread bool
+	if err := pool.QueryRow(t.Context(), `select read_at is null from notifications where id=$1`, noticeID).Scan(&stillUnread); err != nil || !stillUnread {
+		t.Fatalf("hidden notification changed after revocation: %v", err)
 	}
 	call(guardianSession, "GET", familyPath, nil, "", 404, nil)
 	call(guardianSession, "GET", familyPath+"/context", nil, "", 404, nil)
@@ -490,6 +544,100 @@ func TestMessageReadsPostgres(t *testing.T) {
 		t.Fatal("ended conversation still listed", list)
 	}
 
+	t.Run("page searches and opens a dialog past the first hundred", func(t *testing.T) {
+		const pagePath = "/api/v1/pages/messages"
+		_, err := pool.Exec(t.Context(), `with students as (
+			insert into users (id,organization_id,email,display_name,role)
+			select gen_random_uuid(),$1,gen_random_uuid()||'@example.test',
+			  case when n=1 then 'Последний ученик' else 'Контакт '||n end,'student'
+			from generate_series(1,150) n returning id,display_name
+		), new_links as (
+			insert into relations(id,organization_id,tutor_id,student_id,status)
+			select gen_random_uuid(),$1,$2,id,'active' from students returning id,student_id
+		)
+		insert into conversations (id,organization_id,relation_id,tutor_id,student_id,created_at)
+		select gen_random_uuid(),$1,r.id,$2,r.student_id,
+		  case when u.display_name='Последний ученик' then '2000-01-01'::timestamptz else now() end
+		from new_links r join students u on u.id=r.student_id`, tutor.OrganizationID, tutor.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var target string
+		if err := pool.QueryRow(t.Context(), `select c.id::text from conversations c join users u on u.id=c.student_id
+			where c.tutor_id=$1 and u.display_name='Последний ученик'`, tutor.ID).Scan(&target); err != nil {
+			t.Fatal(err)
+		}
+		var first, second, found, forbidden application.MessagesPageView
+		call(tutorSession, "GET", pagePath+"?history=1&conversation="+target, nil, "", 200, &first)
+		if len(first.Conversations) != 100 || first.NextCursor == "" || first.Selected == nil || first.Selected.ID != target || first.Thread == nil {
+			t.Fatal("direct link depends on the first page")
+		}
+		call(tutorSession, "GET", pagePath+"?cursor="+url.QueryEscape(first.NextCursor), nil, "", 200, &second)
+		seen := map[string]bool{}
+		for _, record := range append(first.Conversations, second.Conversations...) {
+			if seen[record.ID] {
+				t.Fatal("duplicate across pages")
+			}
+			seen[record.ID] = true
+		}
+		if len(seen) < 150 || !seen[target] || second.NextCursor != "" {
+			t.Fatal("missing last contact")
+		}
+		call(tutorSession, "GET", pagePath+"?q="+url.QueryEscape("последний ученик"), nil, "", 200, &found)
+		if len(found.Conversations) != 1 || found.Conversations[0].ID != target {
+			t.Fatal("search missed the last contact")
+		}
+		call(guardianSession, "GET", pagePath+"?history=1&conversation="+target, nil, "", 200, &forbidden)
+		if forbidden.Selected != nil || forbidden.Thread != nil || forbidden.Context != nil {
+			t.Fatal("foreign history leaked")
+		}
+	})
+
+	t.Run("family contact search and pagination are scoped to active grants", func(t *testing.T) {
+		_, err := pool.Exec(t.Context(), `with links as (
+			insert into guardian_links(organization_id,student_id,guardian_email,guardian_id,token_hash,status,
+				accepted_at,student_confirmed_at,requested_by_relation_id)
+			select r.organization_id,r.student_id,$3,$4,gen_random_uuid(),'active',now(),now(),r.id
+			from relations r join users u on u.id=r.student_id
+			where r.tutor_id=$2 and r.organization_id=$1 and r.status='active'
+				and (u.display_name like 'Контакт %' or u.display_name='Последний ученик')
+			returning id,requested_by_relation_id,guardian_id
+		)
+		insert into guardian_chat_grants(relation_id,guardian_link_id,guardian_id)
+		select requested_by_relation_id,id,guardian_id from links`,
+			tutor.OrganizationID, tutor.ID, guardian.Email, guardian.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first, second, found, denied store.GuardianChatContactPage
+		filter := contactsPath + "?q=" + url.QueryEscape("контакт")
+		call(guardianSession, "GET", filter, nil, "", 200, &first)
+		if len(first.Contacts) != 100 || first.NextCursor == "" {
+			t.Fatal("expected a full page and a cursor")
+		}
+		call(guardianSession, "GET", filter+"&cursor="+url.QueryEscape(first.NextCursor), nil, "", 200, &second)
+		seen := map[string]bool{}
+		for _, contact := range append(first.Contacts, second.Contacts...) {
+			if seen[contact.ID] {
+				t.Fatal("duplicate family contact")
+			}
+			seen[contact.ID] = true
+		}
+		if len(seen) != 149 || second.NextCursor != "" {
+			t.Fatal("missing family contacts")
+		}
+		target := contactsPath + "?q=" + url.QueryEscape("последний ученик")
+		call(guardianSession, "GET", target, nil, "", 200, &found)
+		if len(found.Contacts) != 1 || found.Contacts[0].StudentName != "Последний ученик" {
+			t.Fatal("contact not found by child name")
+		}
+		call(otherGuardianSession, "GET", target, nil, "", 200, &denied)
+		if len(denied.Contacts) != 0 {
+			t.Fatal("third party can discover the contact")
+		}
+		call(guardianSession, "GET", contactsPath+"?cursor=invalid", nil, "", 400, nil)
+	})
+
 	t.Run("notification summary counts all unread and versions the visible entries", func(t *testing.T) {
 		const summaryPath = "/api/v1/dashboard?include=notification_summary"
 		loadSummary := func(session string) domain.NotificationSummary {
@@ -522,4 +670,67 @@ func TestMessageReadsPostgres(t *testing.T) {
 			t.Fatalf("marking a visible notification did not update both fields: %+v", after)
 		}
 	})
+}
+
+// Hold the conversation row so the send transaction stops after locking the grant.
+// Wait for PostgreSQL to confirm both blocking relationships before releasing it.
+func testGuardianSendBeforeRevoke(t *testing.T, pool *pgxpool.Pool, st *store.Store, student, guardian domain.User, link, conversation, nonce string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	barrier, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer barrier.Rollback(ctx)
+	var barrierPID int
+	if err := barrier.QueryRow(ctx, "select pg_backend_pid()").Scan(&barrierPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := barrier.Exec(ctx, "select id from conversations where id=$1 for update", conversation); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := make(chan error, 1)
+	go func() {
+		_, err := st.SendChatMessage(ctx, guardian, conversation, domain.MessageInput{Body: "Racing send before revoke"}, nonce)
+		sent <- err
+	}()
+	waitForBlocked := func(blocker int, operation string) int {
+		t.Helper()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			var pid int
+			err := pool.QueryRow(ctx, `select coalesce(min(pid),0) from pg_stat_activity
+				where $1=any(pg_blocking_pids(pid)) and strpos(lower(query),$2)>0`, blocker, operation).Scan(&pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pid > 0 {
+				return pid
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("missing blocked operation", operation)
+			case <-ticker.C:
+			}
+		}
+	}
+	sendPID := waitForBlocked(barrierPID, "insert into messages")
+	revoked := make(chan error, 1)
+	go func() { revoked <- st.RevokeGuardianLink(ctx, student, link) }()
+	waitForBlocked(sendPID, "update guardian_links")
+	if err := barrier.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-revoked; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SendChatMessage(ctx, guardian, conversation, domain.MessageInput{Body: "Racing send before revoke"}, nonce); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("replayed send accepted after revocation: %v", err)
+	}
 }

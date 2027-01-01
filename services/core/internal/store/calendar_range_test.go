@@ -12,7 +12,7 @@ import (
 func TestCalendarRangeBounds(t *testing.T) {
 	from := time.Date(2032, 3, 1, 0, 0, 0, 0, time.UTC)
 	for _, offset := range []int{0, 100, 100000} {
-		if err := ValidateCalendarRange(from, from.Add(93*24*time.Hour), offset); err != nil {
+		if err := domain.ValidateCalendarRange(from, from.Add(93*24*time.Hour), offset); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -24,7 +24,7 @@ func TestCalendarRangeBounds(t *testing.T) {
 		{from, from.Add(-time.Second), 0}, {from, from.Add(93*24*time.Hour + time.Nanosecond), 0},
 		{from, from.Add(time.Hour), -1}, {from, from.Add(time.Hour), 100001},
 	} {
-		if err := ValidateCalendarRange(tc.from, tc.to, tc.offset); !errors.Is(err, apperr.ErrBadRequest) {
+		if err := domain.ValidateCalendarRange(tc.from, tc.to, tc.offset); !errors.Is(err, apperr.ErrBadRequest) {
 			t.Fatalf("accepted %+v: %v", tc, err)
 		}
 	}
