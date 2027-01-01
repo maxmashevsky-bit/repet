@@ -1,0 +1,13 @@
+ok 1 - parent transfer, adjusted credit, classroom debit and linked homework
+ok 2 - family payment, lesson and mixed homework with a manual correction
+ok 3 - homework editor presets, group issue and a written report without scores
+ok 4 - teacher tools: linked planner/calendar, private chat attachments and HTML-to-native workflow
+ok 5 - messages foundation: two clients poll, unread is per dialog, retries deduplicate and drafts stay in their chat
+ok 6 - self-pay receipt, teacher review and one debit on the shared balance
+# tests 6
+# pass 6
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 118659.871167

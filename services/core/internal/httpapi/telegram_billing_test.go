@@ -64,7 +64,14 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update users set email_verified_at=now() where id=$1", tutor.ID); err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{TutorApplicationOwnerEmail: tutor.Email, TelegramBridgeChatID: 421,
+	// Every run links new users. Reusing an earlier run's chat IDs conflicts
+	// with those users even when their web sessions have expired.
+	chatBase, err := strconv.ParseInt(strings.ReplaceAll(id(), "-", "")[:12], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerChat := int(chatBase) + 1
+	cfg := config.Config{TutorApplicationOwnerEmail: tutor.Email, TelegramBridgeChatID: int64(ownerChat),
 		TelegramBridgeSecret: "test-only-machine-credential-not-for-use", RequestBodyLimitByte: 1 << 20}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	handler := NewServer(cfg, logger, st, auth.DevProvider{})
@@ -84,7 +91,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 		service := strings.HasPrefix(path, "internal/telegram/")
 		if service {
 			r.Header.Set("Authorization", "Bearer "+cfg.TelegramBridgeSecret)
-			r.Header.Set("X-Telegram-Private-Chat-Id", "421")
+			r.Header.Set("X-Telegram-Private-Chat-Id", strconv.Itoa(ownerChat))
 		}
 		if cookie != nil {
 			r.AddCookie(cookie)
@@ -260,7 +267,7 @@ func TestWebBillingReauthenticationAndBotRemindersPostgres(t *testing.T) {
 	}
 
 	t.Run("confirmed Telegram roles and receipt intake", func(t *testing.T) {
-		const ownerChat, guardianChat, studentChat, otherTutorChat = 421, 74201, 74202, 74203
+		guardianChat, studentChat, otherTutorChat := ownerChat+1, ownerChat+2, ownerChat+3
 		const portalPath = "internal/telegram/portal/"
 		cfg.AuthMFAKey = bytes.Repeat([]byte{1}, 32)
 		cfg.LearningTelegram = config.LearningTelegramConfig{

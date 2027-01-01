@@ -1,0 +1,55 @@
+ok 1 - analytics: twenty graded exercises, pending separate, teacher assigns weak topic and student sees progress
+ok 2 - the task list confirms a submitted answer after refreshing the assignment
+ok 3 - session expiration clears private workspace state on /dashboard
+ok 4 - session expiration clears private workspace state on /messages
+ok 5 - learner exercise restores a failed send across reload without recording a second attempt
+ok 6 - text drafts follow the assignment revision and clear on account change or logout
+ok 7 - a retry recognizes a normalized photo after the first response was lost
+ok 8 - mobile application preserves inputs, refreshes consent and reuses an accepted request key
+ok 9 - application recovers from missing and malformed notices without sending or losing contact
+ok 10 - inbox to SMTP change asks again and omits the former optional fields on a short screen
+ok 11 - unavailable application mode prevents submission
+ok 12 - registration login buttons navigate by click, touch and keyboard
+    ok 1 - a new student returns from the email tab and accepts the original invitation
+ok 13 - email confirmation: public students and invited tutors confirm and log in
+ok 14 - verification errors, cooldown and direct workspace access remain safe
+ok 15 - teacher registers, filters and orders a cross-lesson bank collection, assigns two students; pinned player works on mobile
+ok 16 - one lesson, five exercise types, real checking and teacher review
+ok 17 - parent transfer, adjusted credit, classroom debit and linked homework
+ok 18 - family: child consent, email-bound parent, academic cabinet, private exclusions, comments, events and revocation
+ok 19 - family payment, lesson and mixed homework with a manual correction
+not ok 20 - homework editor presets, group issue and a written report without scores
+ok 21 - HTML upload, opaque-origin execution, publication, assignment snapshot and manual conversion
+ok 22 - teacher tools: linked planner/calendar, private chat attachments and HTML-to-native workflow
+ok 23 - responsive product typography and controls with long Russian text
+ok 24 - LearningPlayer: authored example, practice, resume, manual result and sealed exam on mobile
+ok 25 - learning: three answers survive a closed tab, pinned version, hints, history and manual review
+ok 26 - library: author creates/publishes; student finds a stable version; mobile and errors
+ok 27 - teacher assigns a saved selection, student solves, teacher reviews and repeats; full lessons and text coexist
+ok 28 - messages foundation: two clients poll, unread is per dialog, retries deduplicate and drafts stay in their chat
+ok 29 - PDF to reviewed interactive lesson, private figures, publication and student player
+ok 30 - browser Back restores the landing page and its scroll after opening privacy from a pricing URL
+ok 31 - browser Back restores the privacy section and its scroll when sessions load late
+    ok 1 - the free lesson application is stored once with current consent and assigned to its owner
+    ok 2 - the applicant verifies email in a separate tab and accepts the original invitation
+    ok 3 - the same learner sees the scheduled time and receives homework after the lesson
+    ok 4 - the pupil recovers a draft, submits the pinned exercise once, and sees the review
+    ok 5 - a private image arrives once and changes only the pupil's unread counter
+    ok 6 - the guardian sees only the approved report until revoked; switching users clears the workspace
+ok 32 - release journey: an application becomes a verified student, lesson and family report
+ok 33 - modern selects support pointer, keyboard, touch, forms and week grid stays aligned
+ok 34 - reviews: private assignment mistakes, mobile resume, spaced XP, optional rewards and manual review
+ok 35 - self-pay receipt, teacher review and one debit on the shared balance
+ok 36 - study: teacher config, mobile exam edit/resume, closed results, manual review, repeat errors and history
+ok 37 - teaching preferences are personal, persist, reject stale writes and fit mobile
+ok 38 - teacher roster, weekly plan, conflicts, pause, windows, income and persistence on desktop/mobile
+ok 39 - visual exercises: real mouse, touch and keyboard interactions with server checking
+ok 40 - teacher dashboard has no workshop shortcut and the bundled lessons are unavailable
+ok 41 - workspace CSP permits its resources and account changes clear drafts across tabs
+# tests 48
+# pass 47
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 495060.83975

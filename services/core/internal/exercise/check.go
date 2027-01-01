@@ -13,6 +13,7 @@ import (
 )
 
 var decimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)$`)
+var numberSigns = strings.NewReplacer("−", "-", "–", "-", "—", "-", "﹣", "-", "－", "-")
 var integer = regexp.MustCompile(`^[+-]?[0-9]+$`)
 
 // math/big provides exact rational arithmetic; the grammar deliberately excludes expressions and exponents.
@@ -20,7 +21,7 @@ func ParseNumber(value string) (*big.Rat, error) {
 	if len(value) > 128 {
 		return nil, apperr.ErrBadRequest
 	}
-	value = strings.ReplaceAll(strings.TrimSpace(value), "−", "-")
+	value = numberSigns.Replace(strings.TrimSpace(value))
 	parts := strings.Split(value, "/")
 	if len(parts) == 2 {
 		a, b := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])

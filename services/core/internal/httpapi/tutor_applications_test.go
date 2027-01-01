@@ -250,6 +250,8 @@ func TestTelegramApplicationSubmissionSharesInboxAndNotificationPostgres(t *test
 	send := func(method, path, payload, chatID string, status int, keys ...string) []byte {
 		t.Helper()
 		request := httptest.NewRequest(method, path, strings.NewReader(payload))
+		// Isolate each fixture's IP quota while all its retries share one address.
+		request.RemoteAddr = "[2001:db8::" + event[:4] + ":" + event[4:8] + "]:1234"
 		request.Header.Set("Content-Type", "application/json")
 		if chatID != "" {
 			request.Header.Set("Authorization", "Bearer "+cfg.TelegramBridgeSecret)

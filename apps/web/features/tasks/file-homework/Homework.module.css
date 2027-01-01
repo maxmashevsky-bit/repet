@@ -1,4 +1,4 @@
-.page { display: grid; gap: 18px; min-width: 0; }
+.page { overflow-wrap: anywhere; display: grid; gap: 18px; min-width: 0; }
 .heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .heading h1 { margin: 0 0 6px; overflow-wrap: anywhere; }
 .heading p { margin: 0; }
@@ -28,7 +28,8 @@
 .answer input { min-width: 0; }
 .checkbox { display: flex; gap: 6px; align-items: center; width: fit-content; }
 .checkbox input { width: auto; margin: 0; }
-.mobileTabs { display: none; }
+.camera, .mobileTabs { display: none; }
+@media (pointer: coarse), (max-width: 760px) { .camera { display: grid; } }
 .previewImage { width: 100%; height: auto; object-fit: contain; border-radius: 8px; }
 .note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .quizScore { font-size: 1.5rem; font-weight: 700; color: #295943; }

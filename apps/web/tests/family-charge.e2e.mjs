@@ -17,7 +17,8 @@ test("parent transfer, adjusted credit, classroom debit and linked homework", {
   t.after(() => browser.close());
 
   async function account(role, name) {
-    const page = await browser.newPage({ baseURL, viewport: { width: role === "student" ? 390 : 1360, height: 850 } });
+    const context = await browser.newContext({ baseURL, viewport: { width: role === "student" ? 390 : 1360, height: 850 } });
+    const page = await context.newPage();
     const password = "Repet-QA!" + randomUUID();
     const { user } = await registerFixture(page.request, baseURL, {
       role, email: "billing-" + randomUUID() + "@example.test", display_name: name, password, accept_terms: true,
@@ -82,8 +83,18 @@ test("parent transfer, adjusted credit, classroom debit and linked homework", {
   const confirm = dialog.getByRole("button",{name:"Подтвердить оплату"});
   await expect(confirm).toBeDisabled();
   await dialog.getByLabel("Причина расхождения или отказа").fill("Согласованы три занятия");
-  tp.once("dialog", d=>d.accept());
-  await confirm.click();
+  const tab = await tp.context().newPage();
+  await tab.goto(tp.url());
+  await tab.getByRole("button", { name: "Проверить чек" }).click();
+  const second = tab.getByRole("dialog", { name: "Проверка оплаты" });
+  await second.getByLabel("Фактически поступило, ₽").fill("4500");
+  await second.getByLabel("Зачислить занятий").fill("3");
+  await second.getByLabel("Причина расхождения или отказа").fill("Согласованы три занятия");
+  tp.once("dialog", d => d.accept());
+  tab.once("dialog", d => d.accept());
+  await Promise.all([confirm.click(), second.getByRole("button", { name: "Подтвердить оплату" }).click()]);
+  await expect(tab.getByText("Оплата подтверждена. Баланс обновлён.")).toBeVisible();
+  await tab.close();
   await expect(tp.getByText("Оплата подтверждена. Баланс обновлён.")).toBeVisible();
   await checkBalance(3);
   await tp.goto("/dashboard");
@@ -99,7 +110,10 @@ test("parent transfer, adjusted credit, classroom debit and linked homework", {
   const form = tp.locator("#create-assignment");
   await expect(form.getByText(/После выдачи напоминание/)).toBeVisible();
   const title = "Домашняя работа по физике";
-  await form.getByLabel("Название",{exact:true}).fill(title);
+  const titleField = form.getByLabel("Название", { exact: true });
+  await expect(titleField).toHaveValue(/^ДЗ · /);
+  await titleField.fill(title);
+  await expect(titleField).toHaveValue(title);
   await form.getByLabel("Условие",{exact:true}).fill("Повторить правило и привести пример.");
   await form.locator("input[type=datetime-local]").fill(new Date(now + 2*86400000).toISOString().slice(0,16));
   await form.getByRole("button",{name:"Назначить задание"}).click();

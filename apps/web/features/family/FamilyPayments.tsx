@@ -500,13 +500,14 @@ function ReviewPayment({payment:p,busy,decide}:{payment:PendingFamilyPayment;bus
   const [settle,setSettle]=useState("0");
   const amount=kopecks(paid),n=Number(count),cover=Number(settle);
   const difference=n!==p.lessons || amount!==n*p.price_kopecks || amount!==(p.declared_kopecks??p.lessons*p.price_kopecks);
-  const valid=Number.isInteger(n)&&n>=1&&n<=1000&&amount>=n&&(!difference||!!reason.trim())&&Number.isInteger(cover)&&cover>=0&&cover<=Math.min(n,p.unpaid)&&(!cover||(p.balance===0&&amount===n*p.price_kopecks));
+  const valid=p.balance>=0&&Number.isInteger(n)&&n>=1&&n<=1000&&amount>=n&&(!difference||!!reason.trim())&&Number.isInteger(cover)&&cover>=0&&cover<=Math.min(n,p.unpaid)&&(!cover||(p.balance===0&&amount===n*p.price_kopecks));
   return <div className="form-stack">
     <p>Плательщик · {p.payer_name}</p>
+    {p.balance < 0 && <p role="alert">У счёта отрицательный остаток. Перед зачислением нужна ручная сверка прошлых оплат и занятий.</p>}
     <label>Фактически поступило, ₽<input inputMode="decimal" value={paid} disabled={busy} onChange={e=>setPaid(e.target.value)}/></label>
     <label>Зачислить занятий<input type="number" min={1} max={1000} value={count} disabled={busy} onChange={e=>setCount(e.target.value)}/></label>
     {p.unpaid>0&&<label>В счёт прошлых уроков (ожидают оплаты · {p.unpaid})<input type="number" min={0} max={Math.min(n,p.unpaid)} disabled={busy} value={settle} onChange={e=>setSettle(e.target.value)}/></label>}
-    {amount>0 && n>0 && <p>По тарифу {money(n*p.price_kopecks)}. После зачисления останется {p.balance+n-cover} {lessonWord(p.balance+n-cover)}.</p>}
+    {p.balance>=0 && amount>0 && n>0 && <p>По тарифу {money(n*p.price_kopecks)}. После зачисления останется {p.balance+n-cover} {lessonWord(p.balance+n-cover)}.</p>}
     {difference&&paid&&count&&<p>Проверьте расхождение. Вся указанная сумма будет распределена на пакет. Для частичного перевода сначала согласуйте условия.</p>}
     <label>Причина расхождения или отказа<input disabled={busy} maxLength={240} value={reason} onChange={e=>setReason(e.target.value)}/></label>
     <div className="actions">

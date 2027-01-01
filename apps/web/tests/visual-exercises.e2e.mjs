@@ -95,7 +95,15 @@ test("visual exercises: real mouse, touch and keyboard interactions with server 
   await expect(gridResult).toBeFocused();
   await learner.keyboard.press("Tab");
   await expect(learner.getByRole("button", { name: "Разбор решения", exact: true })).toBeFocused();
-  const lastCell = grid.getByRole("gridcell", { name: "Клетка 3, 3", exact: true }); await lastCell.focus(); await lastCell.press("ArrowDown"); await expect(lastCell).toBeFocused(); await lastCell.press("ArrowRight"); await expect(lastCell).toBeFocused();
+  const lastCell = grid.getByRole("gridcell", { name: "Клетка 3, 3", exact: true });
+  // The result can be rendered while the controls are still disabled.
+  await expect(lastCell).toBeEnabled();
+  await lastCell.focus();
+  await expect(lastCell).toBeFocused();
+  await learner.keyboard.press("ArrowDown");
+  await expect(lastCell).toBeFocused();
+  await learner.keyboard.press("ArrowRight");
+  await expect(lastCell).toBeFocused();
   await advance(3);
   const matching = learner.locator('[data-exercise-kind="matching"]'); await matching.getByRole("button", { name: "2 + 2", exact: true }).click(); await matching.getByRole("button", { name: "4", exact: true }).click();
   const secondMatch = matching.getByLabel("Соответствие для 3 + 3"); await secondMatch.selectOption("y");

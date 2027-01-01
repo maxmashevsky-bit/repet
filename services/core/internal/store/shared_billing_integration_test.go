@@ -205,7 +205,8 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 	}
 	go run(a, x)
 	go run(b, y)
-	if (<-res == nil) == (<-res == nil) {
+	firstErr, secondErr := <-res, <-res
+	if (firstErr == nil) == (secondErr == nil) {
 		t.Fatal("one final credit must be consumed exactly once")
 	}
 	check(0, 0, 0)
@@ -347,4 +348,57 @@ func TestSharedBillingLifecyclePostgres(t *testing.T) {
 		t.Fatalf("revoked guardian should not submit: %v", e)
 	}
 	check(7, 7*price, 0)
+
+	// Separate relation ledgers even when the guardian or the learner is shared.
+	sibling := user("Second child", domain.RoleStudent, 1006)
+	siblingRelation := uuid()
+	exec(`insert into relations(id,organization_id,tutor_id,student_id,status) values($1,$2,$3,$4,'active')`,
+		siblingRelation, DefaultOrganizationID, tutor.ID, sibling.ID)
+	exec(`insert into guardian_links(organization_id,student_id,guardian_id,guardian_email,token_hash,status,accepted_at)
+		values($1,$2,$3,$4,'fixture-sibling','active',clock_timestamp())`, DefaultOrganizationID, sibling.ID, parent.ID, parent.Email)
+	for _, child := range []domain.User{student, sibling} {
+		accounts, e := st.FamilyBillingAccounts(ctx, parent, child.ID)
+		must(e)
+		other := 0
+		for _, account := range accounts {
+			if account.RelationID == relationID {
+				if child.ID != student.ID {
+					t.Fatal("sibling saw another child's account")
+				}
+				continue
+			}
+			other++
+			if account.Balance != 0 || account.Remaining != 0 || account.Unpaid != 0 {
+				t.Fatal("credit leaked to another relationship")
+			}
+		}
+		if other != 1 {
+			t.Fatalf("want one independent account, got %d", other)
+		}
+	}
+
+	// Repricing must not revalue a confirmed package.
+	currentPlan, err := st.GetTutorPlan(ctx, tutor)
+	must(err)
+	currentPlan.Students[0].PriceKopecks = 150000
+	_, err = st.SaveTutorPlan(ctx, tutor, currentPlan)
+	must(err)
+	check(7, 7*price, 0)
+	// A pre-migration overdraw must never silently consume a new transfer.
+	for i := 0; i < 8; i++ {
+		exec(`insert into lessons(id,organization_id,relation_id,tutor_id,student_id,title,starts_at,ends_at,status,created_by)
+ values($1,$2,$3,$4,$5,'Historical',now()+$6*interval '1 day',now()+$6*interval '1 day'+interval '1 hour','completed',$4)`, uuid(), DefaultOrganizationID, relationID, tutor.ID, student.ID, 100+i)
+	}
+	check(-1, 0, 0)
+	legacy := request(41)
+	legacy.Lessons = 4
+	legacy.ExpectedPriceKopecks = 150000
+	pid, err := st.RequestFamilyPayment(ctx, student, relationID, legacy)
+	must(err)
+	err = st.ReconcilePayment(ctx, tutor, pid, domain.PaymentDecision{Status: "confirmed", Received: 600000, Credited: 4})
+	if !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("unreconciled historical debt consumed new payment: %v", err)
+	}
+	check(-1, 0, 0)
+	must(st.ReconcilePayment(ctx, tutor, pid, domain.PaymentDecision{Status: "rejected", Reason: "Review historical balance"}))
 }

@@ -159,7 +159,7 @@ test("release journey: an application becomes a verified student, lesson and fam
     const workflow = `/lessons/${calendarLesson.id}/workflow`;
     await call(learner, "GET", workflow, 403);
     const started = await call(teacher, "PATCH", workflow, 200, { action: "start", revision: 0 });
-    const finished = await call(teacher, "PATCH", workflow, 200, { action: "finish", revision: started.revision });
+    const finished = await call(teacher, "PATCH", workflow, 200, { action: "finish", revision: started.revision, free: true, expected_kind: "free", expected_kopecks: 0, expected_balance: started.balance });
     assert.equal(finished.status, "completed");
     assert.ok(Date.parse(finished.homework_due_at) > Date.parse(finished.finished_at));
 

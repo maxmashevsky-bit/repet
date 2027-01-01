@@ -112,6 +112,7 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
         setTemplate(loaded);
         setTemplateID(loaded.id);
         setDoc(loaded.document);
+        setPreset("Свой вариант");
         setLibrary(loaded.in_library);
         setDue(dateInput(loaded.settings.due_at));
         if (!lesson || !student) {
@@ -167,6 +168,7 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
     setError("");
   }
   function changeQuestions(questions: HomeworkQuestion[], remember = false) {
+    if (remember) setPreset("Свой вариант");
     if (remember) setUndo(old => [...old.slice(-9), doc.questions]);
     modify({ questions });
   }
@@ -190,8 +192,8 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
     const choice = presets.find(p => p.title === title);
     if (!choice) return;
     if (doc.questions.some(q => q.key || q.prompt) && !window.confirm("Шаблон заменит текущие номера и ответы. Продолжить?")) return;
-    setPreset(title);
     changeQuestions(questionsFor(choice.test, choice.written), true);
+    setPreset(title);
   }
   function updateQuestion(update: Partial<HomeworkQuestion>) {
     if (!current) return;
@@ -223,7 +225,8 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
       setError(`Вставьте ровно ${test.length} непустых строк. Пропущенные строки не сдвигают номера.`); return;
     }
     const keys = new Map(test.map((q, i) => [q.id, values[i]]));
-    changeQuestions(doc.questions.map(q => keys.has(q.id) ? { ...q, key: keys.get(q.id) } : q), true);
+    setUndo(old => [...old.slice(-9), doc.questions]);
+    modify({ questions: doc.questions.map(q => keys.has(q.id) ? { ...q, key: keys.get(q.id) } : q) });
     setBulk(undefined);
   }
   async function issue() {
@@ -257,6 +260,14 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
       const next = copy ? await fileHomeworkApi.copy(item.id) : await fileHomeworkApi.template(item.id);
       saved.current = next;
       setTemplate(next); setTemplateID(next.id); setDoc(next.document); setLibrary(next.in_library);
+      setSelected(undefined);
+      setBulk(undefined);
+      setDue(dateInput(next.settings.due_at));
+      if (!lessonLinked) {
+        const recipients = next.settings.student_ids ?? [];
+        setStudents(recipients);
+        setGroup(recipients.length > 1);
+      }
       setPreset("Свой вариант"); setTab("Параметры"); setUndo([]); setHistory(undefined); setIssued([]);
       const url = new URL(window.location.href); url.searchParams.set("template", next.id); window.history.replaceState(null, "", url);
     } catch (reason) { setError(displayError(reason)); } finally { setBusy(false); }
@@ -388,7 +399,7 @@ function Editor({ initialID, lesson, student }: { initialID: string; lesson: str
         </section>
         <section className={`panel ${styles.stack}`}>
           {lessonLinked ? <p className="notice">После выдачи напоминание по уроку закроется. <button className="secondary" type="button" onClick={() => setLessonLinked(false)}>Отвязать урок</button></p> : null}
-          {!group ? <label>Ученик<Select value={students[0] ?? ""} onChange={e => { setStudents(e.target.value ? [e.target.value] : []); modify({}); }}>
+          {!group ? <label>Ученик<Select aria-label="Ученик" value={students[0] ?? ""} onChange={e => { setStudents(e.target.value ? [e.target.value] : []); modify({}); }}>
             <option value="">Выберите ученика</option>
             {studentLinks.map(r => <option key={r.id} value={r.student_id}>{dashboard.conversations.find(c => c.student_id === r.student_id)?.student_name ?? r.student_id}</option>)}
           </Select></label> : <fieldset className={styles.checks}><legend>Ученики</legend>

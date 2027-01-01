@@ -47,6 +47,18 @@ test("teacher tools: linked planner/calendar, private chat attachments and HTML-
  const filename="Разбор_задания_с_длинным_названием_для_проверки_переноса_текста.txt",fileText="Текстовый разбор\n1/2 + 1/2 = 1";
  await tp.getByRole("button",{name:"Добавить вложение",exact:true}).click();await tp.getByLabel("Файл",{exact:true}).setInputFiles({name:filename,mimeType:"text/plain",buffer:Buffer.from(fileText)});await expect(tp.locator(".chat-selected-attachment")).toContainText(filename);await tp.getByRole("button",{name:"Отправить сообщение",exact:true}).click();await expect(sp.getByText(filename,{exact:true})).toBeVisible();const downloadEvent=sp.waitForEvent("download");await sp.getByRole("button",{name:"Скачать файл",exact:true}).click();const downloaded=await downloadEvent;assert.equal(downloaded.suggestedFilename(),filename);assert.equal(await readFile(await downloaded.path(),"utf8"),fileText);
  const received=(await call(student,"GET",chat)).messages.find(m=>m.attachment?.kind==="file");await call(other,"GET",`${chat}/files/${received.attachment.id}`,null,404);
+ const imageName = "Проверка.png";
+ const buffer = await tp.locator(".chat-head").first().screenshot();
+ await tp.getByRole("button",{name:"Добавить вложение",exact:true}).click();
+ await tp.getByLabel("Файл",{exact:true}).setInputFiles({name:imageName, mimeType:"image/png", buffer});
+ await expect(tp.locator(".chat-selected-attachment")).toContainText(imageName);
+ await tp.getByRole("button",{name:"Отправить сообщение",exact:true}).click();
+ await sp.getByRole("button",{name:"Посмотреть изображение", exact:true}).click();
+ const image = sp.getByRole("img",{name:imageName,exact:true});
+ await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBeGreaterThan(0);
+ assert.equal(await sp.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await sp.getByRole("button",{name:"Скрыть изображение",exact:true}).click();
+ await expect(image).toHaveCount(0);
  async function attach(kind,title){await tp.getByRole("button",{name:"Добавить вложение",exact:true}).click();await tp.getByRole("group",{name:"Тип вложения"}).getByRole("button",{name:kind,exact:true}).click();await tp.locator(".chat-reference-list").getByRole("button",{name:title,exact:true}).click();await tp.getByRole("button",{name:"Отправить сообщение",exact:true}).click();}
  await attach("Задание",assignment.title);await expect(sp.getByRole("button",{name:"Посмотреть задание",exact:true})).toBeVisible();await sp.getByRole("button",{name:"Посмотреть задание",exact:true}).click();await expect(sp.locator(".chat-assignment-preview")).toContainText("Вычислите 1/2 + 1/2");
  await attach("Урок","Урок для переписки");await expect(sp.getByRole("link",{name:"Открыть урок",exact:true})).toHaveAttribute("href",`/tasks/library/${lesson.id}`);

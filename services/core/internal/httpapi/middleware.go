@@ -134,6 +134,10 @@ func requestLog(log *slog.Logger, observe func(string, string, int, time.Duratio
 				"status", status,
 				"duration_ms", elapsed.Milliseconds(),
 			}
+			// Keep the handler status, even on a connection closed during a query.
+			if r.Context().Err() == context.Canceled {
+				attrs = append(attrs, "request_canceled", true)
+			}
 			if span != nil && span.IsRecording() {
 				span.SetName(method + " " + path)
 				span.SetAttributes(attribute.String("http.request.method", method),

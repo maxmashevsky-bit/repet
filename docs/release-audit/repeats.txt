@@ -1,0 +1,98 @@
+review-1.tap
+ok 1 - reviews: private assignment mistakes, mobile resume, spaced XP, optional rewards and manual review
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 16242.691208
+
+review-2.tap
+ok 1 - reviews: private assignment mistakes, mobile resume, spaced XP, optional rewards and manual review
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 14014.427125
+
+review-3.tap
+ok 1 - reviews: private assignment mistakes, mobile resume, spaced XP, optional rewards and manual review
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 15428.39275
+
+visual-1.tap
+ok 1 - visual exercises: real mouse, touch and keyboard interactions with server checking
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 18611.451334
+
+visual-2.tap
+ok 1 - visual exercises: real mouse, touch and keyboard interactions with server checking
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 23422.498791
+
+double.log
+ok 1 - parent transfer, adjusted credit, classroom debit and linked homework
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+# duration_ms 12074.81775
+
+onlytest.log
+reissued to same student, changed template
+test only, result 4/5 one error
+test only, result 4/5 one blank
+
+buttons2.log
+free 0 later and skipped
+awaiting 150000 later and skipped
+rescheduled and canceled
+
+paired.log
+accounts 26 refs 10 distinct 10 verified PDF checksums 6 orphaned 0 missing 0
+
+slow.log
+readyMs 1978
+recoveredMs 8366 interrupted 1 exceptions 0
+
+backup2.log
+users 64
+relations 23
+lessons 8
+assignments 14
+homework_templates 1
+homework_versions 3
+homework_files 2
+file_homework 1
+homework_attempts 2
+family_lesson_payments 3
+lesson_billing_entries 3
+messages 13
+compared
+
+rc-race.log
+ok  	tutor-platform/services/core/internal/store	66.950s
+
+last-reuse.log
+ok  	tutor-platform/services/core/internal/httpapi	5.926s
+
+Exit codes
+rc-static 0
+rc-race 0
+rc-go 0
+rc-lint 0
+rc-types 0
+rc-unit 0
+last-lint 0
+last-types 0
+last-access 0
+last-compose 0
+last-reuse 0

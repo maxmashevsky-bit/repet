@@ -49,6 +49,8 @@ test("self-pay receipt, teacher review and one debit on the shared balance", {
   for (const n of [1, 2, 3, 4, 8, 16]) {
     await balance.getByRole("button", { name: String(n), exact: true }).click();
     await expect(balance.getByRole("spinbutton")).toHaveValue(String(n));
+    const total = await balance.getByText(/^К оплате /).textContent();
+    assert.equal(Number(total.replace(/[^0-9,]/g, "").replace(",", ".")), n * 1500.5);
   }
   await balance.getByRole("button", { name: "Другое" }).click();
   await balance.getByRole("spinbutton").fill("5");

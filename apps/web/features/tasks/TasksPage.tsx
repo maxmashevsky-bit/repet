@@ -2,7 +2,7 @@
 import { Select } from "../ui/Select";
 
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {calendarApi} from "../../shared/api/calendar";
@@ -143,6 +143,7 @@ function StudentTasks() {
 function TeacherTasks() {
   const { dashboard, refresh } = useWorkspace();
   const search = useSearchParams();
+  const edited = useRef({ title: false, topic: false });
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("");
   const [topic, setTopic] = useState("");
@@ -161,8 +162,8 @@ function TeacherTasks() {
     const c=new AbortController();
     calendarApi.workflow(sourceLesson,c.signal).then(w=>{
       if(c.signal.aborted)return;
-      setTopic(old=>old||Array.from(w.topic).slice(0,30).join(""));
-      setTitle(old=>old||("ДЗ · "+Array.from(w.topic||"После занятия").slice(0,40).join("")));
+      if (!edited.current.topic) setTopic(old=>old||Array.from(w.topic).slice(0,30).join(""));
+      if (!edited.current.title) setTitle(old=>old||("ДЗ · "+Array.from(w.topic||"После занятия").slice(0,40).join("")));
     }).catch(()=>{if(!c.signal.aborted)setError("Проверьте связь с занятием.");});
     return ()=>c.abort();
   },[sourceLesson]);
@@ -294,9 +295,9 @@ function TeacherTasks() {
         {sourceLesson&&<p>После выдачи напоминание по этому уроку будет закрыто. <Link className="inline-link" href={`/tasks/homework?fromLesson=${encodeURIComponent(sourceLesson)}&student=${encodeURIComponent(studentID)}`}>Выдать работу из файла</Link> <button className="secondary" type="button" onClick={()=>setLinked(false)}>Отвязать от урока</button></p>}
         <form className="form-stack" onSubmit={create} aria-busy={creating}>
           <label>Ученик<Select value={studentID} onChange={(event) => setStudentID(event.target.value)} required>{dashboard.relations.map((relation) => <option key={relation.id} value={relation.student_id}>{dashboard.conversations.find((item) => item.student_id === relation.student_id)?.student_name ?? relation.student_id}</option>)}</Select></label>
-          <label>Название<input value={title} onChange={(event) => setTitle(event.target.value)} required /></label>
+          <label>Название<input value={title} onFocus={() => { edited.current.title = true; }} onChange={(event) => setTitle(event.target.value)} required /></label>
           <label>Предмет<input value={subject} onChange={(event) => setSubject(event.target.value)} /></label>
-          <label>Тема<input value={topic} onChange={(event) => setTopic(event.target.value)} /></label>
+          <label>Тема<input value={topic} onFocus={() => { edited.current.topic = true; }} onChange={(event) => setTopic(event.target.value)} /></label>
           <label>Условие<textarea value={body} onChange={(event) => setBody(event.target.value)} rows={5} required={!files.length} /></label>
           <AssignmentFilePicker files={files} change={setFiles} disabled={creating}/>
           <label>Срок сдачи<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} required /></label>

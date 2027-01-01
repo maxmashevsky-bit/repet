@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { registerFixture } from "./auth-fixtures.mjs";
+import { issueTutorInvitation, confirmationLink } from "./auth-fixtures.mjs";
 
 const baseURL = process.env.REPET_E2E_URL;
 
@@ -14,23 +14,69 @@ test("family payment, lesson and mixed homework with a manual correction", {
 }, async t => {
   assert.equal(new URL(baseURL).hostname, "127.0.0.1");
   const pw = createRequire(import.meta.url)(process.env.REPET_PLAYWRIGHT_MODULE || "playwright/test");
-  const expect = pw.expect.configure({ timeout: 35000 });
+  const expect = pw.expect.configure({ timeout: 25000 });
   const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.REPET_CHROME_PATH });
   t.after(() => browser.close());
 
-  async function account(role, name, width) {
+  async function account(role, name, width, studentInvite, invitedEmail) {
     const page = await browser.newPage({ baseURL, viewport: { width, height: role === "tutor" ? 1080 : 900 } });
+    page.setDefaultTimeout(25000);
+    const email = invitedEmail ?? "audit-" + randomUUID() + "@example.test";
     const password = "Repet-QA!" + randomUUID();
-    const { user } = await registerFixture(page.request, baseURL, {
-      role, email: "file-homework-" + randomUUID() + "@example.test", display_name: name, password, accept_terms: true,
-    });
+    const invitation = role === "tutor" ? (await issueTutorInvitation(baseURL, email)).href : studentInvite;
+    if (invitation) {
+      await page.goto(invitation);
+      await page.getByRole("link", { name: "Регистрация", exact: true }).click();
+    } else await page.goto("/register");
+    await page.getByLabel("Имя и фамилия", { exact: true }).fill(name);
+    await page.getByLabel("Электронная почта", { exact: true }).fill(email);
+    await page.getByLabel("Пароль", { exact: true }).fill(password);
+    await page.getByRole("checkbox").check();
+    const create = page.getByRole("button", { name: "Создать аккаунт", exact: true });
+    for (let i=0;i<3;i++) {
+      const [r] = await Promise.all([page.waitForResponse(r => r.url().endsWith("/auth/register")), create.click()]);
+      if (r.status() !== 429) { assert.equal(r.status(),201); break; }
+      await page.waitForTimeout(1200);
+    }
+    await expect(page.getByRole("heading", { name: "Подтвердите почту" })).toBeVisible();
+    await page.goto(await confirmationLink(baseURL, email));
+    await page.getByRole("button", { name: "Подтвердить электронную почту" }).click();
+    await expect(page.getByRole("heading", { name: "Почта подтверждена" })).toBeVisible();
+    await screenshot(page, "00-" + (role === "tutor" ? "a-teacher" : studentInvite ? "b-learner" : "c-guardian"));
+    if (invitation) {
+      await page.getByRole("button", { name: "Вернуться к приглашению" }).click();
+      await page.getByRole("button", { name: "Принять приглашение" }).click();
+    } else await page.getByRole("button", { name: "Открыть кабинет" }).click();
+    await expect(page).toHaveURL(baseURL + "/dashboard");
+    const user = await call("GET", "me");
+    assert.equal(user.role, role);
     async function call(method, path, data, status = 200) {
       const response = await page.request.fetch("/api/v1/" + path, { method, data, headers: { Origin: baseURL } });
       assert.equal(response.status(), status, method + " " + path + " " + await response.text());
       if (status !== 204) return response.json();
     }
-    await call("POST", "family/billing/reauthenticate", { password }, 204);
-    return { page, user, call };
+    async function authorize() {
+      const field = page.getByLabel("Пароль", { exact: true }).first();
+      await expect(field.or(page.locator("#billing article").first()).first()).toBeVisible();
+      if (await field.isVisible()) {
+        await field.fill(password);
+        await page.getByRole("button", { name: "Подтвердить", exact: true }).first().click();
+        await expect(field).toHaveCount(0);
+      }
+    }
+    async function signInAgain() {
+      await page.goto("/settings");
+      await Promise.all([
+        page.waitForResponse(r => r.url().endsWith("/auth/logout") && r.ok()),
+        page.locator(".settings-nav").getByRole("button", { name: "Выйти" }).click(),
+      ]);
+      await page.goto("/login");
+      await page.getByLabel("Электронная почта", { exact: true }).fill(email);
+      await page.getByLabel("Пароль", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Войти", exact: true }).click();
+      await expect(page).toHaveURL(baseURL + "/dashboard");
+    }
+    return { page, user, call, authorize, signInAgain };
   }
 
   async function screenshot(page, name) {
@@ -45,26 +91,62 @@ test("family payment, lesson and mixed homework with a manual correction", {
   }
 
   const tutor = await account("tutor", "Преподаватель · учебный стенд", 1360);
-  const learner = await account("student", "Алекс · учебный стенд", 390);
-  const guardian = await account("student", "Родитель · учебный стенд", 390);
   const tp = tutor.page;
+  await tp.goto("/dashboard#invite-student");
+  const invitation = tp.locator("#invite-student");
+  await expect(invitation.getByLabel("Почта ученика")).toBeVisible();
+  const studentEmail = "audit-" + randomUUID() + "@example.test";
+  await invitation.getByLabel("Почта ученика").fill(studentEmail);
+  await invitation.getByRole("button", { name: "Создать приглашение" }).click();
+  const link = invitation.getByLabel("Ссылка для ученика");
+  await expect(link).toBeVisible();
+  const learner = await account("student", "Алекс · учебный стенд", 390, await link.inputValue(), studentEmail);
+  const guardian = await account("student", "Родитель · учебный стенд", 390);
   const sp = learner.page;
   const gp = guardian.page;
-  const invite = await tutor.call("POST", "invitations", { student_email: learner.user.email }, 201);
-  const relation = await learner.call("POST", "invitations/" + invite.token + "/accept", {}, 201);
-  const family = await learner.call("POST", "family/invitations", { guardian_email: guardian.user.email, confirm_share: true }, 201);
-  const token = new URLSearchParams(new URL(family.accept_url, baseURL).hash.slice(1)).get("token");
-  await guardian.call("POST", "family/invitations/accept", { token });
-  const plan = await tutor.call("GET", "tutor-planner");
-  plan.students = [{ id: randomUUID(), relation_id: relation.id, name: learner.user.display_name, price_kopecks: 150000, duration: 60, subject: "", contact: "" }];
-  await tutor.call("PUT", "tutor-planner", plan);
-  const starts = Date.now() + 3600000;
-  const lesson = await tutor.call("POST", "lessons", {
-    relation_id: relation.id, title: "Урок алгебры", starts_at: new Date(starts).toISOString(),
-    ends_at: new Date(starts + 3600000).toISOString(),
-  }, 201);
-
+  await sp.goto("/family");
+  await sp.getByLabel("Email родителя").fill(guardian.user.email);
+  await sp.getByRole("checkbox", { name: /Разрешаю просмотр/ }).check();
+  await sp.getByRole("button", { name: "Создать приглашение" }).click();
+  const parentLink = sp.getByLabel("Личная ссылка для родителя");
+  await expect(parentLink).toBeVisible();
+  await gp.goto(await parentLink.inputValue());
+  await gp.getByRole("checkbox", { name: /Подтверждаю родительскую связь/ }).check();
+  await gp.getByRole("button", { name: "Подтвердить доступ" }).click();
+  await expect(gp.locator(".family-summary")).toBeVisible();
+  await screenshot(gp, "00-d-family");
+  await tp.goto("/calendar/planner");
+  await tp.getByRole("button", { name: "Добавить ученика", exact: true }).first().click();
+  const card = tp.getByRole("dialog");
+  await card.getByLabel("Аккаунт ученика").selectOption({ label: learner.user.display_name });
+  await card.getByLabel("Цена за урок, ₽").fill("1500");
+  await screenshot(tp, "00-e-price");
+  await card.getByRole("button", { name: "Сохранить ученика" }).click();
+  await expect(card).toHaveCount(0);
+  await tp.goto("/family");
+  await tutor.authorize();
+  await tp.getByRole("combobox", { name: "Ученик", exact: true }).selectOption(learner.user.id);
+  await tp.getByText("Реквизиты и самостоятельная оплата").click();
+  await tp.getByLabel("Инструкция для перевода").fill("Тестовые реквизиты · без перевода");
+  tp.once("dialog", d => d.accept());
+  await Promise.all([tp.waitForResponse(r => r.url().endsWith("/billing") && r.request().method() === "PATCH" && r.ok()),
+    tp.getByRole("button", { name: "Сохранить настройки" }).click()]);
+  await tp.goto("/calendar");
+  await tp.getByRole("button", { name: "Добавить занятие" }).click();
+  const form = tp.locator("#calendar-lesson-form");
+  await form.getByLabel("Тема").fill("Урок алгебры");
+  const start = Date.now() + 3600000;
+  for (const [i, label] of ["Начало", "Конец"].entries()) {
+    const local = new Date(start + i * 3600000);
+    await form.getByLabel(new RegExp(label)).fill(new Date(+local - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+  }
+  await screenshot(tp, "00-f-calendar");
+  const [created] = await Promise.all([tp.waitForResponse(r => r.url().endsWith("/lessons") && r.status() === 201),
+    form.getByRole("button", { name: "Создать" }).click()]);
+  const lesson = await created.json();
   await gp.goto("/family/" + learner.user.id + "?view=billing");
+  await guardian.authorize();
+  await expect(gp.getByText("Тестовые реквизиты · без перевода")).toBeVisible();
   const balance = gp.locator("#billing");
   await balance.getByRole("spinbutton").fill("4");
   await balance.getByLabel("Переведено, ₽").fill("4500");
@@ -72,6 +154,8 @@ test("family payment, lesson and mixed homework with a manual correction", {
   await balance.locator("input[type=file]").setInputFiles({ name: "test-receipt.png", mimeType: "image/png", buffer: sample });
   await balance.getByRole("button", { name: "Отправить чек на проверку" }).click();
   await expect(balance.getByText("Чек отправлен преподавателю на проверку.")).toBeVisible();
+  await expect(balance.getByText("0 зан.", { exact: true })).toBeVisible();
+  await screenshot(gp, "00-g-pending");
   await tutor.page.goto("/family?view=payments#payment-queue");
   await tp.getByRole("button", { name: "Проверить чек" }).click();
   const review = tp.getByRole("dialog", { name: "Проверка оплаты" });
@@ -90,15 +174,28 @@ test("family payment, lesson and mixed homework with a manual correction", {
       assert.equal(row.remaining_kopecks, count * 150000);
     }
   }
+  await sp.goto("/family#billing");
+  await learner.authorize();
+  await expect(sp.locator("#billing").getByText("3 зан.", { exact: true })).toBeVisible();
+  await screenshot(sp, "01-credited");
   await checkBalance(3);
   const workflow = "lessons/" + lesson.id + "/workflow";
-  const begun = await tutor.call("PATCH", workflow, { action: "start", revision: 0 });
+  await tp.goto("/dashboard");
+  await tp.getByRole("link", { name: "Открыть занятие", exact: true }).click();
+  await tp.getByRole("button", { name: "Начать занятие", exact: true }).click();
+  await tp.getByRole("button", { name: "Завершить занятие", exact: true }).click();
   await checkBalance(3);
-  const finished = await tutor.call("PATCH", workflow, { action: "finish", revision: begun.revision, expected_kind: "paid", expected_kopecks: 150000 });
+  await expect(tp.getByRole("button", { name: "Завершить и списать", exact: true })).toBeEnabled();
+  await screenshot(tp, "01-a-preview");
+  await tp.getByRole("button", { name: "Завершить и списать", exact: true }).click();
+  const issue = tp.getByRole("link", { name: "Выдать ДЗ", exact: true });
+  await expect(issue).toBeVisible();
   await checkBalance(2);
-  assert.ok(finished.homework_due_at);
-
-  await tp.goto("/tasks?fromLesson=" + lesson.id + "&student=" + learner.user.id);
+  await gp.reload();
+  await expect(gp.locator("#billing").getByText("2 зан.", { exact: true })).toBeVisible();
+  await screenshot(gp, "01-c-balance");
+  await screenshot(tp, "01-b-debit");
+  await issue.click();
   await tp.getByRole("link", { name: "Работа из файла" }).click();
   await expect(tp.getByRole("heading", { name: "Работа из файла" })).toBeVisible();
   const title = "Алгебра · учебный вариант";
@@ -182,6 +279,11 @@ test("family payment, lesson and mixed homework with a manual correction", {
   await sp.getByRole("button", { name: "Сдать работу", exact: true }).click();
   await expect(sp.getByText("8/10 · 80%")).toBeVisible();
   await screenshot(sp, "04-test-result");
+  await tp.goto("/messages");
+  await expect(tp.getByRole("link", { name: "Открыть сдачу" })).toHaveCount(1);
+  await screenshot(tp, "04-a-inbox");
+  await tp.getByRole("link", { name: "Открыть сдачу" }).click();
+  await expect(tp.getByLabel("Мой отчёт")).toBeVisible();
   await tp.goto("/tasks");
   const queue = tp.locator("#review-assignments");
   await expect(queue.getByText(title)).toBeVisible();
@@ -192,16 +294,19 @@ test("family payment, lesson and mixed homework with a manual correction", {
   assert.equal((await learner.call("GET", apiPath)).history[0].report_draft, undefined);
   await tp.getByText("Отметки по номерам и баллы", { exact: true }).click();
   await tp.getByLabel("Отметка №13", { exact: true }).selectOption("redo");
+  await tp.getByLabel("Пояснение №13", { exact: true }).fill("В третьей строке нужен минус.");
   await tp.getByRole("button", { name: "Предпросмотр отчёта" }).click();
   await screenshot(tp, "05-teacher-review");
   await tp.getByRole("button", { name: "Отправить отчёт" }).click();
   await expect(tp.getByRole("heading", { name: "Отчёт преподавателя" })).toBeVisible();
   await sp.reload();
   await expect(sp.getByRole("heading", { name: "Исправление", exact: true })).toBeVisible();
+  await expect(sp.getByText(/В третьей строке нужен минус/)).toBeVisible();
   await sp.getByText("Написать решение к отдельному номеру").click();
   await expect(sp.getByLabel("Решение №13", { exact: true })).toBeVisible();
   await expect(sp.getByLabel("Решение №14", { exact: true })).toHaveCount(0);
   await sp.getByLabel("Решение №13", { exact: true }).fill("Исправила знак и проверила подстановкой.");
+  await screenshot(sp, "05-a-correction");
   await sp.getByRole("button", { name: "Отправить исправление" }).click();
   await expect(sp.getByText("Решения отправлены.", { exact: false })).toBeVisible();
   const corrected = await learner.call("GET", apiPath);
@@ -213,6 +318,7 @@ test("family payment, lesson and mixed homework with a manual correction", {
   await tp.getByRole("button", { name: "Отправить отчёт" }).click();
   await expect(tp.getByText(/Сдать до.+Завершено/)).toBeVisible();
   await expect(tp.getByText("Исправление принято. Работа завершена.", { exact: true })).toBeVisible();
+  await screenshot(tp, "05-b-completed");
   const conversations = await tutor.call("GET", "messages/conversations");
   const conversation = conversations.conversations.find(item => item.student_id === learner.user.id);
   await tp.goto("/messages?conversation=" + conversation.id);
@@ -223,6 +329,12 @@ test("family payment, lesson and mixed homework with a manual correction", {
   await expect(gp.getByText("8 / 10", { exact: true })).toBeVisible();
   await expect(gp.getByText("written-fixture.png")).toHaveCount(0);
   await screenshot(gp, "07-family-mobile");
+  await learner.signInAgain();
+  await sp.goto("/family#billing");
+  await learner.authorize();
+  await expect(sp.locator("#billing").getByText("2 зан.", { exact: true })).toBeVisible();
+  await checkBalance(2);
+  await screenshot(sp, "07-relogin");
   await fit(gp);
   await gp.setViewportSize({ width: 1360, height: 900 });
   await expect(gp.getByRole("heading", { name: title })).toBeVisible();

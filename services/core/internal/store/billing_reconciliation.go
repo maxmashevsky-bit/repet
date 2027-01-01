@@ -98,11 +98,13 @@ func (s *Store) ReconcilePayment(ctx context.Context, actor domain.User, id stri
 		return err
 	}
 	var remaining, used, credited int
-	if ok && (expectedBalance != nil || expectedUnpaid != nil || in.Settle > 0) {
+	if ok {
 		if err = tx.QueryRow(ctx, `select unpaid,used,credited from repet_balance($1)`, relation).Scan(&remaining, &used, &credited); err != nil {
 			return err
 		}
-		if (expectedBalance != nil && *expectedBalance != credited-used) ||
+		// An overdraw from before the ledger must be reconciled explicitly.
+		// Otherwise the FIFO projection would silently consume the new package.
+		if used > credited || (expectedBalance != nil && *expectedBalance != credited-used) ||
 			(expectedUnpaid != nil && *expectedUnpaid != remaining) {
 			return apperr.ErrConflict
 		}

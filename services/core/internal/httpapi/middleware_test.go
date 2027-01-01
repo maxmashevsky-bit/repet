@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -104,5 +105,23 @@ func TestBrowserWriteOrigin(t *testing.T) {
 				t.Fatalf("status %d, want %d", w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestRequestLogDistinguishesCanceledRequest(t *testing.T) {
+	for _, cancelEarly := range []bool{false, true} {
+		var output bytes.Buffer
+		router := chi.NewRouter()
+		router.Use(requestLog(slog.New(slog.NewTextHandler(&output, nil)), func(string, string, int, time.Duration) {}, nil))
+		router.Get("/api/v1/test", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		ctx, cancel := context.WithCancel(t.Context())
+		if cancelEarly {
+			cancel()
+		}
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/test", nil))
+		cancel()
+		if strings.Contains(output.String(), "request_canceled=true") != cancelEarly || !strings.Contains(output.String(), "status=500") {
+			t.Fatalf("unexpected diagnostics: %s", output.String())
+		}
 	}
 }

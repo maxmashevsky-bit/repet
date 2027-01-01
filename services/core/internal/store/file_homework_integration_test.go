@@ -44,6 +44,9 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 	student := user("file-student", domain.RoleStudent)
 	wrongTutor := user("file-other", domain.RoleTutor)
 	parent := user("file-parent", domain.RoleStudent)
+	for i, account := range []domain.User{tutor, student, parent, wrongTutor} {
+		exec(`insert into learning_telegram_connections(account_id,telegram_user_id,chat_id) values($1,$2,$2)`, account.ID, int64(9001+i))
+	}
 	relation := id()
 	exec(`insert into relations(id,organization_id,tutor_id,student_id,status)
 		values($1,$2,$3,$4,'active'),($5,$2,$6,$4,'active')`, relation, tutor.OrganizationID, tutor.ID, student.ID, id(), wrongTutor.ID)
@@ -88,6 +91,35 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 		t.Fatalf("issue retry returned different assignments")
 	}
 	workID := issued[0]
+	// Check the actual queue twice per transition, including the second submission.
+	fanout := func(kind string, copies int, recipients ...domain.User) {
+		t.Helper()
+		for range 2 {
+			must(s.telegramNotificationQueue().expand(ctx, 48*time.Hour, time.Hour))
+		}
+		rows, err := s.db.Query(ctx, `select recipient_id::text,count(*) from learning_telegram_deliveries d
+			join learning_telegram_events e on e.id=d.event_id where e.kind=$1 and e.entity_id=$2 group by recipient_id`, kind, workID)
+		must(err)
+		defer rows.Close()
+		got := make(map[string]int)
+		for rows.Next() {
+			var key string
+			var count int
+			must(rows.Scan(&key, &count))
+			got[key] = count
+		}
+		must(rows.Err())
+		if len(got) != len(recipients) {
+			t.Fatalf("%s: unexpected audience %v", kind, got)
+		}
+		for _, recipient := range recipients {
+			if got[recipient.ID] != copies {
+				t.Fatalf("%s: expected %d per recipient, got %v", kind, copies, got)
+			}
+		}
+	}
+	fanout("assignment_assigned", 1, student, parent)
+	fanout("assignment_due", 1, student, parent)
 	must(s.EnqueueLessonReminders(ctx, due.Add(-time.Hour)))
 	must(s.EnqueueLessonReminders(ctx, due.Add(-time.Hour)))
 	var reminders int
@@ -181,6 +213,7 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 		work.History[0].Test.Correct != 8 || work.History[0].Test.Total != 10 || work.History[0].Test.Items[0].Key != "012" {
 		t.Fatalf("incorrect test result: %+v", work.History)
 	}
+	fanout("assignment_submitted", 1, tutor, parent)
 	queue, err := s.SearchAssignmentCards(ctx, tutor, 0, "review", "")
 	must(err)
 	if len(queue.Assignments) != 1 || queue.Assignments[0].ID != workID {
@@ -204,7 +237,11 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 	if work.History[0].ReportDraft != nil || work.History[0].Report != nil {
 		t.Fatal("draft report leaked")
 	}
-	report.Publish, report.Revision = true, 1
+	report.Publish = true
+	if !errors.Is(s.SaveHomeworkReport(ctx, tutor, workID, report), apperr.ErrConflict) {
+		t.Fatal("stale report accepted")
+	}
+	report.Revision = 1
 	must(s.SaveHomeworkReport(ctx, tutor, workID, report))
 	must(s.SaveHomeworkReport(ctx, tutor, workID, report))
 	work, err = s.GetFileHomework(ctx, student, workID)
@@ -212,6 +249,7 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 	if work.Status != "revision" || work.History[0].Report == nil {
 		t.Fatal("correction was not unlocked")
 	}
+	fanout("assignment_revision", 1, student, parent)
 	fix := domain.HomeworkDraftInput{Attempt: 1, Revision: work.Revision, Written: map[string]string{redo: "Новое решение"},
 		Answers: map[string]string{doc.Questions[0].ID: "013"}}
 	_, _, err = s.SaveHomeworkDraft(ctx, student, workID, fix, nil)
@@ -228,13 +266,38 @@ func TestFileHomeworkLifecyclePostgres(t *testing.T) {
 	rev, _, err = s.SaveHomeworkDraft(ctx, student, workID, fix, nil)
 	must(err)
 	must(s.SubmitFileHomework(ctx, student, workID, domain.HomeworkSubmitInput{Attempt: 1, Revision: rev, RequestID: id()}))
+	fanout("assignment_submitted", 2, tutor, parent)
 	must(s.SaveHomeworkReport(ctx, tutor, workID, domain.HomeworkReportInput{Attempt: 2, Publish: true,
 		Report: domain.HomeworkReport{Text: "Работа принята"}}))
 	work, err = s.GetFileHomework(ctx, student, workID)
 	must(err)
+	fanout("assignment_graded", 1, student, parent)
 	if work.Status != "done" || len(work.History) != 2 || work.History[1].Test != nil ||
 		work.History[1].Report == nil || work.History[0].Test.Correct != 8 {
 		t.Fatal("incorrect corrected homework history")
+	}
+
+	// Move a separate assignment past its actual deadline to exercise the delivery-time guard.
+	late := domain.HomeworkIssueInput{Revision: 1, StudentIDs: []string{student.ID}, DueAt: due, RequestID: id()}
+	lateDoc := domain.HomeworkDocument{Title: "Late", First: 1, Questions: []domain.HomeworkQuestion{{ID: id(), Type: "long_text", Prompt: "Write"}}}
+	lateID := id()
+	_, err = s.SaveHomeworkTemplate(ctx, tutor, lateID, domain.HomeworkTemplateInput{Document: lateDoc}, nil)
+	must(err)
+	lateIDs, err := s.IssueHomework(ctx, tutor, lateID, late)
+	must(err)
+	workID = lateIDs[0]
+	exec(`update assignments set due_at=now()-interval '10 minutes' where id=$1`, workID)
+	// Expansion compares scheduled_for with the database clock. Use that
+	// same clock even if the Docker host and PostgreSQL are out of sync.
+	var observedAt time.Time
+	must(s.db.QueryRow(ctx, "select clock_timestamp()").Scan(&observedAt))
+	for range 2 {
+		must(s.EnqueueLessonReminders(ctx, observedAt))
+	}
+	fanout("assignment_overdue", 1, student, parent)
+	must(s.db.QueryRow(ctx, `select count(*) from notifications where user_id in ($1,$2) and idempotency_key like 'assignment_overdue:'||$3::text||':%'`, student.ID, parent.ID, workID).Scan(&reminders))
+	if reminders != 2 {
+		t.Fatalf("expected two overdue notices, got %d", reminders)
 	}
 
 	for _, kind := range []string{"numeric", "long_text"} {

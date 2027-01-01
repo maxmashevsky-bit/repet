@@ -344,7 +344,7 @@ func (bot *Bot) downloadReceipt(ctx context.Context, fileID string) ([]byte, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > botReceiptLimit {
-		return nil, errors.New("Telegram file is unavailable or too large")
+		return nil, errors.New("file is unavailable from Telegram or too large")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, botReceiptLimit+1))
 	if err != nil || len(data) == 0 || len(data) > botReceiptLimit {

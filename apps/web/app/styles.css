@@ -870,7 +870,7 @@ small { line-height: 1.35; }
 .settings-nav a.active { background: var(--color-primary-soft); color: var(--color-primary-deep); font-weight: 750; }
 .danger-link { color: var(--color-orange); margin-top: auto; }
 .profile-editor { min-height: 88px; display: flex; align-items: center; gap: 15px; padding-bottom: 16px; border-bottom: 1px solid var(--color-border); }
-.profile-editor > span:last-child { display: grid; }
+.profile-editor > span:last-child { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .profile-editor small { color: var(--color-muted); }
 .profile-avatar { width: 64px; height: 64px; font-size: 23px; }
 .settings-row { min-height: 62px; margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 0; border-top: 1px solid var(--color-border); }

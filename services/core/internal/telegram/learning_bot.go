@@ -74,7 +74,7 @@ func (b *LearningBot) CheckConnection(ctx context.Context) error {
 		return fmt.Errorf("could not verify the Telegram webhook: %w", err)
 	}
 	if webhook.URL == nil {
-		return errors.New("Telegram did not return the webhook status")
+		return errors.New("missing webhook status from Telegram")
 	}
 	if *webhook.URL != "" {
 		return errors.New("the Telegram bot has an active webhook; getUpdates requires the webhook to be removed")

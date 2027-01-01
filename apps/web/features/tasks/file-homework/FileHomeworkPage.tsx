@@ -196,6 +196,8 @@ function StudentAnswers({ work, change }: { work: FileHomework; change: (work: F
       </div>)}
       <label>Прикрепить фото или PDF<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg" disabled={fileControlsDisabled}
         onChange={e => { attach(Array.from(e.target.files ?? [])); e.target.value = ""; }} /></label>
+      <label className={styles.camera}>Сфотографировать решение<input type="file" accept="image/jpeg,image/png" capture="environment" disabled={fileControlsDisabled}
+        onChange={e => { if (e.target.files?.length) attach(Array.from(e.target.files)); e.target.value = ""; }} /></label>
       <label>Общее решение или комментарий<textarea rows={3} value={draft.comment ?? ""} maxLength={3000} disabled={busy}
         onChange={e => update({ comment: e.target.value })} /></label>
       <details><summary>Написать решение к отдельному номеру</summary>
