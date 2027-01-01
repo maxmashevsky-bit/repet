@@ -114,6 +114,8 @@ docker compose logs --tail=100 db-setup db-migrate api web pdf-extractor
 
 В текущей версии запросы обслуживает модульный Go API. Обработчик PDF и боты работают отдельными процессами. Переход к [архитектуре V2](docs/architecture/V2_MICROSERVICES.md) идёт поэтапно.
 
+**[План перехода к V2](docs/architecture/REPET_V2_PLAN.md)** · [Владение данными](docs/architecture/REPET_V2_PLAN.md#владение-данными) · [Порядок перехода](docs/architecture/REPET_V2_PLAN.md#порядок-перехода) · [Откат](docs/architecture/REPET_V2_PLAN.md#переключение-и-откат)
+
 ```mermaid
 flowchart LR
     Browser["Браузер"] --> Web["Next.js · React"]
