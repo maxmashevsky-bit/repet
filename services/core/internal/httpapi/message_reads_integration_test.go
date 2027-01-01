@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -333,13 +334,121 @@ func TestMessageReadsPostgres(t *testing.T) {
 	if updates.PeerReadSequence != second.Sequence {
 		t.Fatal("peer read cursor not returned to the participant", updates.PeerReadSequence)
 	}
+	// The same guardian can have independent channels for two children; the link used
+	// by family reports alone must never expose or create a private conversation.
+	guardian, guardianSession := register(domain.RoleStudent)
+	otherGuardian, otherGuardianSession := register(domain.RoleStudent)
+	provision := func(child, parent domain.User) (domain.GuardianLink, string) {
+		t.Helper()
+		link, token, err := st.RequestGuardianInvitation(t.Context(), tutor, child.ID, parent.Email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ConfirmGuardianRequest(t.Context(), child, link.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.GuardianInvitation(t.Context(), parent, token, true); err != nil {
+			t.Fatal(err)
+		}
+		var grant string
+		if err := pool.QueryRow(t.Context(), `insert into guardian_chat_grants(relation_id,guardian_link_id,guardian_id)
+			select requested_by_relation_id,id,guardian_id from guardian_links where id=$1 returning id::text`,
+			link.ID).Scan(&grant); err != nil {
+			t.Fatal(err)
+		}
+		return link, grant
+	}
+	var contacts struct {
+		Items []store.GuardianChatContact `json:"contacts"`
+	}
+	const contactsPath = "/api/v1/messages/guardian-contacts"
+	call(guardianSession, "GET", contactsPath, nil, "", 200, &contacts)
+	if len(contacts.Items) != 0 {
+		t.Fatal("guardian grants enabled by default", contacts)
+	}
+	link, grant := provision(student, guardian)
+	_, secondGrant := provision(peer, guardian)
+	_, otherGrant := provision(student, otherGuardian)
+	call(guardianSession, "GET", contactsPath, nil, "", 200, &contacts)
+	if len(contacts.Items) != 2 {
+		t.Fatal("guardian channels missing or mixed with another guardian", contacts)
+	}
+	call(guardianSession, "POST", contactsPath+"/"+otherGrant, nil, "", 404, nil)
+	call(studentSession, "POST", contactsPath+"/"+grant, nil, "", 404, nil)
+	call(adminSession, "POST", contactsPath+"/"+grant, nil, "", 404, nil)
+	var familyID [6]string
+	var wg sync.WaitGroup
+	for i := range familyID {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id, err := st.StartGuardianChat(t.Context(), guardian, grant)
+			if err != nil {
+				t.Error(err)
+			}
+			familyID[i] = id
+		}(i)
+	}
+	wg.Wait()
+	for _, id := range familyID {
+		if id == "" || id != familyID[0] || id == conv {
+			t.Fatalf("concurrent guardian starts created unequal IDs: %v", familyID)
+		}
+	}
+	secondFamilyID, err := st.StartGuardianChat(t.Context(), guardian, secondGrant)
+	if err != nil || secondFamilyID == familyID[0] || secondFamilyID == otherConvs[0].ID {
+		t.Fatal("guardian history not independently scoped", secondFamilyID, err)
+	}
+	familyPath := "/api/v1/messages/conversations/" + familyID[0]
+	call(tutorSession, "POST", familyPath, map[string]string{"body": "Invitation to a parent meeting"}, id(), 201, nil)
+	call(guardianSession, "GET", familyPath, nil, "", 200, &updates)
+	if len(updates.Messages) != 1 || updates.Messages[0].AuthorID != tutor.ID {
+		t.Fatal("unexpected guardian history", updates)
+	}
+	call(guardianSession, "POST", familyPath+"/read", map[string]string{"through_message_id": updates.Messages[0].ID}, "", 200, nil)
+	call(guardianSession, "GET", familyPath+"/context", nil, "", 200, &context)
+	if context.Assignment != nil {
+		t.Fatal("guardian received an individual assignment")
+	}
+	call(guardianSession, "GET", path, nil, "", 404, nil)
+	call(studentSession, "GET", familyPath, nil, "", 404, nil)
+	call(otherGuardianSession, "GET", familyPath, nil, "", 404, nil)
+	call(guardianSession, "POST", familyPath, map[string]string{"body": "Foreign quote", "reply_to_id": second.ID}, id(), 404, nil)
+	if err := st.RevokeGuardianLink(t.Context(), student, link.ID); err != nil {
+		t.Fatal(err)
+	}
+	call(guardianSession, "GET", familyPath, nil, "", 404, nil)
+	call(guardianSession, "GET", familyPath+"/context", nil, "", 404, nil)
+	call(guardianSession, "POST", familyPath+"/search", map[string]string{"text": "meeting"}, "", 404, nil)
+	call(guardianSession, "POST", familyPath, map[string]string{"body": "After revocation"}, id(), 404, nil)
+	call(guardianSession, "GET", "/api/v1/messages/conversations/"+secondFamilyID, nil, "", 200, nil)
+	call(studentSession, "GET", path, nil, "", 200, nil)
+	var notifications []domain.Notification
+	notifications, err = st.ListNotifications(t.Context(), guardian)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range notifications {
+		if event.Href == "/messages?conversation="+familyID[0] {
+			t.Fatal("revoked guardian channel still appeared in notifications", event)
+		}
+	}
+	_, renewed := provision(student, guardian)
+	newFamilyID, err := st.StartGuardianChat(t.Context(), guardian, renewed)
+	if err != nil || newFamilyID == familyID[0] {
+		t.Fatal("renewing a family link restored private history", newFamilyID, err)
+	}
+	call(guardianSession, "GET", "/api/v1/messages/conversations/"+newFamilyID, nil, "", 200, &updates)
+	if len(updates.Messages) != 0 {
+		t.Fatal("new family grant inherited previous messages")
+	}
 	endPath := "/api/v1/relations/" + relation.ID + "/end"
 	call(peerSession, "POST", endPath, nil, "", 404, nil)
 	call(adminSession, "POST", endPath, nil, "", 403, nil)
 	call(studentSession, "POST", endPath, nil, "", 204, nil)
 	afterEnd := loadRoster(afterRead.RosterVersion)
 	if afterEnd.RosterVersion == afterRead.RosterVersion || afterEnd.Conversations == nil ||
-		len(*afterEnd.Conversations) != 1 || (*afterEnd.Conversations)[0].ID == conv {
+		len(*afterEnd.Conversations) != 2 || (*afterEnd.Conversations)[0].ID == conv {
 		t.Fatal("ended relation did not refresh roster", afterEnd)
 	}
 	endedChat := pollChat(studentSession, afterChatRead.ListVersion, "")

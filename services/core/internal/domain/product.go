@@ -3,16 +3,20 @@ package domain
 import "time"
 
 type Conversation struct {
-	ID            string     `json:"id"`
-	TutorID       string     `json:"tutor_id"`
-	TutorName     string     `json:"tutor_name"`
-	StudentID     string     `json:"student_id"`
-	StudentName   string     `json:"student_name"`
-	LastMessage   string     `json:"last_message"`
-	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
-	UnreadCount   int        `json:"unread_count"`
-	CreatedAt     time.Time  `json:"created_at"`
-	Muted         bool       `json:"muted,omitempty"`
+	GuardianGrantID string     `json:"guardian_grant_id,omitempty"`
+	GuardianID      string     `json:"guardian_id,omitempty"`
+	GuardianName    string     `json:"guardian_name,omitempty"`
+	RelationID      string     `json:"relation_id,omitempty"`
+	ID              string     `json:"id"`
+	TutorID         string     `json:"tutor_id"`
+	TutorName       string     `json:"tutor_name"`
+	StudentID       string     `json:"student_id"`
+	StudentName     string     `json:"student_name"`
+	LastMessage     string     `json:"last_message"`
+	LastMessageAt   *time.Time `json:"last_message_at,omitempty"`
+	UnreadCount     int        `json:"unread_count"`
+	CreatedAt       time.Time  `json:"created_at"`
+	Muted           bool       `json:"muted,omitempty"`
 }
 
 type MessageQuote struct {

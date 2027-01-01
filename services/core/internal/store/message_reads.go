@@ -11,15 +11,22 @@ func (s *Store) MarkMessagesRead(ctx context.Context, actor domain.User, convers
 	if !platform.ValidUUID(conversationID) || !platform.ValidUUID(throughID) {
 		return 0, apperr.ErrBadRequest
 	}
-	if err := s.authorizeConversation(ctx, actor, conversationID); err != nil {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := lockConversationRelation(ctx, tx, actor, conversationID); err != nil {
 		return 0, err
 	}
 	var unread int
-	err := s.db.QueryRow(ctx, `with target as(select m.sequence from messages m join conversations c on c.id=m.conversation_id
- join relations r on `+conversationTeachingRelation+`
- where m.id=$1 and m.conversation_id=$2 and m.organization_id=$3 and (c.tutor_id=$4 or c.student_id=$4) for share of r),
+	err = tx.QueryRow(ctx, `with target as(select m.sequence from messages m
+ where m.id=$1 and m.conversation_id=$2 and m.organization_id=$3),
  saved as(insert into message_read_cursors(conversation_id,user_id,last_sequence)select $2,$4,sequence from target
  on conflict(conversation_id,user_id)do update set last_sequence=greatest(message_read_cursors.last_sequence,excluded.last_sequence),updated_at=case when excluded.last_sequence>message_read_cursors.last_sequence then clock_timestamp()else message_read_cursors.updated_at end returning last_sequence)
  select (select count(*) from messages where conversation_id=$2 and organization_id=$3 and author_id<>$4 and sequence>saved.last_sequence)from saved`, throughID, conversationID, actor.OrganizationID, actor.ID).Scan(&unread)
-	return unread, catalogError(err)
+	if err != nil {
+		return 0, catalogError(err)
+	}
+	return unread, tx.Commit(ctx)
 }

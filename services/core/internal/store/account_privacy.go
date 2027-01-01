@@ -132,8 +132,7 @@ const accountLearningHistorySQL = `
 
 const accountDataExportSQL = `
 	with conversations_for_actor as (
-		select c.id from conversations c join relations r on ` + conversationTeachingRelation + `
-		where c.organization_id=$2 and $1 in(c.tutor_id,c.student_id)
+		select c.id from conversations c where active_chat_participant(c.id,$2,$1)
 	), owned_assignments as (
 		select a.id,a.kind,a.title,a.subject,a.topic,a.status,a.created_at,a.due_at,
 			case when a.tutor_id=$1 then a.body end as authored_body,

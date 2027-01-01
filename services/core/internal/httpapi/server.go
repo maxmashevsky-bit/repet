@@ -141,6 +141,8 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 		api.Post("/api/v1/relations/{relationID}/end", s.endRelation)
 		api.Post("/api/v1/lessons", s.createLesson)
 		api.Get("/api/v1/messages/conversations", s.listConversations)
+		api.Get("/api/v1/messages/guardian-contacts", s.guardianChatContacts)
+		api.Post("/api/v1/messages/guardian-contacts/{grantID}", s.startGuardianChat)
 		api.Get("/api/v1/messages/conversations/{conversationID}", s.listMessages)
 		api.Post("/api/v1/messages/conversations/{conversationID}", s.sendMessage)
 		api.Post("/api/v1/messages/conversations/{conversationID}/read", s.markMessagesRead)

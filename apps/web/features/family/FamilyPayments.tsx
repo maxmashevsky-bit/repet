@@ -284,9 +284,10 @@ function PaymentForm({account, relationID, price, onSent, attached, onBusy}: {
   </>;
 }
 
-export function FamilyReceiptDialog({accountID, attached, onClose, onSent}: {
+export function FamilyReceiptDialog({accountID, attached, scope, onClose, onSent}: {
   accountID: string;
   attached?: AttachedReceipt;
+  scope?: { studentID: string; relationID?: string };
   onClose: () => void;
   onSent?: () => void;
 }) {
@@ -296,13 +297,14 @@ export function FamilyReceiptDialog({accountID, attached, onClose, onSent}: {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const refresh = () => setRevision(value => value + 1);
-  const loadChildren = useCallback(async (signal: AbortSignal) => Array.from(await guardianChildren(accountID, signal)), [accountID]);
+  const scopedStudent = scope?.studentID;
+  const loadChildren = useCallback(async (signal: AbortSignal) => Array.from(await guardianChildren(accountID, signal)).filter(([id]) => !scopedStudent || id === scopedStudent), [accountID, scopedStudent]);
   const children = usePaymentData(loadChildren, revision);
   const studentID = children?.data?.find(([id]) => id === selectedStudent)?.[0] ??
     (children?.data?.length === 1 ? children.data[0][0] : "");
   const loadBilling = useCallback((signal: AbortSignal) => studentID ? familyApi.billing(studentID, signal) : Promise.resolve([]), [studentID]);
   const billing = usePaymentData(loadBilling, revision);
-  const available = billing?.data?.filter(account => account.price_kopecks !== null);
+  const available = billing?.data?.filter(account => account.price_kopecks !== null && (!scope?.relationID || account.relation_id === scope.relationID));
   const account = available?.find(item => item.relation_id === selectedRelation) ??
     (available?.length === 1 ? available[0] : undefined);
 

@@ -14,8 +14,8 @@ const statuses: Record<string, string> = {
   assigned: "Назначено", overdue: "Просрочено", revision: "На доработке", submitted: "На проверке", done: "Проверено",
 };
 
-export function ConversationContext({ id, name, role, timezone, teacher, onClose }: {
-  id: string; name: string; role: string; timezone: string; teacher: boolean; onClose?: () => void;
+export function ConversationContext({ id, name, role, timezone, teacher, family, onClose }: {
+  id: string; name: string; role: string; timezone: string; teacher: boolean; family?: { student: string; isGuardian: boolean }; onClose?: () => void;
 }) {
   const [context, setContext] = useState<ChatContext>();
   const [error, setError] = useState("");
@@ -43,6 +43,7 @@ export function ConversationContext({ id, name, role, timezone, teacher, onClose
     .map(file => [file.id, file])).values());
   const lesson = context?.lesson;
   const assignment = context?.assignment;
+  const calendar = family?.isGuardian ? `/family/${family.student}?view=lessons` : "/calendar?view=day";
 
   async function loadMore() {
     if (!page?.has_more || !page.before_sequence || moreRequest.current) return;
@@ -70,8 +71,8 @@ export function ConversationContext({ id, name, role, timezone, teacher, onClose
     {!context && !error && <p className="empty" role="status">Загружаем информацию…</p>}
     {context && <>
       <section className="chat-context-block">
-        <div className="chat-context-heading"><h3>Ближайшее занятие</h3><Link className="messenger-icon" href="/calendar?view=day" aria-label="Открыть календарь"><Icon name="calendar" size={18}/></Link></div>
-        {lesson ? <Link className="chat-lesson" href={`/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, timezone)}&lesson=${lesson.id}`}>
+        <div className="chat-context-heading"><h3>Ближайшее занятие</h3><Link className="messenger-icon" href={calendar} aria-label="Открыть календарь"><Icon name="calendar" size={18}/></Link></div>
+        {lesson ? <Link className="chat-lesson" href={family?.isGuardian ? `${calendar}&lesson=${lesson.id}` : `/calendar?view=day&date=${dateInTimeZone(lesson.starts_at, timezone)}&lesson=${lesson.id}`}>
           <strong>{formatDateTime(lesson.starts_at, timezone)}</strong><span>{lesson.title}</span>
           <small>{timezone} · {Math.round((Date.parse(lesson.ends_at) - Date.parse(lesson.starts_at)) / 60000)} мин</small>
         </Link> : <p className="chat-context-empty">Занятий пока нет</p>}
@@ -88,7 +89,7 @@ export function ConversationContext({ id, name, role, timezone, teacher, onClose
             href={assignment.kind === "text" ? `/tasks?task=${assignment.id}` : `/tasks/${assignment.id}`}>
             {teacher && assignment.status === "submitted" ? "Проверить работу" : "Открыть работу"}
           </Link>
-        </div> : <p className="chat-context-empty">Домашних заданий пока нет</p>}
+        </div> : family ? family.isGuardian ? <Link className="chat-homework-link" href={`/family/${family.student}?view=assignments`}>Опубликованные отчёты</Link> : <p className="chat-context-empty">Опубликованные отчёты доступны в семейном кабинете</p> : <p className="chat-context-empty">Домашних заданий пока нет</p>}
       </section>
       <section className="chat-context-block">
         <div className="chat-context-heading"><h3>Файлы</h3>{(files.length > 3 || page?.has_more) &&

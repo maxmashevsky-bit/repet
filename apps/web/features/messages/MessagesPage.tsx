@@ -5,8 +5,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { dateInTimeZone, formatTime, todayISO } from "../../shared/lib/date";
 import { ContactAvatar } from "./ContactAvatar";
 import { ConversationContext } from "./ConversationContext";
-import { chatApi } from "../../shared/api/chat";
-import type { ChatFile } from "../../shared/api/types";
+import { chatApi, type GuardianChatContact } from "../../shared/api/chat";
+import type { ChatFile, Conversation } from "../../shared/api/types";
 import { useWorkspace } from "../app-shell/AppShell";
 import { FamilyReceiptDialog, type AttachedReceipt } from "../family/FamilyPayments";
 import { guardianChildren } from "../family/guardian-access";
@@ -37,9 +37,21 @@ export function AccountMessages() {
   const [overlay, setOverlay] = useState(() => typeof window !== "undefined" && window.matchMedia(overlayContext).matches);
   const [drawerID, setDrawerID] = useState<string>();
   const [hideContext, setHideContext] = useState(false);
-  const listInput = useRef<HTMLInputElement>(null);
+  const contactsDialog = useRef<HTMLDialogElement>(null);
+  const started = useRef<AbortController | null>(null);
+  const [contacts, setContacts] = useState<GuardianChatContact[]>([]);
+  const [contactsError, setContactsError] = useState("");
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const [filter, setFilter] = useState<"all" | "student" | "guardian">("all");
+  const [starting, setStarting] = useState(false);
+  useEffect(() => () => started.current?.abort(), []);
+  useEffect(() => {
+    const element = contactsDialog.current;
+    if (contactsOpen && element && !element.open) element.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, [contactsOpen]);
   const drawer = useRef<HTMLDialogElement>(null);
-  const [receipt, setReceipt] = useState<{ attached?: AttachedReceipt; onSent?: () => void }>();
+  const [receipt, setReceipt] = useState<{ attached?: AttachedReceipt; onSent?: () => void; conversationID?: string }>();
   const accountID = dashboard.user.id;
   const timezone = dashboard.user.timezone;
   const canSendReceipt = guardianAccount === accountID;
@@ -47,11 +59,20 @@ export function AccountMessages() {
   const conversation = dashboard.conversations.find(item => item.id === selectedID);
   const showThread = compact && selectedID !== null;
   const teacher = dashboard.user.role === "tutor";
-  const nameOf = (item: typeof dashboard.conversations[number]) => teacher ? item.student_name : item.tutor_name;
-  const visible = dashboard.conversations.filter(item => nameOf(item).toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru")));
+  const nameOf = (item: Conversation) => item.guardian_id
+    ? item.tutor_id === accountID ? item.guardian_name ?? "Родитель" : item.tutor_name
+    : teacher ? item.student_name : item.tutor_name;
+  const hasGuardianChats = teacher && (contacts.length > 0 || dashboard.conversations.some(item => item.guardian_id));
+  const visible = dashboard.conversations.filter(item => {
+    if (hasGuardianChats && filter !== "all" && (filter === "guardian") !== Boolean(item.guardian_id)) return false;
+    return `${nameOf(item)} ${item.guardian_id ? item.student_name : ""}`.toLocaleLowerCase("ru").includes(query.trim().toLocaleLowerCase("ru"));
+  });
   const drawerOpen = overlay && Boolean(conversation && drawerID === conversation.id);
   const contextOpen = overlay ? drawerOpen : !hideContext;
-  const contactRole = teacher ? "Ученик" : "Преподаватель";
+  const contactRole = conversation?.guardian_id
+    ? `${conversation.tutor_id === accountID ? "Родитель" : "Преподаватель"} · ${conversation.student_name}`
+    : teacher ? "Ученик" : "Преподаватель";
+  const receiptConversation = receipt?.conversationID && dashboard.conversations.find(item => item.id === receipt.conversationID);
 
   function dialogTime(value: string) {
     return dateInTimeZone(value, timezone) === todayISO(timezone)
@@ -120,8 +141,35 @@ export function AccountMessages() {
     if (!signal.aborted) setError("");
   }, !conversation, 15_000, err => setError(err instanceof Error ? err.message : "Не удалось обновить диалоги"), false);
 
+  const reloadContacts = usePolling(async signal => {
+    const data = await chatApi.guardianContacts(signal);
+    if (!signal.aborted) { setContacts(data.contacts); setContactsError(""); }
+  }, true, 30_000, reason => {
+    setContacts([]);
+    setContactsError(reason instanceof Error ? reason.message : "Не удалось загрузить контакты.");
+  });
+  async function startGuardianChat(grantID: string) {
+    if (started.current) return;
+    const controller = new AbortController();
+    started.current = controller;
+    setStarting(true);
+    try {
+      const result = await chatApi.startGuardianChat(grantID, controller.signal);
+      await refreshChat(controller.signal);
+      if (!controller.signal.aborted) {
+        setContactsOpen(false);
+        selectConversation(result.id);
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) setContactsError(reason instanceof Error ? reason.message : "Не удалось открыть диалог.");
+    } finally {
+      started.current = null;
+      if (!controller.signal.aborted) setStarting(false);
+    }
+  }
+
   function openAttachedReceipt(conversationID: string, file: ChatFile, onSent?: () => void) {
-    setReceipt({onSent, attached: {name: file.filename, async load() {
+    setReceipt({conversationID, onSent, attached: {name: file.filename, async load() {
       if (file.size_bytes > 512 * 1024) throw new Error("Для чека подойдёт PNG или JPEG размером до 512 КБ.");
       const response = await fetch(chatApi.download(conversationID, file.id), {credentials: "same-origin", cache: "no-store"});
       if (!response.ok) throw new Error("Изображение больше недоступно. Прикрепите чек заново.");
@@ -132,6 +180,7 @@ export function AccountMessages() {
 
   const context = conversation && <ConversationContext key={conversation.id} id={conversation.id}
     name={nameOf(conversation)} role={contactRole} timezone={timezone} teacher={teacher}
+    family={conversation.guardian_id ? { student: conversation.student_id, isGuardian: conversation.guardian_id === accountID } : undefined}
     onClose={overlay ? () => setDrawerID(undefined) : undefined} />;
 
   return (
@@ -139,9 +188,16 @@ export function AccountMessages() {
       <aside className="dialog-list" hidden={showThread}>
         <div className="dialog-list-top">
           <div className="dialog-list-heading"><h1>Сообщения</h1>
-            {canSendReceipt ? <button type="button" className="chat-text-button" onClick={() => setReceipt({})}>Отправить чек</button> : null}
+            <div className="dialog-list-actions">
+              {canSendReceipt ? <button type="button" className="chat-text-button" onClick={() => setReceipt({conversationID: conversation?.guardian_id === accountID ? conversation.id : undefined})}>Отправить чек</button> : null}
+              {(dashboard.conversations.length > 0 || contacts.length > 0) && <button className="messenger-icon list-add" type="button" aria-label="Новый диалог" onClick={() => {setContactsOpen(true);reloadContacts();}}><Icon name="plus" size={20}/></button>}
+            </div>
           </div>
-          <label className="search-field"><Icon name="search" size={18} /><input ref={listInput} aria-label="Поиск по диалогам" placeholder="Поиск по диалогам" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+          <label className="search-field"><Icon name="search" size={18} /><input aria-label="Поиск по диалогам" placeholder="Поиск по диалогам" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+          {hasGuardianChats && <div role="group" aria-label="Тип диалога" className="chat-contact-filters">
+            {([["all", "Все"], ["student", "Ученики"], ["guardian", "Родители"]] as const).map(([type, label]) =>
+              <button key={type} type="button" aria-pressed={filter === type} onClick={() => setFilter(type)}>{label}</button>)}
+          </div>}
         </div>
         <div className="dialog-list-scroll">
           {!conversation && error ? <div className="chat-list-error" role="alert"><p className="field-error">{error}</p><button className="secondary" type="button" onClick={reload}>Обновить диалоги</button></div> : null}
@@ -150,6 +206,7 @@ export function AccountMessages() {
               <ContactAvatar name={nameOf(item)} />
               <span className="dialog-copy">
                 <span className="dialog-copy-row"><strong>{nameOf(item)}</strong>{item.last_message_at && <time dateTime={item.last_message_at}>{dialogTime(item.last_message_at)}</time>}</span>
+                {item.guardian_id && <span className="chat-child-label">{item.student_name}</span>}
                 <span className="dialog-copy-row">
                   {drafts[item.id]?.trim() && <span className="draft-label">Черновик</span>}
                   <small>{drafts[item.id]?.trim() || item.last_message || "Нет сообщений"}</small>
@@ -167,7 +224,7 @@ export function AccountMessages() {
             <ConversationThread active={item.id === conversation?.id} conversation={item}
               body={drafts[item.id] ?? ""} setBody={body => setDrafts(previous => ({...previous, [item.id]: body}))}
               compact={compact} onBack={() => selectConversation()} contextOpen={contextOpen} onContext={toggleContext}
-              onSendAsReceipt={canSendReceipt ? (file, onSent) => openAttachedReceipt(item.id, file, onSent) : undefined} />
+              onSendAsReceipt={canSendReceipt && (!item.guardian_id || item.guardian_id === accountID) ? (file, onSent) => openAttachedReceipt(item.id, file, onSent) : undefined} />
           </div>)}
         {!conversation ? <p className="empty">{selectedID !== null ? "Диалог недоступен." : "Нет доступных диалогов."}</p> : null}
       </section>
@@ -177,7 +234,26 @@ export function AccountMessages() {
         onClick={event => { if (event.target === event.currentTarget) setDrawerID(undefined); }}>
         <div className="student-context">{context}</div>
       </dialog>}
-      {canSendReceipt && receipt ? <FamilyReceiptDialog accountID={accountID} attached={receipt.attached}
+      {contactsOpen && <dialog ref={contactsDialog} className="chat-contacts-dialog" aria-label="Новый диалог"
+        onCancel={event => {event.preventDefault(); if (!starting) setContactsOpen(false);}}>
+        <div className="chat-context-heading"><h2>Новый диалог</h2><button className="messenger-icon" type="button" aria-label="Закрыть контакты"
+          disabled={starting} onClick={() => setContactsOpen(false)}><Icon name="close"/></button></div>
+        {contactsError && <p className="field-error" role="alert">{contactsError}</p>}
+        <ul className="chat-contacts-list">
+          {contacts.filter(contact => !dashboard.conversations.some(item => item.guardian_grant_id === contact.id)).map(contact => {
+            const name = contact.tutor_id === accountID ? contact.guardian_name : contact.tutor_name;
+            return <li key={contact.id}><button className="dialog-row" type="button" disabled={starting} onClick={() => void startGuardianChat(contact.id)}>
+              <ContactAvatar name={name}/><span className="dialog-copy"><strong>{name}</strong><small>{contact.student_name}</small></span>
+            </button></li>;
+          })}
+          {dashboard.conversations.map(item => <li key={item.id}><button className="dialog-row" type="button" disabled={starting}
+            onClick={() => {setContactsOpen(false); selectConversation(item.id);}}>
+            <ContactAvatar name={nameOf(item)}/><span className="dialog-copy"><strong>{nameOf(item)}</strong>{item.guardian_id && <small>{item.student_name}</small>}</span>
+          </button></li>)}
+        </ul>
+      </dialog>}
+      {canSendReceipt && receipt && (!receipt.conversationID || receiptConversation) ? <FamilyReceiptDialog accountID={accountID} attached={receipt.attached}
+        scope={receiptConversation && receiptConversation.guardian_id === accountID ? { studentID: receiptConversation.student_id, relationID: receiptConversation.relation_id } : undefined}
         onClose={() => setReceipt(undefined)} onSent={receipt.onSent}/> : null}
     </section>
   );

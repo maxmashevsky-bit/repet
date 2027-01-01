@@ -1,6 +1,7 @@
 import test from "node:test";
 import { registerFixture } from "./auth-fixtures.mjs";
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {createRequire} from "node:module";
 import {mkdir} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
@@ -67,4 +68,70 @@ test("messages foundation: two clients poll, unread is per dialog, retries dedup
  await sp.getByRole("button",{name:"К диалогам"}).click();
  await expect(sp.getByRole("heading",{name:"Сообщения",exact:true})).toBeVisible();
  await sp.screenshot({path:dir+"student-list-390.png",fullPage:true});
+ const searchMessage = "Здравствуйте! Повторим дроби.";
+ await tp.goto(`${baseURL}/messages?conversation=${a.id}`);
+ await tp.getByRole("button",{name:"Поиск в переписке",exact:true}).click();
+ await tp.getByRole("textbox",{name:"Текст сообщения"}).fill("повторим дроби");
+ await tp.getByRole("button",{name:"Найти сообщение",exact:true}).click();
+ await tp.getByRole("list",{name:"Результаты поиска"}).getByRole("button",{name:searchMessage}).click();
+ const match = tp.locator(".chat-line.highlighted");
+ await expect(match).toContainText(searchMessage);
+ await match.getByLabel("Действия с сообщением").focus();
+ await tp.keyboard.press("Enter");
+ await match.getByRole("button",{name:"Ответить",exact:true}).click();
+ await expect(tp.locator(".chat-reply-draft")).toContainText(searchMessage);
+ await input.fill("Ответ на найденное сообщение");
+ await input.press("Enter");
+ await expect(tp.locator(".bubble").filter({hasText:"Ответ на найденное сообщение"}).locator(".chat-quote")).toContainText(searchMessage);
+ await tp.getByLabel("Действия с чатом").focus();
+ await tp.keyboard.press("Enter");
+ await tp.getByRole("button",{name:"Отключить уведомления",exact:true}).click();
+ await expect(tp.getByRole("button",{name:"Включить уведомления",exact:true})).toBeVisible();
+
+ const guardian = await request.newContext({baseURL});
+ t.after(() => guardian.dispose());
+ const parent = (await registerFixture(guardian,baseURL,{email:`guardian-${token}@example.test`,display_name:"Родитель тестовой семьи",
+   role:"student",password:"MessagesBrowser123!",accept_terms:true})).user;
+ const contactsPath = "/api/v1/messages/guardian-contacts";
+ const db = new URL(process.env.REPET_E2E_TEST_DATABASE_URL);
+ assert.equal(db.hostname, "127.0.0.1");
+ assert.equal(db.pathname, "/repet_integration_preview");
+ const familyLinks = [];
+ for (const [index, api] of [student,other].entries()) {
+   const invitation = await call(teacher,"POST",`/api/v1/family/students/${users[index+1].id}/requests`,{guardian_email:parent.email},201);
+   await call(api,"POST",`/api/v1/family/links/${invitation.link.id}/confirm`,{confirm_share:true});
+   const inviteToken = new URL(invitation.accept_url,baseURL).hash.slice("#token=".length);
+   await call(guardian,"POST","/api/v1/family/invitations/accept",{token:inviteToken});
+   assert.match(invitation.link.id,/^[a-f0-9-]{36}$/u);
+   familyLinks.push(invitation.link.id);
+ }
+ assert.deepEqual((await call(guardian,"GET",contactsPath)).contacts,[]);
+ for (const link of familyLinks) {
+   execFileSync("psql",[db.href,"-X","-v","ON_ERROR_STOP=1","-c",
+     `insert into guardian_chat_grants(relation_id,guardian_link_id,guardian_id)
+      select requested_by_relation_id,id,guardian_id from guardian_links where id='${link}'`],{stdio:"pipe"});
+ }
+
+ const guardianPage = await (await browser.newContext({storageState:await guardian.storageState(),viewport:{width:1366,height:936}})).newPage();
+ await guardianPage.goto(baseURL+"/messages");
+ await guardianPage.getByRole("button",{name:"Новый диалог"}).click();
+ const contacts = guardianPage.getByRole("dialog",{name:"Новый диалог"});
+ await contacts.getByRole("button",{name:new RegExp(users[1].display_name)}).click();
+ await expect(guardianPage.locator(".chat-head")).toContainText(users[1].display_name);
+ await guardianPage.getByRole("textbox",{name:"Сообщение",exact:true}).fill("Подтверждаю время занятия");
+ await guardianPage.getByRole("button",{name:"Отправить сообщение",exact:true}).click();
+ await expect(guardianPage.locator(".bubble p")).toContainText("Подтверждаю время занятия");
+ await expect(guardianPage.locator(".student-context")).toContainText("Опубликованные отчёты");
+ await guardianPage.screenshot({path:dir+"guardian-1366.png",fullPage:true});
+ const familyPath = new URL(guardianPage.url()).searchParams.get("conversation");
+ await call(guardian,"GET",path,undefined,404);
+ await call(student,"GET",`/api/v1/messages/conversations/${familyPath}`,undefined,404);
+ await call(student,"POST",`/api/v1/family/links/${familyLinks[0]}/revoke`,{});
+ await expect(guardianPage.locator(".chat-panel")).toContainText("Диалог недоступен.");
+ await expect(guardianPage.getByText("Подтверждаю время занятия", {exact:true})).toHaveCount(0);
+ await call(student,"GET",path);
+ await guardianPage.getByRole("button",{name:"Новый диалог"}).click();
+ await guardianPage.getByRole("dialog",{name:"Новый диалог"}).getByRole("button",{name:new RegExp(users[2].display_name)}).click();
+ await expect(guardianPage.locator(".chat-head")).toContainText(users[2].display_name);
+
 });

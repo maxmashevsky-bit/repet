@@ -37,6 +37,10 @@ export type Lesson = {
 };
 
 export type Conversation = {
+  guardian_grant_id?: string;
+  guardian_id?: string;
+  guardian_name?: string;
+  relation_id?: string;
   id: string;
   tutor_id: string;
   tutor_name: string;

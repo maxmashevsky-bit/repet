@@ -448,3 +448,33 @@
 .chat-quote strong, .chat-reply-draft strong { color: var(--chat-green); }
 .chat-reply-draft strong { display: block; }
 .chat-line.highlighted .bubble { outline: 2px solid #dca670; outline-offset: -1px; }
+.dialog-list-actions { display: flex; align-items: center; gap: 6px; }
+.messages-layout .list-add { color: var(--chat-green); background: #edf3eb; }
+.chat-contact-filters { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }
+.chat-contact-filters button { min-height: 34px; padding: 4px 11px; border: 0; border-radius: 20px; color: var(--chat-muted); background: transparent; font-size: 14px; }
+.chat-contact-filters button:hover { background: #edf3eb; }
+.chat-contact-filters button[aria-pressed=true] { color: white; background: var(--chat-green); }
+.chat-child-label { color: var(--chat-green); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.messages-layout .chat-contacts-dialog { width: min(440px, calc(100% - 24px)); max-height: 82dvh; padding: 14px; border: 1px solid var(--chat-border); color: var(--chat-ink); background: white; border-radius: 14px; }
+.chat-contacts-dialog::backdrop { background: #2f2a2440; }
+.chat-contacts-dialog h2 { margin: 0; }
+.chat-contacts-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.messages-layout .chat-image-button {
+  display: block;
+  width: min(295px, 100%);
+  border: 0;
+  padding: 0;
+  background: #f0ede6;
+  color: var(--chat-muted);
+  border-radius: 11px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.chat-image-thumbnail { display: grid; width: min(295px, 61vw); max-width: 100%; aspect-ratio: 1.65; place-items: center; }
+.chat-image-thumbnail img { width: 100%; height: 100%; max-height: 205px; display: block; object-fit: cover; }
+.messages-layout .chat-image-dialog { width: max-content; max-width: min(90vw, 850px); max-height: 88dvh; padding: 12px; border: 1px solid var(--chat-border); background: white; border-radius: 13px; overflow: auto; }
+.chat-image-dialog::backdrop { background: #2f2a2488; }
+.chat-image-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
+.chat-image-full { display: grid; place-items: center; min-height: 55px; }
+.chat-image-full img { display: block; max-width: 100%; max-height: 69dvh; object-fit: contain; }
+.messages-layout .chat-selected-attachment { flex-wrap: wrap; }

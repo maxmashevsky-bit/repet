@@ -50,10 +50,12 @@ type rowsQuerier interface {
 
 const conversationListFrom = `from conversations c
 	join users tutor on tutor.id=c.tutor_id
-	join users student on student.id=c.student_id`
-const conversationListAccess = `c.organization_id=$1 and $2 in ('tutor','student','admin') and (c.tutor_id=$3 or c.student_id=$3)
-	and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id
-		and r.student_id=c.student_id and r.status='active')`
+	left join relations chat_relation on chat_relation.id=c.relation_id and c.guardian_id is not null
+	join users student on student.id=coalesce(c.student_id,chat_relation.student_id)
+	left join users guardian on guardian.id=c.guardian_id`
+const conversationListAccess = `c.organization_id=$1 and $2 in ('tutor','student','admin')
+	and $3 in(c.tutor_id,coalesce(c.guardian_id,c.student_id))
+	and active_chat_participant(c.id,c.organization_id,$3)`
 const conversationListOrder = `order by coalesce(last.created_at,c.created_at) desc,c.id desc limit 100`
 const conversationLastMessage = `left join lateral (
 	select m.created_at,m.body,m.file_id,m.assignment_id from messages m
@@ -66,7 +68,8 @@ func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]dom
 
 func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([]domain.Conversation, error) {
 	rows, err := q.Query(ctx, `
-		select c.id::text, c.tutor_id::text, tutor.display_name, c.student_id::text, student.display_name,
+		select c.id::text, c.tutor_id::text, tutor.display_name, student.id::text, student.display_name,
+		  coalesce(c.guardian_chat_grant_id::text,''),coalesce(c.guardian_id::text,''),coalesce(guardian.display_name,''),coalesce(c.relation_id::text,''),
 		  case when last.body is null then '' when last.body<>'' then last.body when last.file_id is not null then 'Файл'
 		       when last.assignment_id is not null then 'Задание' else 'Учебный урок' end,
 		  c.created_at,last.created_at,coalesce(pref.muted,false),
@@ -81,7 +84,7 @@ func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([
 	out := make([]domain.Conversation, 0)
 	for rows.Next() {
 		var item domain.Conversation
-		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.LastMessage, &item.CreatedAt, &item.LastMessageAt, &item.Muted, &item.UnreadCount); err != nil {
+		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.GuardianGrantID, &item.GuardianID, &item.GuardianName, &item.RelationID, &item.LastMessage, &item.CreatedAt, &item.LastMessageAt, &item.Muted, &item.UnreadCount); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -122,8 +125,8 @@ func (s *Store) DashboardRosterUpdates(ctx context.Context, actor domain.User, k
 func conversationVersion(ctx context.Context, q catalogQuerier, actor domain.User, includeRelations bool) (string, error) {
 	var version string
 	err := q.QueryRow(ctx, `with visible_conversations as (
-		select c.id,c.created_at,c.tutor_id,c.student_id,tutor.display_name as tutor_name,student.display_name as student_name,
-			c.last_message_sequence,rc.last_sequence,last.created_at as last_message_at,pref.muted
+		select c.id,c.created_at,c.tutor_id,student.id as student_id,tutor.display_name as tutor_name,student.display_name as student_name,
+			c.last_message_sequence,rc.last_sequence,last.created_at as last_message_at,pref.muted,guardian.display_name as guardian_name
 		`+conversationListFrom+` `+conversationLastMessage+`
 		left join message_read_cursors rc on rc.conversation_id=c.id and rc.user_id=$3
 		left join chat_notification_preferences pref on pref.conversation_id=c.id and pref.user_id=$3
@@ -215,8 +218,7 @@ func listConversationMessages(ctx context.Context, q interface {
 	rows, err := q.Query(ctx, `
 		with authorized as materialized (
 			select c.id from conversations c
-			where c.id=$2 and c.organization_id=$1 and (c.tutor_id=$4 or c.student_id=$4)
-			and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
+			where c.id=$2 and c.organization_id=$1 and active_chat_participant(c.id,c.organization_id,$4)
 		), messages_page as materialized (
 			select m.id,m.conversation_id,m.author_id,m.body,m.created_at,m.sequence,
 			       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt,m.reply_to_id,false as reference_only
@@ -396,7 +398,11 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 		return domain.Message{}, err
 	}
 	if !muted {
-		if err := insertNotification(ctx, tx, actor.OrganizationID, recipientID, "Новое сообщение", "Новое сообщение в Репете", "/messages?conversation="+conversationID, "message:"+msg.ID); err != nil {
+		if _, err := tx.Exec(ctx, `insert into notifications
+			(id,organization_id,user_id,title,body,href,idempotency_key,chat_conversation_id)
+			values(gen_random_uuid(),$1,$2,'Новое сообщение','Новое сообщение в Репете',$3,$4,$5)
+			on conflict (user_id,idempotency_key) do nothing`, actor.OrganizationID, recipientID,
+			"/messages?conversation="+conversationID, "message:"+msg.ID, conversationID); err != nil {
 			return domain.Message{}, err
 		}
 	}
@@ -834,13 +840,16 @@ func (s *Store) NotificationSummary(ctx context.Context, actor domain.User) (dom
 	return notificationSummary(ctx, s.db, actor)
 }
 
+const visibleNotification = `organization_id=$1 and user_id=$2
+	and (chat_conversation_id is null or active_chat_participant(chat_conversation_id,organization_id,user_id))`
+
 func notificationSummary(ctx context.Context, q catalogQuerier, actor domain.User) (domain.NotificationSummary, error) {
 	var summary domain.NotificationSummary
 	err := q.QueryRow(ctx, `select
-		(select count(*) from notifications where organization_id=$1 and user_id=$2 and read_at is null),
+		(select count(*) from notifications where `+visibleNotification+` and read_at is null),
 		(select md5(coalesce(jsonb_agg(jsonb_build_array(id,read_at) order by created_at desc,id desc)::text,'[]'))
 			from (select id,read_at,created_at from notifications
-				where organization_id=$1 and user_id=$2 order by created_at desc,id desc limit 30) latest)
+				where `+visibleNotification+` order by created_at desc,id desc limit 30) latest)
 	`, actor.OrganizationID, actor.ID).Scan(&summary.Unread, &summary.Version)
 	return summary, err
 }
@@ -852,7 +861,7 @@ func (s *Store) ListNotificationsPage(ctx context.Context, actor domain.User, of
 	rows, err := s.db.Query(ctx, `
 		select id::text, title, body, href, read_at, created_at
 		from notifications
-		where organization_id=$1 and user_id=$2
+		where `+visibleNotification+`
 		order by created_at desc, id desc
 		limit 30
 		offset $3
@@ -973,15 +982,26 @@ func (s *Store) authorizeConversation(ctx context.Context, actor domain.User, co
 	return authorizeConversation(ctx, s.db, actor, conversationID)
 }
 
-const conversationTeachingRelation = `r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active'`
+const conversationTeachingRelation = `r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.status='active'
+	and ((c.guardian_chat_grant_id is null and r.student_id=c.student_id)
+		or (c.guardian_chat_grant_id is not null and r.id=c.relation_id))`
 
 func lockConversationRelation(ctx context.Context, tx pgx.Tx, actor domain.User, conversationID string) (string, error) {
-	var recipientID string
-	err := tx.QueryRow(ctx, `select case when c.tutor_id=$2 then c.student_id::text else c.tutor_id::text end
+	var recipientID, relationID, grantID string
+	err := tx.QueryRow(ctx, `select case when c.tutor_id=$3 then coalesce(c.guardian_id,c.student_id)::text else c.tutor_id::text end,
+		r.id::text,coalesce(c.guardian_chat_grant_id::text,'')
 		from conversations c join relations r on `+conversationTeachingRelation+`
-		where c.id=$1 and $2 in(c.tutor_id,c.student_id) and c.organization_id=$3 and $4 in('tutor','student','admin') for share of r`,
-		conversationID, actor.ID, actor.OrganizationID, string(actor.Role)).Scan(&recipientID)
-	return recipientID, catalogError(err)
+		where `+conversationListAccess+` and c.id=$4 for share of r`,
+		actor.OrganizationID, string(actor.Role), actor.ID, conversationID).Scan(&recipientID, &relationID, &grantID)
+	if err != nil {
+		return "", catalogError(err)
+	}
+	if grantID != "" {
+		if err := lockGuardianGrant(ctx, tx, grantID, relationID); err != nil {
+			return "", err
+		}
+	}
+	return recipientID, nil
 }
 
 func authorizeConversation(ctx context.Context, q catalogQuerier, actor domain.User, conversationID string) error {
@@ -989,13 +1009,8 @@ func authorizeConversation(ctx context.Context, q catalogQuerier, actor domain.U
 		return apperr.ErrBadRequest
 	}
 	var ok bool
-	err := q.QueryRow(ctx, `
-		select exists(
-		  select 1 from conversations c
-		  where c.id=$1 and c.organization_id=$2 and $3 in('tutor','student','admin') and (c.tutor_id=$4 or c.student_id=$4)
-		  and exists(select 1 from relations r where `+conversationTeachingRelation+`)
-		)
-	`, conversationID, actor.OrganizationID, string(actor.Role), actor.ID).Scan(&ok)
+	err := q.QueryRow(ctx, `select exists(select 1 from conversations c where `+conversationListAccess+` and c.id=$4)`,
+		actor.OrganizationID, string(actor.Role), actor.ID, conversationID).Scan(&ok)
 	if err != nil {
 		return err
 	}

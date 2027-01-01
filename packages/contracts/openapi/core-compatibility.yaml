@@ -630,10 +630,60 @@ paths:
         '201': { description: Scheduled lesson, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /messages/guardian-contacts:
+    get:
+      summary: List separately authorized tutor-guardian contacts with the child's context
+      responses:
+        '200':
+          description: Up to 100 grants for the current participant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contacts]
+                properties:
+                  contacts:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, guardian_name, student_name, tutor_name, tutor_id]
+                      properties:
+                        id: {type: string, format: uuid}
+                        guardian_name: {type: string}
+                        student_name: {type: string}
+                        tutor_name: {type: string}
+                        tutor_id: {type: string, format: uuid}
+  /messages/guardian-contacts/{grantID}:
+    parameters: [{name: grantID, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      summary: Open or create the single private conversation for an active family messaging grant
+      responses:
+        '200':
+          description: Stable conversation ID for this grant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: string, format: uuid}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
   /messages/conversations:
     get:
       responses:
-        '200': { description: 'Up to100 active participant conversations, each with unread_count excluding own messages; no global admin/guardian bypass' }
+        '200':
+          description: Up to 100 active conversations, newest activity first. A family chat includes child context and separate guardian participant identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conversations: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ChatConversation'}}
+                  list_version: {type: string}
+                  thread: {type: object}
+                  notification_summary: {type: object}
   /messages/conversations/{conversationID}:
     parameters:
       - { name: conversationID, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1150,6 +1200,24 @@ components:
         ends_at: { type: string, format: date-time }
         status: { type: string }
         created_at: { type: string, format: date-time }
+    ChatConversation:
+      type: object
+      required: [id, tutor_id, tutor_name, student_id, student_name, last_message, unread_count, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        tutor_id: {type: string, format: uuid}
+        tutor_name: {type: string}
+        student_id: {type: string, format: uuid}
+        student_name: {type: string}
+        guardian_id: {type: string, format: uuid}
+        guardian_grant_id: {type: string, format: uuid}
+        guardian_name: {type: string}
+        relation_id: {type: string, format: uuid}
+        last_message: {type: string}
+        last_message_at: {type: string, format: date-time}
+        muted: {type: boolean}
+        unread_count: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
     ChatPreferences:
       type: object
       additionalProperties: false

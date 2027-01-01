@@ -39,7 +39,7 @@ func (s *Store) ChatContext(ctx context.Context, actor domain.User, conversation
 	// The grant and each resource are evaluated in the same statement snapshot.
 	return catalogJSON[ChatContext](ctx, s.db, `
 		with authorized as materialized (
-			select c.id,c.organization_id,c.tutor_id,c.student_id,r.id as relation_id
+			select c.id,c.organization_id,c.tutor_id,r.student_id,r.id as relation_id,c.guardian_id
 			from conversations c join relations r on `+conversationTeachingRelation+`
 			where `+conversationListAccess+` and c.id=$4
 		), file_page as materialized (
@@ -56,7 +56,7 @@ func (s *Store) ChatContext(ctx context.Context, actor domain.User, conversation
 				order by l.starts_at,l.id limit 1),
 			'assignment',(select jsonb_build_object('id',a.id,'kind',a.kind,'title',a.title,'status',a.status,'due_at',a.due_at)
 				from assignments a where a.organization_id=c.organization_id and a.tutor_id=c.tutor_id and a.student_id=c.student_id
-				and a.status in ('assigned','overdue','revision','submitted','done') and chat_reference_available(c.id,a.id,null)
+				and c.guardian_id is null and a.status in ('assigned','overdue','revision','submitted','done') and chat_reference_available(c.id,a.id,null)
 				order by (a.status='done'),a.created_at desc,a.id limit 1),
 			'files',coalesce((select jsonb_agg(to_jsonb(f)-'sequence' order by f.sequence desc)
 				from (select * from file_page order by sequence desc limit 20) f),'[]'::jsonb),

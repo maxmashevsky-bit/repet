@@ -5,15 +5,18 @@ import {ApiError} from "../../shared/api/client";
 import type {ChatAttachment} from "../../shared/api/types";
 import {Icon} from "../ui/Icon";
 
-export function ChatAttachmentPicker({conversation,onSelect,onClose}:{conversation:string;onSelect:(a:ChatAttachment)=>void;onClose:()=>void}){
+export function ChatAttachmentPicker({conversation,onSelect,onClose,filesOnly}:{conversation:string;filesOnly?:boolean;onSelect:(a:ChatAttachment)=>void;onClose:()=>void}){
  const[kind,setKind]=useState<"file"|"assignment"|"lesson">("file"),[busy,setBusy]=useState(false),[error,setError]=useState(""),[retryable,setRetryable]=useState(false);const upload=useRef<{file:File;nonce:string}|null>(null);
+ const request=useRef<AbortController|null>(null);
+ useEffect(()=>()=>request.current?.abort(),[]);
  async function sendFile(file:File){
   if(file.size<1||file.size>4*1024*1024||! /\.(png|jpe?g|txt)$/i.test(file.name)){setRetryable(false);setError("Выберите PNG, JPG или TXT размером до 4 МБ.");return;}
   if(upload.current?.file!==file)upload.current={file,nonce:crypto.randomUUID()};const nonce=upload.current.nonce;setBusy(true);setError("");
-  try{const bytes=new Uint8Array(await file.arrayBuffer());let raw="";for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));const saved=await chatApi.upload(conversation,file.name,btoa(raw),nonce);onSelect({kind:"file",id:saved.id,title:saved.filename,available:true,file:saved});}
-  catch(e){setRetryable(true);setError(e instanceof ApiError&&e.status===400?"Не удалось проверить файл. Нужен корректный PNG, JPG или текст UTF-8 без управляющих символов.":e instanceof ApiError&&e.status===422?"Хранилище файлов заполнено или недоступно.":e instanceof Error?e.message:"Не удалось загрузить файл");}finally{setBusy(false);}
+  const controller=new AbortController();request.current=controller;
+  try{const bytes=new Uint8Array(await file.arrayBuffer());if(controller.signal.aborted)return;let raw="";for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));const saved=await chatApi.upload(conversation,file.name,btoa(raw),nonce,controller.signal);if(controller.signal.aborted)return;onSelect({kind:"file",id:saved.id,title:saved.filename,available:true,file:saved});}
+  catch(e){if(controller.signal.aborted)return;setRetryable(true);setError(e instanceof ApiError&&e.status===400?"Не удалось проверить файл. Нужен корректный PNG, JPG или текст UTF-8 без управляющих символов.":e instanceof ApiError&&e.status===422?"Хранилище файлов заполнено или недоступно.":e instanceof Error?e.message:"Не удалось загрузить файл");}finally{if(!controller.signal.aborted)setBusy(false);}
  }
- return <section className="chat-attachment-picker" aria-label="Добавить вложение"><div className="chat-picker-head"><div role="group" aria-label="Тип вложения">{([["file","Файл"],["assignment","Задание"],["lesson","Урок"]] as const).map(([value,label])=><button key={value} type="button" aria-pressed={kind===value} disabled={busy} onClick={()=>{setKind(value);setError("");}}>{label}</button>)}</div><button type="button" className="icon-button" title="Закрыть вложения" aria-label="Закрыть вложения" disabled={busy} onClick={onClose}><Icon name="close"/></button></div>
+ return <section className="chat-attachment-picker" aria-label="Добавить вложение"><div className="chat-picker-head"><div role="group" aria-label="Тип вложения">{([["file","Файл"],["assignment","Задание"],["lesson","Урок"]] as const).filter(([value]) => !filesOnly || value === "file").map(([value,label])=><button key={value} type="button" aria-pressed={kind===value} disabled={busy} onClick={()=>{setKind(value);setError("");}}>{label}</button>)}</div><button type="button" className="icon-button" title="Закрыть вложения" aria-label="Закрыть вложения" disabled={busy} onClick={onClose}><Icon name="close"/></button></div>
  {kind==="file"?<div className="chat-file-picker"><label>Файл<input type="file" accept=".png,.jpg,.jpeg,.txt" disabled={busy} onChange={e=>{const file=e.target.files?.[0];if(file)void sendFile(file);}}/></label><small>PNG, JPG, TXT · до 4 МБ</small>{busy?<p role="status">Проверяем и сохраняем файл…</p>:null}{error&&retryable?<button type="button" className="secondary" disabled={busy} onClick={()=>{if(upload.current)void sendFile(upload.current.file);}}>Повторить загрузку</button>:null}</div>:<ReferenceList key={kind} conversation={conversation} kind={kind} onSelect={onSelect}/>}
  {error?<p className="field-error" role="alert">{error}</p>:null}</section>;
 }

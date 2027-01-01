@@ -11,7 +11,7 @@ import { Icon } from "../ui/Icon";
 import { usePolling } from "./usePolling";
 import { mergeMessages, updateMessageReferences } from "./model.ts";
 import {ChatAttachmentPicker} from "./ChatAttachmentPicker";
-import {ChatAttachmentView} from "./ChatAttachmentView";
+import {ChatAttachmentView, ChatFilePreview} from "./ChatAttachmentView";
 
 function receiptImage(attachment?: ChatAttachment | null): ChatFile | undefined {
  const file = attachment?.file;
@@ -177,9 +177,14 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
    setEnding(false);
   }
  }
- const canEndRelation = (dashboard.user.role === "tutor" && dashboard.user.id === conversation.tutor_id) ||
-  (dashboard.user.role === "student" && dashboard.user.id === conversation.student_id);
- const contactName = dashboard.user.role === "tutor" ? conversation.student_name : conversation.tutor_name;
+ const canEndRelation = !conversation.guardian_id && ((dashboard.user.role === "tutor" && dashboard.user.id === conversation.tutor_id) ||
+  (dashboard.user.role === "student" && dashboard.user.id === conversation.student_id));
+ const isGuardian = dashboard.user.id === conversation.guardian_id;
+ const contactName = conversation.guardian_id && !isGuardian ? conversation.guardian_name ?? "Родитель" :
+  dashboard.user.role === "tutor" && !isGuardian ? conversation.student_name : conversation.tutor_name;
+ const role = conversation.guardian_id ? `${isGuardian ? "Преподаватель" : "Родитель"} · ${conversation.student_name}` :
+  dashboard.user.role === "tutor" ? "Ученик" : "Преподаватель";
+ const calendar = isGuardian ? `/family/${conversation.student_id}?view=lessons` : "/calendar?view=day";
  const image = receiptImage(attachment);
  function discardReceiptDraft(fileID: string) {
   setAttachment(current => current?.id === fileID ? null : current);
@@ -248,7 +253,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
  return <><header className="chat-head">
   {compact && <button className="messenger-icon chat-back" type="button" aria-label="К диалогам" onClick={onBack}><Icon name="arrow" className="back" size={20}/></button>}
   <button className="chat-person" type="button" onClick={onContext} aria-label={`Информация о чате: ${contactName}`}>
-   <ContactAvatar name={contactName} /><span><strong>{contactName}</strong><small>{dashboard.user.role === "tutor" ? "Ученик" : "Преподаватель"}</small></span>
+   <ContactAvatar name={contactName} /><span><strong>{contactName}</strong><small>{role}</small></span>
   </button>
   <div className="chat-actions">
    <button ref={searchToggle} className="messenger-icon" type="button" aria-label="Поиск в переписке" aria-expanded={searchOpen}
@@ -261,7 +266,7 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
     }
    }}><summary className="messenger-icon" aria-label="Действия с чатом"><Icon name="more" size={21}/></summary>
     <div className="messenger-menu-items">
-     <a href="/calendar?view=day"><Icon name="calendar" size={18}/>Открыть календарь</a>
+     <a href={calendar}><Icon name="calendar" size={18}/>Открыть календарь</a>
      <button type="button" disabled={muting} onClick={() => void toggleMute()}><Icon name="bell" size={18}/>{conversation.muted ? "Включить уведомления" : "Отключить уведомления"}</button>
      {canEndRelation && <button type="button" disabled={!active || ending} onClick={() => {
       if (menu.current) menu.current.open = false;
@@ -323,8 +328,9 @@ export function ConversationThread({conversation,body,setBody,active,compact,onB
  {(!atEnd || pinnedHistory) && <button type="button" className="chat-latest" onClick={scrollToLatest}>{newCount ? `Новые сообщения: ${newCount}` : "К последним сообщениям"} <Icon name="arrow" size={16}/></button>}
  <span className="sr-only" role="status">{notice}</span>
  {active && error?<div className="message-error" role="alert"><p className="field-error">{error}</p><button type="button" className="secondary" onClick={reload}>Обновить переписку</button></div>:null}
- {active && picker?<ChatAttachmentPicker conversation={conversation.id} onClose={()=>setPicker(false)} onSelect={a=>{setAttachment(a);setPicker(false);composer.current?.focus();}}/>:null}
+ {active && picker?<ChatAttachmentPicker conversation={conversation.id} filesOnly={Boolean(conversation.guardian_id)} onClose={()=>setPicker(false)} onSelect={a=>{setAttachment(a);setPicker(false);composer.current?.focus();}}/>:null}
  {attachment?<div className="chat-selected-attachment"><Icon name={attachment.kind==="file"?"attach":attachment.kind==="assignment"?"task":"book"}/><span>{attachment.title}</span>
+  {active && image && <ChatFilePreview file={image} conversation={conversation.id}/>}
   {image && onSendAsReceipt ? <button type="button" className="secondary" disabled={!active || busy || removing} onClick={() => onSendAsReceipt(image, () => discardReceiptDraft(image.id))}>Отправить как чек</button> : null}
   <button type="button" className="messenger-icon" disabled={busy||removing} title="Убрать вложение" aria-label="Убрать вложение" onClick={()=>void removeAttachment()}><Icon name="close"/></button></div>:null}
  {reply && <div className="chat-selected-attachment chat-reply-draft">

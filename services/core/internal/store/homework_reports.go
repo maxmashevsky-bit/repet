@@ -127,7 +127,7 @@ func recordHomeworkChat(ctx context.Context, tx pgx.Tx, actor domain.User, state
 	}
 	_, err = tx.Exec(ctx, `insert into messages(id,organization_id,conversation_id,author_id,body,idempotency_key,assignment_id,homework_attempt)
 		select gen_random_uuid(),organization_id,id,$4,$5,$6,$7,$8 from conversations
-		where organization_id=$1 and tutor_id=$2 and student_id=$3`,
+		where organization_id=$1 and tutor_id=$2 and student_id=$3 and guardian_chat_grant_id is null`,
 		actor.OrganizationID, state.tutorID, state.studentID, actor.ID, body, fmt.Sprintf("homework:%s:%d", state.ID, attempt), state.ID, attempt)
 	return catalogError(err)
 }

@@ -186,11 +186,13 @@ func (s *Store) OpenChatFile(ctx context.Context, actor domain.User, conv, id st
 		return out, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := lockConversationRelation(ctx, tx, actor, conv); err != nil {
+		return out, nil, err
+	}
 	var key string
 	err = tx.QueryRow(ctx, `select f.id::text,f.filename,f.content_type,f.size_bytes,f.object_key
-		from chat_files f join conversations c on c.id=f.conversation_id join relations r on `+conversationTeachingRelation+`
-		where f.id=$1 and c.id=$2 and c.organization_id=$3 and f.organization_id=$3
-		and $4 in(c.tutor_id,c.student_id) and (f.attached_at is not null or (f.owner_id=$4 and f.expires_at>clock_timestamp()))`,
+		from chat_files f where f.id=$1 and f.conversation_id=$2 and f.organization_id=$3
+		and (f.attached_at is not null or (f.owner_id=$4 and f.expires_at>clock_timestamp()))`,
 		id, conv, actor.OrganizationID, actor.ID).Scan(&out.ID, &out.Filename, &out.ContentType, &out.Size, &key)
 	if err != nil {
 		return out, nil, catalogError(err)
