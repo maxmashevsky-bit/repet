@@ -12,6 +12,7 @@ function component(file,dependencies){
  const slots=[];let cursor=0,effects=[];
  const useState=initial=>{const index=cursor++;if(!(index in slots))slots[index]=typeof initial==="function"?initial():initial;return[slots[index],value=>{slots[index]=typeof value==="function"?value(slots[index]):value;}];};
  const react={
+  Fragment:jsx.Fragment,
   useState,useRef:initial=>useState(()=>({current:initial}))[0],
   useMemo:run=>run(),useEffect:run=>effects.push(run)
  };
@@ -35,12 +36,12 @@ function page(){
  const router={push:(href,options)=>navigation.push({method:"push",href,options}),replace:(href,options)=>navigation.push({method:"replace",href,options})};
  const view=component("../features/messages/MessagesPage.tsx",{
   "next/navigation":{useSearchParams:()=>search,usePathname:()=>"/messages",useRouter:()=>router},
-  "next/link":{default:()=>null},"../app-shell/AppShell":{useWorkspace:()=>({dashboard,refreshChat:async()=>{}})},
+  "./ContactAvatar":{ContactAvatar:()=>null},"./ConversationContext":{ConversationContext:()=>null},"../../shared/lib/date":{},"../app-shell/AppShell":{useWorkspace:()=>({dashboard,refreshChat:async()=>{}})},
   "../../shared/api/chat":{chatApi:{}},"../family/FamilyPayments":{FamilyReceiptDialog:()=>null},
   "../family/guardian-access":{guardianChildren:async()=>new Map()},
   "../ui/Icon":{Icon:()=>null},"./ConversationThread":{ConversationThread:Thread},"./usePolling":{usePolling:()=>{}}
  });
- return{dashboard,navigation,render(query){if(query!==undefined)search=new URLSearchParams(query);const tree=view.render("MessagesPage");view.effects();return nodes(tree);},threads:tree=>tree.filter(node=>node.type===Thread),active(tree){return this.threads(tree).filter(node=>node.props.active);}};
+ return{dashboard,navigation,render(query){if(query!==undefined)search=new URLSearchParams(query);const tree=view.render("AccountMessages");view.effects();return nodes(tree);},threads:tree=>tree.filter(node=>node.type===Thread),active(tree){return this.threads(tree).filter(node=>node.props.active);}};
 }
 
 test("conversation query switches in the same mount and history restores independent drafts",()=>{
@@ -70,7 +71,7 @@ test("only a missing query gets a canonical default URL, without a sendable fall
 function thread(body="draft b"){
  const sent=[],bodies=[],loads=[],conversation=conversations[1],Picker=()=>null,view=component("../features/messages/ConversationThread.tsx",{
   "../../shared/api/client":{productApi:{messages:async()=>({messages:[]}),sendMessage:async(id,body)=>{sent.push({id,body});throw new Error("offline");}}},
-  "../../shared/api/chat":{chatApi:{}},"../../shared/lib/date":{formatTime:()=>""},
+  "../../shared/api/chat":{chatApi:{}},"./ContactAvatar":{ContactAvatar:()=>null},"../../shared/lib/date":{formatTime:()=>"",dateInTimeZone:()=>"2027-01-01",todayISO:()=>"2027-01-01"},
   "../app-shell/AppShell":{useWorkspace:()=>({dashboard:{user:{id:"tutor",role:"tutor"}},refreshChat:async()=>({messages:[]})})},
   "../ui/Icon":{Icon:()=>null},"./usePolling":{usePolling:load=>{loads.push(load);return()=>{};}},
   "./model.ts":{mergeMessages:(current,incoming)=>[...current,...incoming],updateMessageReferences:current=>current},"./ChatAttachmentPicker":{ChatAttachmentPicker:Picker},"./ChatAttachmentView":{ChatAttachmentView:()=>null}

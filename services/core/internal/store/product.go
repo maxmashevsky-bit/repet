@@ -54,7 +54,11 @@ const conversationListFrom = `from conversations c
 const conversationListAccess = `c.organization_id=$1 and $2 in ('tutor','student','admin') and (c.tutor_id=$3 or c.student_id=$3)
 	and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id
 		and r.student_id=c.student_id and r.status='active')`
-const conversationListOrder = `order by c.created_at desc,c.id desc limit 100`
+const conversationListOrder = `order by coalesce(last.created_at,c.created_at) desc,c.id desc limit 100`
+const conversationLastMessage = `left join lateral (
+	select m.created_at,m.body,m.file_id,m.assignment_id from messages m
+	where m.conversation_id=c.id order by m.sequence desc limit 1
+) last on true`
 
 func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]domain.Conversation, error) {
 	return listConversations(ctx, s.db, actor)
@@ -63,10 +67,11 @@ func (s *Store) ListConversations(ctx context.Context, actor domain.User) ([]dom
 func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([]domain.Conversation, error) {
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.tutor_id::text, tutor.display_name, c.student_id::text, student.display_name,
-		  coalesce((select case when body<>'' then body when file_id is not null then 'Файл' when assignment_id is not null then 'Задание' else 'Учебный урок' end from messages m where m.conversation_id=c.id order by m.sequence desc limit 1), ''),
-		  c.created_at,
+		  case when last.body is null then '' when last.body<>'' then last.body when last.file_id is not null then 'Файл'
+		       when last.assignment_id is not null then 'Задание' else 'Учебный урок' end,
+		  c.created_at,last.created_at,
 		  (select count(*) from messages m where m.conversation_id=c.id and m.author_id<>$3 and m.sequence>coalesce((select last_sequence from message_read_cursors where conversation_id=c.id and user_id=$3),0))
-		`+conversationListFrom+` where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
+		`+conversationListFrom+` `+conversationLastMessage+` where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +79,7 @@ func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([
 	out := make([]domain.Conversation, 0)
 	for rows.Next() {
 		var item domain.Conversation
-		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.LastMessage, &item.CreatedAt, &item.UnreadCount); err != nil {
+		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.LastMessage, &item.CreatedAt, &item.LastMessageAt, &item.UnreadCount); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -116,8 +121,8 @@ func conversationVersion(ctx context.Context, q catalogQuerier, actor domain.Use
 	var version string
 	err := q.QueryRow(ctx, `with visible_conversations as (
 		select c.id,c.created_at,c.tutor_id,c.student_id,tutor.display_name as tutor_name,student.display_name as student_name,
-			c.last_message_sequence,rc.last_sequence
-		`+conversationListFrom+`
+			c.last_message_sequence,rc.last_sequence,last.created_at as last_message_at
+		`+conversationListFrom+` `+conversationLastMessage+`
 		left join message_read_cursors rc on rc.conversation_id=c.id and rc.user_id=$3
 		where `+conversationListAccess+` `+conversationListOrder+`
 	)

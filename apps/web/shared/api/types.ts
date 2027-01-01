@@ -43,6 +43,7 @@ export type Conversation = {
   student_id: string;
   student_name: string;
   last_message: string;
+  last_message_at?: string;
   unread_count?: number;
   created_at: string;
 };

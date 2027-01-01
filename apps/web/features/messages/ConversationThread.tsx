@@ -1,10 +1,11 @@
 "use client";
-import { useEffect,useRef,useState,type FormEvent } from "react";
+import { Fragment,useEffect,useRef,useState,type FormEvent } from "react";
 import { productApi } from "../../shared/api/client";
 import type { ChatAttachment,ChatFile,Conversation,Message } from "../../shared/api/types";
 import {chatApi} from "../../shared/api/chat";
-import { formatTime } from "../../shared/lib/date";
+import { dateInTimeZone, formatTime, todayISO } from "../../shared/lib/date";
 import { useWorkspace } from "../app-shell/AppShell";
+import { ContactAvatar } from "./ContactAvatar";
 import { Icon } from "../ui/Icon";
 import { usePolling } from "./usePolling";
 import { mergeMessages, updateMessageReferences } from "./model.ts";
@@ -16,11 +17,15 @@ function receiptImage(attachment?: ChatAttachment | null): ChatFile | undefined 
  if (attachment?.kind === "file" && attachment.available && file && ["image/png", "image/jpeg"].includes(file.content_type)) return file;
 }
 
-export function ConversationThread({conversation,body,setBody,active,onSendAsReceipt}:{
+export function ConversationThread({conversation,body,setBody,active,compact,onBack,contextOpen,onContext,onSendAsReceipt}:{
  conversation:Conversation;
  body:string;
  setBody:(body:string)=>void;
  active:boolean;
+ compact?:boolean;
+ onBack?:()=>void;
+ contextOpen?:boolean;
+ onContext?:()=>void;
  onSendAsReceipt?:(file:ChatFile, onSent?:()=>void)=>void;
 }){
  const{dashboard,refreshChat}=useWorkspace();const[messages,setMessages]=useState<Message[]>([]),[loaded,setLoaded]=useState(false),[hasOlder,setHasOlder]=useState(false),[error,setError]=useState(""),[busy,setBusy]=useState(false),[failed,setFailed]=useState<string[]>([]);
@@ -28,6 +33,36 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
  const [ending, setEnding] = useState(false);
  const feed=useRef<HTMLDivElement>(null),scrollNext=useRef(true),readSequence=useRef(0),readBusy=useRef(false),sendGate=useRef(false),olderGate=useRef(false);
  const cursor=useRef<number | undefined>(undefined);
+ const composer = useRef<HTMLTextAreaElement>(null);
+ const olderRequest = useRef<AbortController | null>(null);
+ const [newCount, setNewCount] = useState(0);
+ const [atEnd, setAtEnd] = useState(true);
+ const [emoji, setEmoji] = useState(false);
+ const [notice, setNotice] = useState("");
+ const menu = useRef<HTMLDetailsElement>(null);
+ useEffect(() => () => olderRequest.current?.abort(), [active]);
+ useEffect(() => {
+  const input = composer.current;
+  if (!input || !active) return;
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+ }, [active, body]);
+
+ function scrollToLatest() {
+  if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  setAtEnd(true);
+  setNewCount(0);
+  void markRead();
+ }
+
+ function handleScroll() {
+  const element = feed.current;
+  if (!element) return;
+  const bottom = element.scrollHeight - element.scrollTop - element.clientHeight < 32;
+  setAtEnd(bottom);
+  if (bottom) setNewCount(0);
+  void markRead();
+ }
  const reload=usePolling(async signal=>{
   const previousCursor=cursor.current;
   const thread=await refreshChat(signal,{id:conversation.id,after:previousCursor});
@@ -36,6 +71,8 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
    cursor.current=undefined;
    setHasOlder(false);
    setMessages([]);
+   setAttachment(null);
+   setBody("");
    throw new Error("Диалог недоступен.");
   }
   const {messages:items,references}=thread;
@@ -44,7 +81,8 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
   cursor.current=latest??previousCursor??0;
   if(items.length){
    const el=feed.current;
-   scrollNext.current=!loaded||Boolean(el&&el.scrollHeight-el.scrollTop-el.clientHeight<80);
+   scrollNext.current=!loaded||Boolean(el&&el.scrollHeight-el.scrollTop-el.clientHeight<32);
+   if (loaded && !scrollNext.current) setNewCount(count => count + items.filter(item => item.author_id !== dashboard.user.id).length);
   }
   if(items.length||references?.length){
    setMessages(previous=>updateMessageReferences(items.length ? mergeMessages(previous,items,conversation.id) : previous,references));
@@ -54,8 +92,15 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
  },active,5000,e=>{setError(e instanceof Error?e.message:"Не удалось обновить чат");setLoaded(true);});
 
  async function markRead(){
-  const last=messages.filter(m=>typeof m.sequence==="number").at(-1),el=feed.current;
-  if(!active||!last?.sequence||last.sequence<=readSequence.current||readBusy.current||!document.hasFocus()||document.visibilityState!=="visible"||!el||el.scrollHeight-el.scrollTop-el.clientHeight>80)return;
+  const el = feed.current;
+  if (!active || readBusy.current || !document.hasFocus() || document.visibilityState !== "visible" || !el) return;
+  const bounds = el.getBoundingClientRect();
+  const last = [...messages].reverse().find(message => {
+   if (message.author_id === dashboard.user.id || !message.sequence || message.sequence <= readSequence.current) return false;
+   const box = document.getElementById(`message-${message.id}`)?.getBoundingClientRect();
+   return box && box.bottom > bounds.top && box.top < bounds.bottom;
+  });
+  if (!last?.sequence) return;
   readBusy.current=true;
   try{await productApi.markMessagesRead(conversation.id,last.id);readSequence.current=last.sequence;await refreshChat();}
   catch(e){setError(e instanceof Error?e.message:"Не удалось отметить сообщения прочитанными");}finally{readBusy.current=false;}
@@ -66,11 +111,14 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
   const frame=requestAnimationFrame(()=>void markRead()),focus=()=>void markRead();window.addEventListener("focus",focus);document.addEventListener("visibilitychange",focus);return()=>{cancelAnimationFrame(frame);window.removeEventListener("focus",focus);document.removeEventListener("visibilitychange",focus);};
  });
 
- async function loadOlder(){if(olderGate.current)return;olderGate.current=true;const el=feed.current,before=el?.scrollHeight??0;
+ async function loadOlder(){if(olderGate.current)return;olderGate.current=true;
+  const controller = new AbortController();
+  olderRequest.current = controller;
+  const el=feed.current,before=el?.scrollHeight??0;
   try{const firstSequence=messages.find(message=>message.sequence!==undefined)?.sequence;
    const page=firstSequence===undefined ? {offset:messages.filter(message=>!message.id.startsWith("pending-")).length} : {before_sequence:firstSequence};
-   const {messages:items}=await productApi.messages(conversation.id,page);setMessages(previous=>mergeMessages(items,previous,conversation.id));setHasOlder(items.length===80);requestAnimationFrame(()=>{if(el)el.scrollTop+=el.scrollHeight-before;});}
-  catch(e){setError(e instanceof Error?e.message:"Не удалось загрузить историю");}finally{olderGate.current=false;}
+   const {messages:items}=await productApi.messages(conversation.id,page,controller.signal);if(controller.signal.aborted)return;setMessages(previous=>mergeMessages(items,previous,conversation.id));setHasOlder(items.length===80);requestAnimationFrame(()=>{if(el)el.scrollTop+=el.scrollHeight-before;});}
+  catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:"Не удалось загрузить историю");}finally{olderGate.current=false;olderRequest.current=null;}
  }
  async function send(text:string,nonce:string,attached?:ChatAttachment){
   if(!active||sendGate.current)return;sendGate.current=true;setBusy(true);setError("");const pendingID=`pending-${nonce}`;setFailed(ids=>ids.filter(id=>id!==pendingID));scrollNext.current=true;
@@ -81,6 +129,7 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
  }
  function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();if(!active||(!body.trim()&&!attachment)||sendGate.current||removing)return;const text=body.trim(),attached=attachment??undefined;setBody("");setAttachment(null);setPicker(false);void send(text,crypto.randomUUID(),attached);}
  function togglePicker(){
+  setEmoji(false);
   // Retain attachment-only drafts before an asynchronous upload can finish.
   setBody(body);setPicker(value=>!value);
  }
@@ -112,35 +161,105 @@ export function ConversationThread({conversation,body,setBody,active,onSendAsRec
    // It was never sent as a chat attachment. The existing expiry cleans up a draft that could not be discarded here.
   });
  }
+ const timezone = dashboard.user.timezone;
+ const day = (value: string) => dateInTimeZone(value, timezone);
+ const formatDay = (value: string) => day(value) === todayISO(timezone) ? "Сегодня" :
+  new Intl.DateTimeFormat("ru", { timeZone: timezone, day: "numeric", month: "long", year: "numeric" }).format(new Date(value));
+
+ function pickEmoji(value: string) {
+  const input = composer.current;
+  if (!input) return;
+  const from = input.selectionStart, to = input.selectionEnd;
+  const next = body.slice(0, from) + value + body.slice(to);
+  if (next.length <= 4000) {
+   setBody(next);
+   requestAnimationFrame(() => { input.focus(); input.setSelectionRange(from + value.length, from + value.length); });
+  }
+  setEmoji(false);
+ }
+
  return <><header className="chat-head">
-  <div className="chat-person"><span className="avatar">{contactName.slice(0, 1)}</span><span><h2>{contactName}</h2></span></div>
+  {compact && <button className="messenger-icon chat-back" type="button" aria-label="К диалогам" onClick={onBack}><Icon name="arrow" className="back" size={20}/></button>}
+  <button className="chat-person" type="button" onClick={onContext} aria-label={`Информация о чате: ${contactName}`}>
+   <ContactAvatar name={contactName} /><span><strong>{contactName}</strong><small>{dashboard.user.role === "tutor" ? "Ученик" : "Преподаватель"}</small></span>
+  </button>
   <div className="chat-actions">
-   <a className="button secondary" href="/calendar?view=day">Открыть календарь</a>
-   {canEndRelation ? <button type="button" className="secondary" disabled={!active || ending} onClick={() => void endRelation()}>
-    Завершить учебную связь
-   </button> : null}
+   <button className="messenger-icon chat-info-toggle" type="button" aria-label="Информация о чате" aria-expanded={contextOpen} onClick={onContext}><Icon name="panel" size={20}/></button>
+   <details className="messenger-menu" ref={menu} onKeyDown={event => {
+    if (event.key === "Escape" && event.currentTarget.open) {
+     event.currentTarget.open = false;
+     event.currentTarget.querySelector("summary")?.focus();
+    }
+   }}><summary className="messenger-icon" aria-label="Действия с чатом"><Icon name="more" size={21}/></summary>
+    <div className="messenger-menu-items">
+     <a href="/calendar?view=day"><Icon name="calendar" size={18}/>Открыть календарь</a>
+     {canEndRelation && <button type="button" disabled={!active || ending} onClick={() => {
+      if (menu.current) menu.current.open = false;
+      void endRelation();
+     }}>Завершить учебную связь</button>}
+    </div>
+   </details>
   </div>
  </header>
- <div className="message-feed" ref={feed} onScroll={()=>void markRead()} aria-live="polite" aria-busy={!loaded}>
-  {!loaded?<p className="empty">Загружаем сообщения…</p>:null}{hasOlder&&loaded?<button type="button" className="secondary" onClick={()=>void loadOlder()}>Загрузить предыдущие</button>:null}{!messages.length&&loaded?<p className="empty">История пуста. Напишите первое сообщение.</p>:null}
-  {loaded ? messages.map(message => {
+ <div className="message-feed" ref={feed} onScroll={handleScroll} aria-busy={!loaded}>
+  {!loaded?<p className="empty" role="status">Загружаем сообщения…</p>:null}
+  {hasOlder&&loaded?<button type="button" className="secondary chat-older" onClick={()=>void loadOlder()}>Загрузить предыдущие</button>:null}
+  {!messages.length&&loaded?<p className="empty">История пуста. Напишите первое сообщение.</p>:null}
+  {loaded ? messages.map((message, index) => {
    const own = message.author_id === dashboard.user.id;
    const pending = message.id.startsWith("pending-");
    const image = active && own && !pending ? receiptImage(message.attachment) : undefined;
-   return <div key={message.id} className={own ? "bubble own" : "bubble"}>
-    {message.body ? <p>{message.body}</p> : null}
-    {message.attachment ? <ChatAttachmentView attachment={message.attachment} conversation={conversation.id} timezone={dashboard.user.timezone}
-      pending={pending} onSendAsReceipt={image && onSendAsReceipt ? () => onSendAsReceipt(image) : undefined}/> : null}
-    {pending ? failed.includes(message.id) ? <><small>Не отправлено</small><button type="button" className="secondary message-retry"
-      disabled={!active || busy} onClick={() => void send(message.body, message.id.slice(8), message.attachment)}>Повторить отправку</button></>
-      : <small role="status">Отправляем…</small> : <small>{formatTime(message.created_at, dashboard.user.timezone)}</small>}
-   </div>;
+   const previous = messages[index - 1];
+   const newDay = !previous || day(previous.created_at) !== day(message.created_at);
+   return <Fragment key={message.id}>
+    {newDay && <time className="chat-day" dateTime={day(message.created_at)}>{formatDay(message.created_at)}</time>}
+    <div className={own ? "chat-line mine" : "chat-line"} id={`message-${message.id}`}>
+     <div className={own ? "bubble own" : "bubble"}>
+      {active && message.attachment ? <ChatAttachmentView attachment={message.attachment} conversation={conversation.id} timezone={timezone}
+        pending={pending} onSendAsReceipt={image && onSendAsReceipt ? () => onSendAsReceipt(image) : undefined}/> : null}
+      {message.body ? <p>{message.body}</p> : null}
+      <small className="chat-stamp">
+       {pending ? failed.includes(message.id) ? <>Не отправлено <button type="button" className="secondary message-retry"
+         disabled={!active || busy} onClick={() => void send(message.body, message.id.slice(8), message.attachment)}>Повторить отправку</button></>
+        : <span role="status">Отправляем…</span> : <><time dateTime={message.created_at}>{formatTime(message.created_at, timezone)}</time>
+         {own && <span aria-label="Отправлено" title="Отправлено"><Icon name="check" size={14}/></span>}</>}
+      </small>
+     </div>
+     {!pending && message.body && <details className="messenger-menu chat-message-menu">
+      <summary className="messenger-icon" aria-label="Действия с сообщением"><Icon name="more" size={18}/></summary>
+      <div className="messenger-menu-items"><button type="button" onClick={event => {
+       const details = event.currentTarget.closest("details");
+       if (details) { details.open = false; details.querySelector("summary")?.focus(); }
+       void navigator.clipboard.writeText(message.body).then(() => setNotice("Сообщение скопировано"), () => setNotice("Не удалось скопировать сообщение"));
+      }}>Копировать текст</button></div>
+     </details>}
+    </div>
+   </Fragment>;
   }) : null}
  </div>
- {error?<div className="message-error" role="alert"><p className="field-error">{error}</p><button type="button" className="secondary" onClick={reload}>Обновить переписку</button></div>:null}
- {picker?<ChatAttachmentPicker conversation={conversation.id} onClose={()=>setPicker(false)} onSelect={a=>{setAttachment(a);setPicker(false);}}/>:null}
+ {!atEnd && <button type="button" className="chat-latest" onClick={scrollToLatest}>{newCount ? `Новые сообщения: ${newCount}` : "К последним сообщениям"} <Icon name="arrow" size={16}/></button>}
+ <span className="sr-only" role="status">{notice}</span>
+ {active && error?<div className="message-error" role="alert"><p className="field-error">{error}</p><button type="button" className="secondary" onClick={reload}>Обновить переписку</button></div>:null}
+ {active && picker?<ChatAttachmentPicker conversation={conversation.id} onClose={()=>setPicker(false)} onSelect={a=>{setAttachment(a);setPicker(false);composer.current?.focus();}}/>:null}
  {attachment?<div className="chat-selected-attachment"><Icon name={attachment.kind==="file"?"attach":attachment.kind==="assignment"?"task":"book"}/><span>{attachment.title}</span>
   {image && onSendAsReceipt ? <button type="button" className="secondary" disabled={!active || busy || removing} onClick={() => onSendAsReceipt(image, () => discardReceiptDraft(image.id))}>Отправить как чек</button> : null}
-  <button type="button" className="icon-button" disabled={busy||removing} title="Убрать вложение" aria-label="Убрать вложение" onClick={()=>void removeAttachment()}><Icon name="close"/></button></div>:null}
- <form className="composer composer-with-attachment" onSubmit={submit}><button type="button" className="icon-button" title="Добавить вложение" aria-label="Добавить вложение" disabled={!active||busy||Boolean(attachment)||removing} aria-expanded={picker} onClick={togglePicker}><Icon name="attach"/></button><textarea aria-label="Сообщение" value={body} onChange={e=>setBody(e.target.value)} disabled={!active} placeholder="Сообщение" rows={1} maxLength={4000}/><button className="send-button" type="submit" aria-label="Отправить сообщение" disabled={!active||busy||removing||(!body.trim()&&!attachment)}><Icon name="send"/></button></form></>;
+  <button type="button" className="messenger-icon" disabled={busy||removing} title="Убрать вложение" aria-label="Убрать вложение" onClick={()=>void removeAttachment()}><Icon name="close"/></button></div>:null}
+ <div className="chat-compose-area">
+  {emoji && active && <div className="chat-emoji" role="group" aria-label="Эмодзи">{["😊", "🙂", "👍", "👏", "🎉", "💡", "✅", "❤️"].map(value =>
+   <button className="messenger-icon" key={value} type="button" onClick={() => pickEmoji(value)}>{value}</button>)}</div>}
+  <form className="composer composer-with-attachment" onSubmit={submit} onKeyDown={event => {
+   if (event.key === "Escape") { setEmoji(false); setPicker(false); }
+  }}><button type="button" className="messenger-icon" title="Добавить вложение" aria-label="Добавить вложение" disabled={!active||busy||Boolean(attachment)||removing} aria-expanded={picker} onClick={togglePicker}><Icon name="attach"/></button>
+   <textarea ref={composer} aria-label="Сообщение" value={body} onChange={event => setBody(event.target.value)} disabled={!active} placeholder="Сообщение…" rows={1} maxLength={4000}
+    onKeyDown={event => {
+     if (!compact && !window.matchMedia("(pointer: coarse)").matches && event.key === "Enter" &&
+       !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+     }
+    }} />
+   <button type="button" className="messenger-icon" aria-label="Эмодзи" aria-expanded={emoji} onClick={() => {setPicker(false);setEmoji(value => !value);}}><Icon name="smile"/></button>
+   <button className="send-button" type="submit" aria-label="Отправить сообщение" disabled={!active||busy||removing||(!body.trim()&&!attachment)}><Icon name="send" size={20}/></button>
+  </form>
+ </div></>;
 }

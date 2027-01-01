@@ -3,6 +3,44 @@ info: {title: Repet private chat attachments, version: 1.0.0}
 servers: [{url: /api/v1}]
 security: [{session: []}]
 paths:
+  /messages/conversations/{conversationID}/context:
+    parameters: [{$ref: '#/components/parameters/Conversation'}]
+    get:
+      summary: Read the active participant’s calendar, homework card and shared files
+      parameters:
+        - {name: before_sequence, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: A summary for this conversation and up to 20 attached files
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [files, has_more]
+                properties:
+                  lesson:
+                    type: object
+                    required: [id, title, starts_at, ends_at]
+                    properties:
+                      id: {type: string, format: uuid}
+                      title: {type: string}
+                      starts_at: {type: string, format: date-time}
+                      ends_at: {type: string, format: date-time}
+                  assignment:
+                    type: object
+                    required: [id, title, kind, status, due_at]
+                    properties:
+                      id: {type: string, format: uuid}
+                      title: {type: string}
+                      kind: {type: string, enum: [text, material, file]}
+                      status: {type: string}
+                      due_at: {type: string, format: date-time}
+                  files: {type: array, items: {$ref: '#/components/schemas/File'}}
+                  has_more: {type: boolean}
+                  before_sequence: {type: integer, minimum: 1}
+        '400': {description: Invalid conversation ID or cursor}
+        '401': {description: No session}
+        '404': {description: No active conversation access}
   /messages/conversations/{conversationID}/files:
     parameters: [{$ref: '#/components/parameters/Conversation'}]
     post:

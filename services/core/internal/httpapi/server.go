@@ -147,6 +147,7 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 		api.Post("/api/v1/messages/conversations/{conversationID}/files", s.uploadChatFile)
 		api.Get("/api/v1/messages/conversations/{conversationID}/files/{fileID}", s.downloadChatFile)
 		api.Delete("/api/v1/messages/conversations/{conversationID}/files/{fileID}", s.deleteChatFile)
+		api.Get("/api/v1/messages/conversations/{conversationID}/context", s.chatContext)
 		api.Get("/api/v1/messages/conversations/{conversationID}/references", s.listChatReferences)
 		api.Get("/api/v1/messages/conversations/{conversationID}/assignments/{assignmentID}", s.chatAssignment)
 		api.Get("/api/v1/assignments", s.listAssignments)

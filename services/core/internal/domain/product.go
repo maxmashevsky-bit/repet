@@ -3,14 +3,15 @@ package domain
 import "time"
 
 type Conversation struct {
-	ID          string    `json:"id"`
-	TutorID     string    `json:"tutor_id"`
-	TutorName   string    `json:"tutor_name"`
-	StudentID   string    `json:"student_id"`
-	StudentName string    `json:"student_name"`
-	LastMessage string    `json:"last_message"`
-	UnreadCount int       `json:"unread_count"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID            string     `json:"id"`
+	TutorID       string     `json:"tutor_id"`
+	TutorName     string     `json:"tutor_name"`
+	StudentID     string     `json:"student_id"`
+	StudentName   string     `json:"student_name"`
+	LastMessage   string     `json:"last_message"`
+	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
+	UnreadCount   int        `json:"unread_count"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type Message struct {

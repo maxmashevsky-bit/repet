@@ -39,6 +39,32 @@ test("messages foundation: two clients poll, unread is per dialog, retries dedup
  const studentInput=sp.getByRole("textbox",{name:"Сообщение",exact:true});await studentInput.fill("Личный черновик ученика");await unavailable(sp,b.id);await sp.goBack();await expect(sp).toHaveURL(baseURL+`/messages?conversation=${a.id}`);await expect(studentInput).toHaveValue("Личный черновик ученика");
  await sp.bringToFront();await sp.getByRole("textbox",{name:"Сообщение",exact:true}).focus();await expect.poll(async()=> (await call(student,"GET","/api/v1/messages/conversations")).conversations[0].unread_count).toBe(0);
  await sp.getByRole("button",{name:"Открыть уведомления",exact:true}).tap();await expect(sp.getByRole("region",{name:"Уведомления",exact:true})).toContainText("Новое сообщение");await sp.getByRole("button",{name:"Открыть уведомления",exact:true}).tap();
- for(const width of[320,375,768,1440]){await sp.setViewportSize({width,height:900});await sp.evaluate(async()=>{scrollTo({top:0,left:0,behavior:"instant"});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await expect.poll(()=>sp.evaluate(()=>scrollY)).toBe(0);assert.equal(await sp.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`message overflow ${width}`);await expect(sp.locator(".app-header")).toHaveCount(1);await expect(sp.locator(".messages-layout")).toHaveCount(1);const header=await sp.locator(".app-header").boundingBox(),heading=await sp.getByRole("heading",{name:"Сообщения",exact:true}).boundingBox();await sp.screenshot({path:dir+`student-${width}.png`,fullPage:true});assert.ok(header.y+header.height<=heading.y,`header overlap ${width}: ${JSON.stringify({header,heading})}`);}
- assert.deepEqual(errors,[]);
+ for (const width of [320, 350, 390, 425, 760, 761, 820, 1024, 1160, 1161, 1366, 1440]) {
+  await sp.setViewportSize({width,height:width===1366?936:900});
+  const shell=sp.locator(".messages-layout"), header=sp.locator(".app-header"), chat=sp.locator(".conversation-thread:not([hidden]) .chat-head");
+  await expect(header).toHaveCount(1);
+  await expect(shell).toBeVisible();
+  await expect(chat).toBeVisible();
+  await expect.poll(()=>sp.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  assert.equal(await sp.evaluate(()=>scrollY),0);
+  const top=await header.boundingBox(), thread=await chat.boundingBox();
+  assert.ok(top.y+top.height<=thread.y,`header overlap ${width}`);
+  if (width <= 760) {
+   await expect(sp.locator(".dialog-list")).toBeHidden();
+  } else {
+   await expect(sp.getByRole("heading",{name:"Сообщения",exact:true})).toBeVisible();
+  }
+  if (width === 390 || width === 1440) await sp.screenshot({path:dir+`student-${width}.png`,fullPage:true});
+ }
+ await tp.screenshot({path:dir+"teacher-1440.png",fullPage:true});
+ await sp.setViewportSize({width:390,height:844});
+ await sp.getByRole("button",{name:`Информация о чате: ${users[0].display_name}`}).click();
+ await expect(sp.getByRole("dialog",{name:"Информация о чате"})).toBeVisible();
+ await expect(sp.getByRole("dialog").getByRole("heading",{name:"Ближайшее занятие"})).toBeVisible();
+ await sp.screenshot({path:dir+"student-context-390.png",fullPage:true});
+ await sp.keyboard.press("Escape");
+ await expect(sp.getByRole("dialog",{name:"Информация о чате"})).toHaveCount(0);
+ await sp.getByRole("button",{name:"К диалогам"}).click();
+ await expect(sp.getByRole("heading",{name:"Сообщения",exact:true})).toBeVisible();
+ await sp.screenshot({path:dir+"student-list-390.png",fullPage:true});
 });

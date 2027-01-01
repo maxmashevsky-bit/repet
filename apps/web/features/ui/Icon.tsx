@@ -15,6 +15,10 @@ export type IconName =
   | "lock"
   | "menu"
   | "monitor"
+  | "more"
+  | "panel"
+  | "smile"
+  | "download"
   | "palette"
   | "plus"
   | "search"
@@ -43,6 +47,10 @@ export function Icon({ name, size = 22, className = "" }: { name: IconName; size
     case "globe": content = <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></>; break;
     case "lock": content = <><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>; break;
     case "menu": content = <><path d="M4 7h16M4 12h16M4 17h16" /></>; break;
+    case "more": content = <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />; break;
+    case "panel": content = <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></>; break;
+    case "smile": content = <><circle cx="12" cy="12" r="9" /><path d="M8 14a4 4 0 0 0 8 0M9 9h.01M15 9h.01" /></>; break;
+    case "download": content = <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />; break;
     case "monitor": content = <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>; break;
     case "palette": content = <><path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 0-4H12a2 2 0 0 1 0-4h5a4 4 0 0 0 4-4c0-3.3-4-6-9-6Z" /><path d="M7 10h.01M9 6h.01M14 6h.01M18 9h.01" /></>; break;
     case "plus": content = <><path d="M12 5v14M5 12h14" /></>; break;

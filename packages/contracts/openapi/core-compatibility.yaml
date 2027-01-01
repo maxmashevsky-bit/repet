@@ -34,6 +34,8 @@ paths:
     $ref: './tutor-planner.yaml#/paths/~1api~1v1~1tutor-planner'
   /tutor-planner/calendar:
     $ref: './tutor-planner.yaml#/paths/~1api~1v1~1tutor-planner~1calendar'
+  /messages/conversations/{conversationID}/context:
+    $ref: './chat-attachments.yaml#/paths/~1messages~1conversations~1{conversationID}~1context'
   /messages/conversations/{conversationID}/files:
     $ref: './chat-attachments.yaml#/paths/~1messages~1conversations~1{conversationID}~1files'
   /messages/conversations/{conversationID}/files/{fileID}:

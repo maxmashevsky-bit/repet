@@ -96,6 +96,7 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/api/v1/messages/conversations` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/messages/conversations/{conversationID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/messages/conversations/{conversationID}/assignments/{assignmentID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
+| core | GET | `/api/v1/messages/conversations/{conversationID}/context` | С | Участник активной связи. Только календарь, задание и прикреплённые файлы этой пары |
 | core | GET | `/api/v1/messages/conversations/{conversationID}/files/{fileID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/messages/conversations/{conversationID}/references` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | GET | `/api/v1/notifications` | С | Собственный аккаунт и разрешённые записи. Выдача роли — только по приглашению владельца |
