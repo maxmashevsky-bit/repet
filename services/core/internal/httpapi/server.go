@@ -148,6 +148,8 @@ func newServerWithTracer(cfg config.Config, log *slog.Logger, st *store.Store, p
 		api.Get("/api/v1/messages/conversations/{conversationID}/files/{fileID}", s.downloadChatFile)
 		api.Delete("/api/v1/messages/conversations/{conversationID}/files/{fileID}", s.deleteChatFile)
 		api.Get("/api/v1/messages/conversations/{conversationID}/context", s.chatContext)
+		api.Post("/api/v1/messages/conversations/{conversationID}/search", s.searchChat)
+		api.Patch("/api/v1/messages/conversations/{conversationID}/preferences", s.setChatMuted)
 		api.Get("/api/v1/messages/conversations/{conversationID}/references", s.listChatReferences)
 		api.Get("/api/v1/messages/conversations/{conversationID}/assignments/{assignmentID}", s.chatAssignment)
 		api.Get("/api/v1/assignments", s.listAssignments)
@@ -532,15 +534,18 @@ func messagePageQuery(r *http.Request) (store.MessagePageQuery, error) {
 			offset, err := pageOffset(r)
 			page.Offset = offset
 			return page, err
-		case "after_sequence", "before_sequence":
+		case "after_sequence", "before_sequence", "through_sequence":
 			sequence, err := strconv.ParseInt(values[0], 10, 64)
-			if err != nil || sequence < 0 || field == "before_sequence" && sequence == 0 {
+			if err != nil || sequence < 0 || field != "after_sequence" && sequence == 0 {
 				return page, ErrBadRequest
 			}
-			if field == "after_sequence" {
+			switch field {
+			case "after_sequence":
 				page.AfterSequence = &sequence
-			} else {
+			case "before_sequence":
 				page.BeforeSequence = &sequence
+			case "through_sequence":
+				page.ThroughSequence = &sequence
 			}
 		default:
 			return page, ErrBadRequest

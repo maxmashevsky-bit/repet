@@ -293,6 +293,46 @@ func TestMessageReadsPostgres(t *testing.T) {
 			t.Fatal("updated roster contains stale unread count", conversation)
 		}
 	}
+	// New interactions use the same grant and retain the original retry semantics.
+	var context store.ChatContext
+	call(studentSession, "GET", path+"/context", nil, "", 200, &context)
+	if context.Files == nil {
+		t.Fatal("context must return an empty array")
+	}
+	call(peerSession, "GET", path+"/context", nil, "", 404, nil)
+	var found store.ChatSearchResult
+	call(studentSession, "POST", path+"/search", map[string]string{"text": "hELLo"}, "", 200, &found)
+	if len(found.Messages) != 1 || found.Messages[0].ID != first.ID {
+		t.Fatalf("unexpected search results: %+v", found)
+	}
+	call(peerSession, "POST", path+"/search", map[string]string{"text": "Hello"}, "", 404, nil)
+	call(studentSession, "GET", path+"?through_sequence="+strconv.FormatInt(first.Sequence, 10), nil, "", 200, &updates)
+	if len(updates.Messages) != 1 || updates.Messages[0].ID != first.ID {
+		t.Fatal("jump did not return the requested message")
+	}
+	quoteNonce := id()
+	var quote, quoteReplay domain.Message
+	quoteBody := map[string]string{"body": "Reply in conversation", "reply_to_id": first.ID}
+	call(studentSession, "POST", path, quoteBody, quoteNonce, 201, &quote)
+	call(studentSession, "POST", path, quoteBody, quoteNonce, 201, &quoteReplay)
+	if quote.ID != quoteReplay.ID || quote.Reply == nil || quote.Reply.ID != first.ID || quote.Reply.Body != first.Body {
+		t.Fatal("quoted message lost on send or replay", quote)
+	}
+	call(studentSession, "POST", path, map[string]string{"body": quoteBody["body"], "reply_to_id": second.ID}, quoteNonce, 409, nil)
+	call(studentSession, "POST", path, map[string]string{"body": quoteBody["body"], "reply_to_id": otherMessage.ID}, id(), 404, nil)
+	call(studentSession, "PATCH", path+"/preferences", map[string]bool{"muted": true}, "", 200, nil)
+	call(peerSession, "PATCH", path+"/preferences", map[string]bool{"muted": true}, "", 404, nil)
+	var muted domain.Message
+	call(tutorSession, "POST", path, map[string]string{"body": "Quiet message"}, id(), 201, &muted)
+	var delivered bool
+	if err := pool.QueryRow(t.Context(), `select exists(select 1 from notifications where user_id=$1 and idempotency_key=$2)`,
+		student.ID, "message:"+muted.ID).Scan(&delivered); err != nil || delivered {
+		t.Fatal("muted chat created a notification", err)
+	}
+	call(tutorSession, "GET", path, nil, "", 200, &updates)
+	if updates.PeerReadSequence != second.Sequence {
+		t.Fatal("peer read cursor not returned to the participant", updates.PeerReadSequence)
+	}
 	endPath := "/api/v1/relations/" + relation.ID + "/end"
 	call(peerSession, "POST", endPath, nil, "", 404, nil)
 	call(adminSession, "POST", endPath, nil, "", 403, nil)
@@ -307,6 +347,8 @@ func TestMessageReadsPostgres(t *testing.T) {
 		t.Fatalf("ended chat still accessible: %+v", endedChat)
 	}
 	call(studentSession, "GET", path, nil, "", 404, nil)
+	call(studentSession, "POST", path+"/search", map[string]string{"text": "Hello"}, "", 404, nil)
+	call(studentSession, "GET", path+"/context", nil, "", 404, nil)
 	call(studentSession, "POST", readPath, map[string]string{"through_message_id": lateID}, "", 404, nil)
 	call(tutorSession, "POST", path, map[string]string{"body": "Revoked"}, id(), 404, nil)
 	call(studentSession, "GET", "/api/v1/messages/conversations", nil, "", 200, &list)

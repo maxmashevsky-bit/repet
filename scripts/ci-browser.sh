@@ -72,7 +72,7 @@ export API_INTERNAL_URL=http://127.0.0.1:8180
 export HTML_PREVIEW_PUBLIC_URL=http://localhost:8181
 export DATABASE_URL=$REPET_E2E_AUTH_DATABASE_URL
 export HTTP_ADDR=127.0.0.1:8180 HTML_PREVIEW_ADDR=127.0.0.1:8181
-export PDF_WORKER_ADDR=127.0.0.1:8192 PDF_EXTRACTOR_URL=http://127.0.0.1:8192
+export PDF_WORKER_ADDR=127.0.0.1:8192 PDF_EXTRACTOR_URL=${REPET_CI_PDF_EXTRACTOR_URL:-http://127.0.0.1:8192}
 export OBJECT_STORAGE_PATH="$work/objects"
 export SMTP_ADDR=${REPET_CI_SMTP_ADDR:-127.0.0.1:1025} SMTP_FROM=no-reply@repet.test
 export APP_ENV=development APP_PUBLIC_URL=$REPET_E2E_URL CORS_ALLOWED_ORIGINS=$REPET_E2E_URL
@@ -80,9 +80,11 @@ export REQUIRE_EMAIL_VERIFICATION=true DEV_AUTH_ENABLED=false
 export RATE_LIMIT_REGISTER_IP_PER_HOUR=120 RATE_LIMIT_REGISTER_TOTAL_PER_HOUR=120
 mkdir -p "$OBJECT_STORAGE_PATH"
 go -C services/core build -buildvcs=false -o "$work/api" ./cmd/api
-go -C services/core build -buildvcs=false -o "$work/pdf-extractor" ./cmd/pdf-extractor
-"$work/pdf-extractor" > "$logs/pdf.log" 2>&1 &
-workers="$workers $!"
+if [ -z "${REPET_CI_PDF_EXTRACTOR_URL:-}" ]; then
+  go -C services/core build -buildvcs=false -o "$work/pdf-extractor" ./cmd/pdf-extractor
+  "$work/pdf-extractor" > "$logs/pdf.log" 2>&1 &
+  workers="$workers $!"
+fi
 if [ "$suite" = telegram ]; then
   export BOT_INTERNAL_ADDR=127.0.0.1:8182 BOT_INTERNAL_URL=http://127.0.0.1:8182
   export TUTOR_APPLICATION_OWNER_EMAIL=qa-ci-telegram-owner@example.test

@@ -44,11 +44,15 @@ export type Conversation = {
   student_name: string;
   last_message: string;
   last_message_at?: string;
+  muted?: boolean;
   unread_count?: number;
   created_at: string;
 };
 
+export type MessageQuote = { id: string; sequence: number; author_id: string; body: string };
+
 export type Message = {
+  reply?: MessageQuote;
   attachment?: ChatAttachment;
   id: string;
   conversation_id: string;
@@ -59,7 +63,7 @@ export type Message = {
 };
 
 export type MessageReferenceUpdate = { id: string; attachment: ChatAttachment };
-export type ConversationMessages = { messages: Message[]; references?: MessageReferenceUpdate[] };
+export type ConversationMessages = { messages: Message[]; peer_read_sequence?: number; references?: MessageReferenceUpdate[] };
 export type ChatUpdates = {
   list_version: string;
   conversations?: Conversation[];
@@ -69,7 +73,7 @@ export type ChatUpdates = {
 
 export type ChatFile = { id:string;filename:string;content_type:string;size_bytes:number };
 export type ChatAttachment = { kind:"file"|"assignment"|"lesson";id?:string;title?:string;available:boolean;homework_attempt?:number;file?:ChatFile };
-export type MessageAttachmentInput = { file_id?:string;assignment_id?:string;lesson_id?:string };
+export type MessageAttachmentInput = { file_id?:string;assignment_id?:string;lesson_id?:string;reply_to_id?:string };
 
 export type AssignmentFile = {
   id: string;

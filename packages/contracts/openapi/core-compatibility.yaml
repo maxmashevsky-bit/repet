@@ -638,11 +638,12 @@ paths:
     parameters:
       - { name: conversationID, in: path, required: true, schema: { type: string, format: uuid } }
     get:
-      description: Choose at most one of offset, after_sequence and before_sequence. Messages in a page are returned in ascending sequence order.
+      description: Choose at most one of offset, after_sequence, before_sequence and through_sequence. Messages in a page are returned in ascending sequence order.
       parameters:
         - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 100000, default: 0 } }
         - { name: after_sequence, in: query, schema: { type: integer, format: int64, minimum: 0 }, description: Read the next 80 messages after the cursor and refresh recent lesson and assignment references. }
         - { name: before_sequence, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Read up to 80 preceding messages. }
+        - { name: through_sequence, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Read a page ending at the specified sequence. }
       responses:
         '200':
           description: Active participant's messages and optional reference updates
@@ -653,6 +654,7 @@ paths:
                 required: [messages]
                 properties:
                   messages: { type: array, maxItems: 80, items: { $ref: '#/components/schemas/Message' } }
+                  peer_read_sequence: { type: integer, minimum: 1 }
                   references:
                     type: array
                     items:
@@ -672,7 +674,49 @@ paths:
       responses:
         '201': { description: Stored message, content: { application/json: { schema: { $ref: '#/components/schemas/Message' } } } }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: Idempotency-Key reused with different body or attachment IDs }
+        '409': { description: Idempotency-Key reused with different body, attachment or reply target }
+  /messages/conversations/{conversationID}/search:
+    parameters: [{name: conversationID, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      summary: Search messages in one active conversation, newest matches first
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1, maxLength: 120}
+                before_sequence: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Bounded scan. Use the cursor to continue even when the current window contains no matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/MessageQuote'}}
+                  before_sequence: {type: integer, minimum: 1}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {description: Conversation or account search budget exhausted}
+  /messages/conversations/{conversationID}/preferences:
+    parameters: [{name: conversationID, in: path, required: true, schema: {type: string, format: uuid}}]
+    patch:
+      summary: Change only the current participant's notification preference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatPreferences'}
+      responses:
+        '200': {description: Saved preference, content: {application/json: {schema: {$ref: '#/components/schemas/ChatPreferences'}}}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
   /messages/conversations/{conversationID}/read:
     parameters:
       - {name: conversationID, in: path, required: true, schema: {type: string, format: uuid}}
@@ -965,6 +1009,7 @@ components:
             additionalProperties: false
             description: At most one attachment; nonempty trimmed body or one attachment is required
             properties:
+              reply_to_id: {type: string, format: uuid}
               body: { type: string, maxLength: 4000 }
               file_id: {type: string, format: uuid}
               assignment_id: {type: string, format: uuid}
@@ -1105,10 +1150,26 @@ components:
         ends_at: { type: string, format: date-time }
         status: { type: string }
         created_at: { type: string, format: date-time }
+    ChatPreferences:
+      type: object
+      additionalProperties: false
+      required: [muted]
+      properties:
+        muted: {type: boolean}
+    MessageQuote:
+      type: object
+      additionalProperties: false
+      required: [id, sequence, author_id, body]
+      properties:
+        id: {type: string, format: uuid}
+        sequence: {type: integer, minimum: 1}
+        author_id: {type: string, format: uuid}
+        body: {type: string, maxLength: 160}
     Message:
       type: object
       required: [id, conversation_id, author_id, body, created_at, sequence]
       properties:
+        reply: {$ref: '#/components/schemas/MessageQuote'}
         id: { type: string, format: uuid }
         conversation_id: { type: string, format: uuid }
         sequence: {type: integer, minimum: 1, description: Database-assigned per-conversation order; replay preserves the original value}

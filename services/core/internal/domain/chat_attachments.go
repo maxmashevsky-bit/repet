@@ -17,6 +17,7 @@ type ChatAttachment struct {
 }
 
 type MessageInput struct {
+	ReplyToID    string `json:"reply_to_id,omitempty"`
 	Body         string `json:"body"`
 	FileID       string `json:"file_id,omitempty"`
 	AssignmentID string `json:"assignment_id,omitempty"`

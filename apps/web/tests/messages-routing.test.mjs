@@ -74,7 +74,7 @@ function thread(body="draft b"){
   "../../shared/api/chat":{chatApi:{}},"./ContactAvatar":{ContactAvatar:()=>null},"../../shared/lib/date":{formatTime:()=>"",dateInTimeZone:()=>"2027-01-01",todayISO:()=>"2027-01-01"},
   "../app-shell/AppShell":{useWorkspace:()=>({dashboard:{user:{id:"tutor",role:"tutor"}},refreshChat:async()=>({messages:[]})})},
   "../ui/Icon":{Icon:()=>null},"./usePolling":{usePolling:load=>{loads.push(load);return()=>{};}},
-  "./model.ts":{mergeMessages:(current,incoming)=>[...current,...incoming],updateMessageReferences:current=>current},"./ChatAttachmentPicker":{ChatAttachmentPicker:Picker},"./ChatAttachmentView":{ChatAttachmentView:()=>null}
+  "./model.ts":{mergeMessages:(current,incoming)=>[...current,...incoming],updateMessageReferences:current=>current},"./ChatAttachmentPicker":{ChatAttachmentPicker:Picker},"./ChatAttachmentView":{ChatAttachmentView:()=>null},"./ConversationSearch":{ConversationSearch:()=>null}
  });
  const props={conversation,body,setBody:value=>bodies.push(value)},render=active=>nodes(view.render("ConversationThread",{...props,active}));
  return{sent,bodies,loads,props,render,Picker};

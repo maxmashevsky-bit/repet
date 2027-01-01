@@ -421,3 +421,30 @@
   .chat-profile .chat-avatar { width: 61px; height: 61px; }
   .chat-context-block { padding-block: 10px; }
 }
+.conversation-search { flex: none; position: relative; z-index: 1; background: white; border-bottom: 1px solid var(--chat-border); padding: 6px 12px; }
+.conversation-search form { display: flex; align-items: center; gap: 4px; }
+.conversation-search input { flex: 1; min-width: 0; min-height: 38px; background: #f7f6f3; font-size: 16px; }
+.conversation-search ul { max-height: min(185px, 24dvh); overflow: auto; margin: 4px 0 0; padding: 0; list-style: none; }
+.conversation-search li button { width: 100%; justify-content: flex-start; text-align: left; color: var(--chat-ink); background: white; border: 0; white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
+.conversation-search li button:hover { background: #f6f4f0; }
+.conversation-search p { margin: 5px 0; font-size: 14px; }
+.messages-layout .chat-quote {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  gap: 2px;
+  min-height: 0;
+  margin-bottom: 7px;
+  padding: 4px 8px;
+  border: 0;
+  border-inline-start: 3px solid var(--chat-green);
+  border-radius: 4px;
+  color: #565e50;
+  background: #3f76590e;
+  font-size: 13px;
+}
+.chat-quote span, .chat-reply-draft span { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-quote strong, .chat-reply-draft strong { color: var(--chat-green); }
+.chat-reply-draft strong { display: block; }
+.chat-line.highlighted .bubble { outline: 2px solid #dca670; outline-offset: -1px; }

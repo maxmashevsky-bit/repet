@@ -68,12 +68,10 @@ export function AccountMessages() {
     if (drawerOpen && element && !element.open) element.showModal();
     return () => { if (element?.open) element.close(); };
   }, [drawerOpen]);
-  useEffect(() => {
-    const allowed = new Set(dashboard.conversations.map(item => item.id));
-    if (Object.keys(drafts).some(id => !allowed.has(id))) {
-      setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => allowed.has(id))));
-    }
-  }, [dashboard.conversations, drafts]);
+  const allowed = new Set(dashboard.conversations.map(item => item.id));
+  if (Object.keys(drafts).some(id => !allowed.has(id))) {
+    setDrafts(Object.fromEntries(Object.entries(drafts).filter(([id]) => allowed.has(id))));
+  }
 
   useEffect(() => {
     if (typeof window === "undefined") return;

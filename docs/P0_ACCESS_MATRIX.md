@@ -116,6 +116,7 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | GET | `/metrics` | О | Внутренняя сеть Compose |
 | core | GET | `/readyz` | О | Доступность PostgreSQL |
 | core | PATCH | `/api/v1/family/payments/{paymentID}` | Ф | Решение принимает только преподаватель активной связи |
+| core | PATCH | `/api/v1/messages/conversations/{conversationID}/preferences` | С | Участник меняет только свои уведомления диалога |
 | core | PATCH | `/api/v1/family/relations/{relationID}/billing` | Ф | Настройки меняет преподаватель активной связи по актуальной версии |
 | core | PATCH | `/api/v1/lessons/{lessonID}/workflow` | С | Преподаватель активной собственной связи |
 | core | PATCH | `/api/v1/tutor-applications/{applicationID}` | С | Преподаватель и собственный либо отдельно разрешённый ресурс |
@@ -192,6 +193,7 @@ OPTIONS обрабатывается CORS middleware без выдачи дан�
 | core | POST | `/api/v1/messages/conversations/{conversationID}` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | POST | `/api/v1/messages/conversations/{conversationID}/files` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
 | core | POST | `/api/v1/messages/conversations/{conversationID}/read` | С | Участник активного диалога. Вложения и ссылки проверяются отдельно |
+| core | POST | `/api/v1/messages/conversations/{conversationID}/search` | С | Поиск только для участника активного диалога |
 | core | POST | `/api/v1/notifications/mark-all-read` | С | Собственный аккаунт и разрешённые записи. Выдача роли — только по приглашению владельца |
 | core | POST | `/api/v1/notifications/{notificationID}/read` | С | Собственный аккаунт и разрешённые записи. Выдача роли — только по приглашению владельца |
 | core | POST | `/api/v1/pdf-imports` | С | Преподаватель и собственный либо отдельно разрешённый ресурс |

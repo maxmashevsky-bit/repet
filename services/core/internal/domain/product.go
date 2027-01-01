@@ -12,9 +12,18 @@ type Conversation struct {
 	LastMessageAt *time.Time `json:"last_message_at,omitempty"`
 	UnreadCount   int        `json:"unread_count"`
 	CreatedAt     time.Time  `json:"created_at"`
+	Muted         bool       `json:"muted,omitempty"`
+}
+
+type MessageQuote struct {
+	ID       string `json:"id"`
+	Sequence int64  `json:"sequence"`
+	AuthorID string `json:"author_id"`
+	Body     string `json:"body"`
 }
 
 type Message struct {
+	Reply          *MessageQuote   `json:"reply,omitempty"`
 	Attachment     *ChatAttachment `json:"attachment,omitempty"`
 	ID             string          `json:"id"`
 	ConversationID string          `json:"conversation_id"`
@@ -30,8 +39,9 @@ type MessageReferenceUpdate struct {
 }
 
 type ConversationMessages struct {
-	Messages   []Message                `json:"messages"`
-	References []MessageReferenceUpdate `json:"references,omitempty"`
+	PeerReadSequence int64                    `json:"peer_read_sequence,omitempty"`
+	Messages         []Message                `json:"messages"`
+	References       []MessageReferenceUpdate `json:"references,omitempty"`
 }
 
 type AssignmentFile struct {

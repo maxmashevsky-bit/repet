@@ -1,5 +1,5 @@
 import { request } from "./client";
-import type { Assignment, ChatAttachment, ChatFile, Lesson } from "./types";
+import type { Assignment, ChatAttachment, ChatFile, Lesson, MessageQuote } from "./types";
 
 const base=(conversation:string)=>`/api/v1/messages/conversations/${encodeURIComponent(conversation)}`;
 export type ChatAssignmentPreview={id:string;title:string;body:string;kind:"text"|"material"|"file"|"file";status:string;due_at:string};
@@ -12,6 +12,13 @@ export type ChatContext = {
 };
 
 export const chatApi={
+ search: (conversation: string, text: string, before?: number, signal?: AbortSignal) =>
+   request<{ messages: MessageQuote[]; before_sequence?: number }>(base(conversation) + "/search", {
+     method: "POST", body: JSON.stringify({ text, before_sequence: before }), signal,
+   }),
+ mute: (conversation: string, muted: boolean) => request<{ muted: boolean }>(base(conversation) + "/preferences", {
+   method: "PATCH", body: JSON.stringify({ muted }),
+ }),
  context: (conversation: string, before?: number, signal?: AbortSignal) =>
    request<ChatContext>(base(conversation) + "/context" + (before ? "?before_sequence=" + before : ""), { signal }),
  upload:(conversation:string,filename:string,data:string,request_id:string)=>request<ChatFile>(base(conversation)+"/files",{method:"POST",body:JSON.stringify({filename,data,request_id})}),

@@ -69,9 +69,11 @@ func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([
 		select c.id::text, c.tutor_id::text, tutor.display_name, c.student_id::text, student.display_name,
 		  case when last.body is null then '' when last.body<>'' then last.body when last.file_id is not null then 'Файл'
 		       when last.assignment_id is not null then 'Задание' else 'Учебный урок' end,
-		  c.created_at,last.created_at,
+		  c.created_at,last.created_at,coalesce(pref.muted,false),
 		  (select count(*) from messages m where m.conversation_id=c.id and m.author_id<>$3 and m.sequence>coalesce((select last_sequence from message_read_cursors where conversation_id=c.id and user_id=$3),0))
-		`+conversationListFrom+` `+conversationLastMessage+` where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
+		`+conversationListFrom+` `+conversationLastMessage+`
+		left join chat_notification_preferences pref on pref.conversation_id=c.id and pref.user_id=$3
+		where `+conversationListAccess+` `+conversationListOrder, actor.OrganizationID, string(actor.Role), actor.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +81,7 @@ func listConversations(ctx context.Context, q rowsQuerier, actor domain.User) ([
 	out := make([]domain.Conversation, 0)
 	for rows.Next() {
 		var item domain.Conversation
-		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.LastMessage, &item.CreatedAt, &item.LastMessageAt, &item.UnreadCount); err != nil {
+		if err := rows.Scan(&item.ID, &item.TutorID, &item.TutorName, &item.StudentID, &item.StudentName, &item.LastMessage, &item.CreatedAt, &item.LastMessageAt, &item.Muted, &item.UnreadCount); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -121,9 +123,10 @@ func conversationVersion(ctx context.Context, q catalogQuerier, actor domain.Use
 	var version string
 	err := q.QueryRow(ctx, `with visible_conversations as (
 		select c.id,c.created_at,c.tutor_id,c.student_id,tutor.display_name as tutor_name,student.display_name as student_name,
-			c.last_message_sequence,rc.last_sequence,last.created_at as last_message_at
+			c.last_message_sequence,rc.last_sequence,last.created_at as last_message_at,pref.muted
 		`+conversationListFrom+` `+conversationLastMessage+`
 		left join message_read_cursors rc on rc.conversation_id=c.id and rc.user_id=$3
+		left join chat_notification_preferences pref on pref.conversation_id=c.id and pref.user_id=$3
 		where `+conversationListAccess+` `+conversationListOrder+`
 	)
 	select md5(jsonb_build_array(
@@ -170,9 +173,10 @@ func (s *Store) ChatUpdates(ctx context.Context, actor domain.User, knownVersion
 }
 
 type MessagePageQuery struct {
-	Offset         int
-	AfterSequence  *int64
-	BeforeSequence *int64
+	Offset          int
+	AfterSequence   *int64
+	BeforeSequence  *int64
+	ThroughSequence *int64
 }
 
 func (s *Store) ListConversationMessages(ctx context.Context, actor domain.User, conversationID string, page MessagePageQuery) (domain.ConversationMessages, error) {
@@ -197,6 +201,16 @@ func listConversationMessages(ctx context.Context, q interface {
 	} else if page.BeforeSequence != nil {
 		sequenceFilter = " and m.sequence<$6::bigint"
 		args = append(args, *page.BeforeSequence)
+	} else if page.ThroughSequence != nil {
+		sequenceFilter = " and m.sequence<=$6::bigint"
+		args = append(args, *page.ThroughSequence)
+	}
+	// The peer cursor is only visible inside this authorized conversation.
+	if err := q.QueryRow(ctx, `select coalesce(max(rc.last_sequence),0)
+		from conversations c join message_read_cursors rc on rc.conversation_id=c.id
+		where `+conversationListAccess+` and c.id=$4 and rc.user_id<>$3`,
+		actor.OrganizationID, string(actor.Role), actor.ID, conversationID).Scan(&out.PeerReadSequence); err != nil {
+		return out, err
 	}
 	rows, err := q.Query(ctx, `
 		with authorized as materialized (
@@ -205,14 +219,14 @@ func listConversationMessages(ctx context.Context, q interface {
 			and exists(select 1 from relations r where r.organization_id=c.organization_id and r.tutor_id=c.tutor_id and r.student_id=c.student_id and r.status='active')
 		), messages_page as materialized (
 			select m.id,m.conversation_id,m.author_id,m.body,m.created_at,m.sequence,
-			       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt,false as reference_only
+			       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt,m.reply_to_id,false as reference_only
 			from messages m
 			where m.organization_id=$1 and m.conversation_id=$2 and exists(select 1 from authorized)`+sequenceFilter+`
 			order by m.sequence `+order+`
 			limit 80 offset $3
 		), recent_references as (
 			select id,conversation_id,author_id,'' as body,created_at,sequence,file_id,
-			       assignment_id,learning_lesson_id,homework_attempt,true as reference_only
+			       assignment_id,learning_lesson_id,homework_attempt,null::uuid as reply_to_id,true as reference_only
 			from (
 				select m.id,m.conversation_id,m.author_id,m.created_at,m.sequence,
 				       m.file_id,m.assignment_id,m.learning_lesson_id,m.homework_attempt
@@ -240,12 +254,14 @@ func listConversationMessages(ctx context.Context, q interface {
 		)
 		select p.id::text, p.conversation_id::text, p.author_id::text, p.body, p.created_at, p.sequence, p.reference_only, p.kind,
 		       coalesce(f.id::text,a.id::text,l.id::text,''),
-		       coalesce(f.filename,a.title,v.title,''), coalesce(f.content_type,''), coalesce(f.size_bytes,0), case when p.reference_available then coalesce(p.homework_attempt,0) else 0 end
+		       coalesce(f.filename,a.title,v.title,''), coalesce(f.content_type,''), coalesce(f.size_bytes,0), case when p.reference_available then coalesce(p.homework_attempt,0) else 0 end,
+		       coalesce(reply.id::text,''),coalesce(reply.sequence,0),coalesce(reply.author_id::text,''),coalesce(left(reply.body,160),'')
 		from attachments p
 		left join chat_files f on f.id=p.file_id and f.conversation_id=p.conversation_id and f.attached_at is not null
 		left join assignments a on a.id=p.assignment_id and p.reference_available
 		left join learning_lessons l on l.id=p.learning_lesson_id and p.reference_available
 		left join lesson_versions v on v.id=l.published_version_id
+		left join messages reply on reply.conversation_id=p.conversation_id and reply.id=p.reply_to_id
 		order by p.sequence
 	`, args...)
 	if err != nil {
@@ -257,10 +273,11 @@ func listConversationMessages(ctx context.Context, q interface {
 		var msg domain.Message
 		var attachment domain.ChatAttachment
 		var referenceOnly bool
+		var quote domain.MessageQuote
 		var contentType string
 		var size int64
 		if err := rows.Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &referenceOnly,
-			&attachment.Kind, &attachment.ID, &attachment.Title, &contentType, &size, &attachment.HomeworkAttempt); err != nil {
+			&attachment.Kind, &attachment.ID, &attachment.Title, &contentType, &size, &attachment.HomeworkAttempt, &quote.ID, &quote.Sequence, &quote.AuthorID, &quote.Body); err != nil {
 			return out, err
 		}
 		if attachment.Kind != "" {
@@ -272,6 +289,9 @@ func listConversationMessages(ctx context.Context, q interface {
 				attachment.File = &domain.ChatFile{ID: attachment.ID, Filename: attachment.Title, ContentType: contentType, Size: size}
 			}
 			msg.Attachment = &attachment
+		}
+		if quote.ID != "" {
+			msg.Reply = &quote
 		}
 		if referenceOnly {
 			out.References = append(out.References, domain.MessageReferenceUpdate{ID: msg.ID, Attachment: msg.Attachment})
@@ -298,7 +318,7 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 			}
 		}
 	}
-	if !platform.ValidUUID(conversationID) || (body == "" && attachments == 0) || attachments > 1 || len([]rune(body)) > 4000 || idempotencyKey == "" || len(idempotencyKey) > 120 {
+	if !platform.ValidUUID(conversationID) || (in.ReplyToID != "" && !platform.ValidUUID(in.ReplyToID)) || (body == "" && attachments == 0) || attachments > 1 || len([]rune(body)) > 4000 || idempotencyKey == "" || len(idempotencyKey) > 120 {
 		return domain.Message{}, apperr.ErrBadRequest
 	}
 	if err := s.authorizeConversation(ctx, actor, conversationID); err != nil {
@@ -321,13 +341,17 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 		return domain.Message{}, err
 	}
 	var msg domain.Message
-	var fileID, assignmentID, lessonID string
-	err = tx.QueryRow(ctx, `select id::text,conversation_id::text,author_id::text,body,created_at,sequence,coalesce(file_id::text,''),coalesce(assignment_id::text,''),coalesce(learning_lesson_id::text,'') from messages where conversation_id=$1 and author_id=$2 and idempotency_key=$3`, conversationID, actor.ID, idempotencyKey).Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &fileID, &assignmentID, &lessonID)
+	var fileID, assignmentID, lessonID, replyID string
+	err = tx.QueryRow(ctx, `select id::text,conversation_id::text,author_id::text,body,created_at,sequence,coalesce(file_id::text,''),coalesce(assignment_id::text,''),coalesce(learning_lesson_id::text,''),coalesce(reply_to_id::text,'') from messages where conversation_id=$1 and author_id=$2 and idempotency_key=$3`, conversationID, actor.ID, idempotencyKey).Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence, &fileID, &assignmentID, &lessonID, &replyID)
 	if err == nil {
-		if msg.Body != body || fileID != in.FileID || assignmentID != in.AssignmentID || lessonID != in.LessonID {
+		if msg.Body != body || fileID != in.FileID || assignmentID != in.AssignmentID || lessonID != in.LessonID || replyID != in.ReplyToID {
 			return domain.Message{}, apperr.ErrConflict
 		}
 		msg.Attachment, err = s.chatAttachment(ctx, tx, conversationID, fileID, assignmentID, lessonID)
+		if err != nil {
+			return domain.Message{}, err
+		}
+		msg.Reply, err = chatQuote(ctx, tx, conversationID, replyID)
 		if err != nil {
 			return domain.Message{}, err
 		}
@@ -350,11 +374,15 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 	if !available {
 		return domain.Message{}, apperr.ErrNotFound
 	}
+	msg.Reply, err = chatQuote(ctx, tx, conversationID, in.ReplyToID)
+	if err != nil {
+		return domain.Message{}, err
+	}
 	err = tx.QueryRow(ctx, `
-		insert into messages (id, organization_id, conversation_id, author_id, body, idempotency_key,file_id,assignment_id,learning_lesson_id)
-		values ($1, $2, $3, $4, $5, $6,$7,$8,$9)
+		insert into messages (id, organization_id, conversation_id, author_id, body, idempotency_key,file_id,assignment_id,learning_lesson_id,reply_to_id)
+		values ($1, $2, $3, $4, $5, $6,$7,$8,$9,$10)
 		returning id::text, conversation_id::text, author_id::text, body, created_at, sequence
-	`, id, actor.OrganizationID, conversationID, actor.ID, body, idempotencyKey, nullableUUID(in.FileID), nullableUUID(in.AssignmentID), nullableUUID(in.LessonID)).Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence)
+	`, id, actor.OrganizationID, conversationID, actor.ID, body, idempotencyKey, nullableUUID(in.FileID), nullableUUID(in.AssignmentID), nullableUUID(in.LessonID), nullableUUID(in.ReplyToID)).Scan(&msg.ID, &msg.ConversationID, &msg.AuthorID, &msg.Body, &msg.CreatedAt, &msg.Sequence)
 	if err != nil {
 		return domain.Message{}, err
 	}
@@ -362,8 +390,15 @@ func (s *Store) SendChatMessage(ctx context.Context, actor domain.User, conversa
 	if err != nil {
 		return domain.Message{}, err
 	}
-	if err := insertNotification(ctx, tx, actor.OrganizationID, recipientID, "Новое сообщение", actor.DisplayName, "/messages?conversation="+conversationID, "message:"+msg.ID); err != nil {
+	var muted bool
+	if err := tx.QueryRow(ctx, `select coalesce((select muted from chat_notification_preferences
+		where conversation_id=$1 and user_id=$2),false)`, conversationID, recipientID).Scan(&muted); err != nil {
 		return domain.Message{}, err
+	}
+	if !muted {
+		if err := insertNotification(ctx, tx, actor.OrganizationID, recipientID, "Новое сообщение", "Новое сообщение в Репете", "/messages?conversation="+conversationID, "message:"+msg.ID); err != nil {
+			return domain.Message{}, err
+		}
 	}
 	if err := insertAudit(ctx, tx, actor, "message.sent", "conversation", conversationID, nil); err != nil {
 		return domain.Message{}, err

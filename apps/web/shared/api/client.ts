@@ -194,7 +194,7 @@ export const productApi = {
     }
     return request<ChatUpdates>(`/api/v1/messages/conversations?${query}`, { signal });
   },
-  messages: (conversationID: string, page: { offset: number } | { after_sequence: number } | { before_sequence: number }, signal?: AbortSignal) => {
+  messages: (conversationID: string, page: { offset: number } | { after_sequence: number } | { before_sequence: number } | { through_sequence: number }, signal?: AbortSignal) => {
     const params = new URLSearchParams(Object.entries(page).map(([key, value]) => [key, String(value)]));
     return request<ConversationMessages>(`/api/v1/messages/conversations/${encodeURIComponent(conversationID)}?${params}`, {signal});
   },
