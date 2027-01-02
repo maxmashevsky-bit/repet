@@ -196,7 +196,7 @@ jobs:
           persist-credentials: false
       - name: Provision OCI tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=moby/buildkit@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75
       - name: Build and scan production images
